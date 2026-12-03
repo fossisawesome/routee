@@ -1,0 +1,501 @@
+//! Keeps the catalog's capability levels current.
+//!
+//! - Claude models have a fixed scheme: Opus is frontier, Sonnet strong, Haiku mid, whatever the
+//!   version. Codex's default model is frontier.
+//! - Free opencode models change often, so routee reads opencode Zen's public model list, adds new
+//!   free chat models, turns off ones that left the list, and asks the router's judge model to rank
+//!   every automatic entry from that metadata and routee's own results with it.
+//! - When the judge can't run, a cautious estimate from the metadata stands in, labelled as such.
+//! - A level you set yourself is pinned and never changed.
+
+use crate::router::{Level, ModelEntry};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+/// Public model list (no key needed): ids, release dates, limits, capabilities, prices.
+pub const ZEN_MODELS_URL: &str = "https://opencode.ai/zen/v1/models";
+
+/// The parts of a Zen model listing that matter for ranking.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ZenModel {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub description: String,
+    pub family: String,
+    pub release_date: String,
+    pub knowledge: String,
+    pub context: u64,
+    pub output: u64,
+    pub tools: bool,
+    pub reasoning: bool,
+    pub efforts: Vec<String>,
+    pub open_weights: bool,
+    pub price_in: Option<f64>,
+    pub price_out: Option<f64>,
+}
+
+impl ZenModel {
+    /// Free to use and fit for agent work: a chat model with tool calls and no price.
+    pub fn is_free_chat(&self) -> bool {
+        self.kind == "chat" && self.tools && self.price_in == Some(0.0) && self.price_out == Some(0.0)
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "description": self.description,
+            "family": self.family,
+            "released": self.release_date,
+            "knowledge_cutoff": self.knowledge,
+            "context_tokens": self.context,
+            "max_output_tokens": self.output,
+            "reasoning": self.reasoning,
+            "effort_levels": self.efforts,
+            "open_weights": self.open_weights,
+            "price_per_mtok_in_out": [self.price_in, self.price_out],
+        })
+    }
+}
+
+/// Parses `GET /zen/v1/models`. Unknown or missing fields are left empty, never an error.
+pub fn parse_zen(v: &Value) -> Vec<ZenModel> {
+    let s = |m: &Value, p: &str| m.pointer(p).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let n = |m: &Value, p: &str| m.pointer(p).and_then(|x| x.as_u64()).unwrap_or(0);
+    v.get("data")
+        .and_then(|d| d.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|m| {
+                    let id = s(m, "/id");
+                    (!id.is_empty()).then(|| ZenModel {
+                        name: s(m, "/name"),
+                        kind: s(m, "/type"),
+                        description: s(m, "/description"),
+                        family: s(m, "/family"),
+                        release_date: s(m, "/release_date"),
+                        knowledge: s(m, "/knowledge"),
+                        context: n(m, "/limit/context"),
+                        output: n(m, "/limit/output"),
+                        tools: m.pointer("/capabilities/tools/supported").and_then(|x| x.as_bool()).unwrap_or(false),
+                        reasoning: m.pointer("/capabilities/reasoning/supported").and_then(|x| x.as_bool()).unwrap_or(false),
+                        efforts: m
+                            .pointer("/capabilities/reasoning/effort")
+                            .and_then(|x| x.as_array())
+                            .map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect())
+                            .unwrap_or_default(),
+                        open_weights: m.get("open_weights").and_then(|x| x.as_bool()).unwrap_or(false),
+                        price_in: m.pointer("/cost/text/input/price").and_then(|x| x.as_f64()),
+                        price_out: m.pointer("/cost/text/output/price").and_then(|x| x.as_f64()),
+                        id,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub async fn fetch_zen() -> anyhow::Result<Vec<ZenModel>> {
+    let v: Value = crate::net::client()?
+        .get(ZEN_MODELS_URL)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let list = parse_zen(&v);
+    anyhow::ensure!(!list.is_empty(), "the Zen model list was empty");
+    Ok(list)
+}
+
+/// Claude's tiers don't move between versions (5.5, 5.6, 6, …): the family decides.
+pub fn claude_level(id: &str) -> Option<Level> {
+    let id = id.to_ascii_lowercase();
+    let last = id.rsplit('/').next().unwrap_or(&id);
+    let is_claude = last == "opus" || last == "sonnet" || last == "haiku" || last.contains("claude");
+    if !is_claude {
+        return None;
+    }
+    if last.contains("opus") {
+        Some(Level::Frontier)
+    } else if last.contains("sonnet") {
+        Some(Level::Strong)
+    } else if last.contains("haiku") {
+        Some(Level::Mid)
+    } else {
+        None
+    }
+}
+
+/// The model name a provider sees, for matching against Zen's list.
+fn model_name(e: &ModelEntry) -> &str {
+    e.id.rsplit('/').next().unwrap_or(&e.id)
+}
+
+/// Entries whose level comes from ranking (the judge or the metadata fallback).
+pub fn is_ranked(e: &ModelEntry) -> bool {
+    !e.pinned && claude_level(&e.id).is_none() && !(e.provider == "codex" && e.id == "codex/default")
+}
+
+/// A cautious estimate from metadata alone, for when the judge can't run. Never frontier.
+pub fn metadata_level(m: &ZenModel, today: chrono::NaiveDate) -> (Level, String) {
+    let id = m.id.to_ascii_lowercase();
+    if ["lightning", "nano", "lite", "mini", "tiny", "small"].iter().any(|w| id.contains(w)) {
+        return (Level::Light, "name marks a small, fast model".into());
+    }
+    if let Some(b) = param_billions(&id) {
+        if b <= 15 {
+            return (Level::Light, format!("about {b}B parameters"));
+        }
+        if b <= 80 {
+            return (Level::Mid, format!("about {b}B parameters"));
+        }
+    }
+    let months = chrono::NaiveDate::parse_from_str(&m.release_date, "%Y-%m-%d")
+        .map(|d| (today - d).num_days() / 30)
+        .unwrap_or(99);
+    if m.reasoning && m.context >= 200_000 && months <= 6 {
+        return (Level::Strong, format!("reasoning model from the last {} months, {}k context", months.max(1), m.context / 1000));
+    }
+    if m.reasoning {
+        return (Level::Mid, "reasoning model, older or with a shorter context".into());
+    }
+    (Level::Mid, "no strong signal either way".into())
+}
+
+/// "flint-40b" → 40.
+fn param_billions(id: &str) -> Option<u32> {
+    id.split(|c: char| c == '-' || c == '_' || c == '.')
+        .find_map(|t| t.strip_suffix('b').and_then(|n| n.parse::<u32>().ok()))
+}
+
+/// Words that mean something else as `!overrides`.
+const RESERVED: &[&str] = &["go", "free", "light", "mid", "strong", "frontier", "low", "medium", "med", "high", "xhigh", "max"];
+
+/// A short, unique override name for a new model: "nemotron-3.5-lightning-free" → "lightning"
+/// when "nemotron" is taken.
+pub fn alias_for(id: &str, taken: &[String]) -> String {
+    let base = id.trim_end_matches("-free");
+    let words: Vec<&str> = base.split('-').filter(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphabetic())).collect();
+    let mut tries: Vec<String> = vec![];
+    if let Some(f) = words.first() {
+        tries.push(f.to_string());
+    }
+    if let Some(l) = words.last() {
+        tries.push(l.to_string());
+    }
+    if words.len() >= 2 {
+        tries.push(format!("{}-{}", words[0], words[words.len() - 1]));
+    }
+    tries.push(base.to_string());
+    let free = |a: &str| !RESERVED.contains(&a) && !taken.iter().any(|t| t.eq_ignore_ascii_case(a));
+    if let Some(a) = tries.into_iter().find(|a| free(a)) {
+        return a.to_ascii_lowercase();
+    }
+    (2..).map(|i| format!("{base}{i}")).find(|a| free(a)).unwrap()
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct SyncReport {
+    pub added: Vec<String>,
+    pub turned_off: Vec<String>,
+    pub back: Vec<String>,
+    /// (old, new) when the judge model itself left the list.
+    pub judge_replaced: Option<(String, String)>,
+}
+
+/// Brings the opencode part of the catalog in line with Zen's list. Never called with an empty list.
+pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model: &mut String, today: chrono::NaiveDate) -> SyncReport {
+    let mut r = SyncReport::default();
+    let free: Vec<&ZenModel> = zen.iter().filter(|m| m.is_free_chat()).collect();
+    let is_free_listed = |name: &str| free.iter().any(|m| m.id == name);
+
+    // Free models that left the list are turned off; ones that came back are turned on again.
+    for e in catalog.iter_mut().filter(|e| e.provider == "opencode" && e.free) {
+        let listed = is_free_listed(model_name(e));
+        if !listed && !e.unlisted {
+            e.unlisted = true;
+            if e.enabled {
+                e.enabled = false;
+                r.turned_off.push(e.alias.clone());
+            }
+        } else if listed && e.unlisted {
+            e.unlisted = false;
+            e.enabled = true;
+            r.back.push(e.alias.clone());
+        }
+    }
+
+    // New free models join, enabled, with a metadata estimate until the judge ranks them.
+    for m in &free {
+        let id = format!("opencode/{}", m.id);
+        if catalog.iter().any(|e| e.id == id) {
+            continue;
+        }
+        let taken: Vec<String> = catalog.iter().map(|e| e.alias.clone()).collect();
+        let (level, why) = metadata_level(m, today);
+        let alias = alias_for(&m.id, &taken);
+        r.added.push(alias.clone());
+        catalog.push(ModelEntry {
+            id,
+            alias,
+            provider: "opencode".into(),
+            level,
+            free: true,
+            enabled: true,
+            level_by: "metadata".into(),
+            level_note: why,
+            ..Default::default()
+        });
+    }
+
+    // If the judge model itself is gone, hand the job to the best free model left.
+    if let Some(name) = judge_model.strip_prefix("opencode/") {
+        if !zen.iter().any(|m| m.id == name) {
+            let newest = |e: &ModelEntry| zen.iter().find(|m| m.id == model_name(e)).map(|m| m.release_date.clone()).unwrap_or_default();
+            let best = catalog
+                .iter()
+                .filter(|e| e.provider == "opencode" && e.free && e.enabled)
+                .max_by(|a, b| a.level.cmp(&b.level).then_with(|| newest(a).cmp(&newest(b))));
+            if let Some(b) = best {
+                r.judge_replaced = Some((judge_model.clone(), b.id.clone()));
+                *judge_model = b.id.clone();
+            }
+        }
+    }
+    r
+}
+
+/// Fixed tiers for Claude and Codex's default, unless pinned.
+pub fn apply_fixed(catalog: &mut [ModelEntry]) {
+    for e in catalog.iter_mut().filter(|e| !e.pinned) {
+        if let Some(l) = claude_level(&e.id) {
+            e.level = l;
+            e.level_by = "family".into();
+            e.level_note = "Claude tiers are fixed: Opus frontier, Sonnet strong, Haiku mid".into();
+        } else if e.provider == "codex" && e.id == "codex/default" {
+            e.level = Level::Frontier;
+            e.level_by = "codex".into();
+            e.level_note = "Codex's default model is its flagship".into();
+        }
+    }
+}
+
+/// How a model has done in routee, sent to the judge as evidence.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ModelStats {
+    pub ok: u32,
+    pub failed: u32,
+    pub refused: u32,
+    pub unavailable: u32,
+}
+
+/// The judge's instructions and the models to rank.
+pub fn rank_prompt(to_rank: &[(&ModelEntry, Option<&ZenModel>)], stats: &BTreeMap<String, ModelStats>) -> String {
+    let models: Vec<Value> = to_rank
+        .iter()
+        .map(|(e, meta)| {
+            let mut v = json!({"id": e.id, "free": e.free});
+            if let Some(m) = meta {
+                v["metadata"] = m.to_json();
+            }
+            if let Some(s) = stats.get(&e.id).filter(|s| **s != ModelStats::default()) {
+                v["routee_results"] = json!({"turns_done": s.ok, "failed": s.failed, "refused": s.refused, "unavailable": s.unavailable});
+            }
+            v
+        })
+        .collect();
+    format!(
+        "You rank AI coding models for a router. Give each model a capability level: the hardest coding work it handles well.\n\n\
+         Levels:\n\
+         - light: small, contained edits, lookups, boilerplate, simple questions.\n\
+         - mid: everyday features and bug fixes within one area of a codebase.\n\
+         - strong: multi-file features, tricky debugging, careful design work.\n\
+         - frontier: the hardest and widest work: large refactors, architecture, subtle concurrency or security bugs.\n\n\
+         Fixed anchors, not to be ranked: Claude Opus is frontier, Claude Sonnet is strong, Claude Haiku is mid.\n\n\
+         Many of these models are newer than your training data. Judge from the metadata given (release date, context size, \
+         reasoning support and effort levels, description, open weights) and from what you know of the model family. \
+         routee_results, when present, are real outcomes in this app: failures and refusals count against a model. \
+         When unsure, choose the lower level.\n\n\
+         Models:\n{}\n\n\
+         Reply with JSON only, one entry per model, using the ids exactly as given:\n\
+         {{\"ranks\":[{{\"id\":\"<id>\",\"level\":\"light|mid|strong|frontier\",\"why\":\"<one short line>\"}}]}}",
+        serde_json::to_string_pretty(&models).unwrap_or_default()
+    )
+}
+
+/// Reads the judge's reply. Entries with an unknown level are dropped; no valid entry is an error.
+pub fn parse_ranks(text: &str) -> Result<Vec<(String, Level, String)>, String> {
+    let (Some(a), Some(b)) = (text.find('{'), text.rfind('}')) else { return Err("no JSON in the reply".into()) };
+    let v: Value = serde_json::from_str(&text[a..=b]).map_err(|e| format!("bad JSON: {e}"))?;
+    let list = v.get("ranks").and_then(|r| r.as_array()).ok_or("no \"ranks\" list")?;
+    let out: Vec<(String, Level, String)> = list
+        .iter()
+        .filter_map(|r| {
+            let id = r.get("id")?.as_str()?.to_string();
+            let level = Level::parse(r.get("level")?.as_str()?)?;
+            let why = r.get("why").and_then(|w| w.as_str()).unwrap_or("").chars().take(160).collect();
+            Some((id, level, why))
+        })
+        .collect();
+    if out.is_empty() {
+        return Err("no usable ranks".into());
+    }
+    Ok(out)
+}
+
+/// Applies ranks to unpinned, ranked entries. Returns how many changed level.
+pub fn apply_ranks(catalog: &mut [ModelEntry], ranks: &[(String, Level, String)], by: &str) -> usize {
+    let mut changed = 0;
+    for (id, level, why) in ranks {
+        if let Some(e) = catalog.iter_mut().find(|e| &e.id == id && is_ranked(e)) {
+            if e.level != *level {
+                changed += 1;
+            }
+            e.level = *level;
+            e.level_by = by.into();
+            e.level_note = why.clone();
+        }
+    }
+    changed
+}
+
+/// Metadata for a catalog entry, when Zen lists its model.
+pub fn meta_for<'a>(e: &ModelEntry, zen: &'a [ZenModel]) -> Option<&'a ZenModel> {
+    zen.iter().find(|m| m.id == model_name(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::router::default_catalog;
+
+    fn zen() -> Vec<ZenModel> {
+        parse_zen(&serde_json::from_str(include_str!("testdata/zen_models.json")).unwrap())
+    }
+
+    fn today() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap()
+    }
+
+    #[test]
+    fn free_chat_models_are_picked_out_of_the_zen_list() {
+        let z = zen();
+        let free: Vec<&str> = z.iter().filter(|m| m.is_free_chat()).map(|m| m.id.as_str()).collect();
+        assert!(free.contains(&"big-pickle") && free.contains(&"iceman-free"));
+        // A free "decision" model, an embedding model and a paid model are left out.
+        assert!(!free.contains(&"jev-1.13-free"));
+        assert!(!free.contains(&"text-embedding-3-small"));
+        assert!(!free.contains(&"gpt-6.1-sol"));
+        let pickle = z.iter().find(|m| m.id == "big-pickle").unwrap();
+        assert_eq!(pickle.context, 200_000);
+        assert!(pickle.reasoning && pickle.tools);
+    }
+
+    #[test]
+    fn claude_tiers_follow_the_family_not_the_version() {
+        assert_eq!(claude_level("opus"), Some(Level::Frontier));
+        assert_eq!(claude_level("anthropic/claude-sonnet-6-1"), Some(Level::Strong));
+        assert_eq!(claude_level("openrouter/anthropic/claude-haiku-5.5"), Some(Level::Mid));
+        assert_eq!(claude_level("opencode/claude-opus-5-5"), Some(Level::Frontier));
+        assert_eq!(claude_level("opencode/big-pickle"), None);
+        assert_eq!(claude_level("openai/sonnet-like"), None);
+    }
+
+    #[test]
+    fn new_free_models_join_and_vanished_ones_turn_off() {
+        let mut cat = default_catalog();
+        let mut judge = "opencode/deepseek-v4.1-flash-free".to_string();
+        let r = sync_catalog(&mut cat, &zen(), &mut judge, today());
+        // The fixture lists iceman and nemotron-lightning, which the default catalog lacks.
+        assert!(r.added.contains(&"iceman".to_string()));
+        let lightning = cat.iter().find(|e| e.id == "opencode/nemotron-3.5-lightning-free").unwrap();
+        assert_eq!(lightning.alias, "lightning", "nemotron was taken");
+        assert_eq!(lightning.level, Level::Light);
+        assert_eq!(lightning.level_by, "metadata");
+        // flint, mimo and hy4 are not in the trimmed fixture, so they read as gone.
+        let flint = cat.iter().find(|e| e.alias == "flint").unwrap();
+        assert!(!flint.enabled && flint.unlisted);
+        assert!(r.turned_off.contains(&"flint".to_string()));
+        // The judge model is still listed, so it stays.
+        assert_eq!(judge, "opencode/deepseek-v4.1-flash-free");
+        assert!(r.judge_replaced.is_none());
+        // A second sync changes nothing.
+        let again = sync_catalog(&mut cat, &zen(), &mut judge, today());
+        assert!(again.added.is_empty() && again.turned_off.is_empty());
+    }
+
+    #[test]
+    fn a_vanished_judge_is_replaced_by_the_best_free_model() {
+        let mut cat = default_catalog();
+        let mut judge = "opencode/gone-model-free".to_string();
+        let r = sync_catalog(&mut cat, &zen(), &mut judge, today());
+        assert!(r.judge_replaced.is_some());
+        assert!(judge.starts_with("opencode/"));
+        assert!(cat.iter().any(|e| e.id == judge && e.enabled && e.free));
+    }
+
+    #[test]
+    fn aliases_avoid_override_words_and_clashes() {
+        assert_eq!(alias_for("iceman-free", &[]), "iceman");
+        assert_eq!(alias_for("max-coder-free", &[]), "coder");
+        assert_eq!(alias_for("nemotron-3.5-lightning-free", &["nemotron".into()]), "lightning");
+        let taken: Vec<String> = vec!["seaglass".into(), "alpha".into(), "seaglass-alpha".into()];
+        assert_eq!(alias_for("seaglass-alpha-free", &taken), "seaglass-alpha2");
+    }
+
+    #[test]
+    fn pinned_levels_are_never_ranked() {
+        let mut cat = default_catalog();
+        let pickle = cat.iter_mut().find(|e| e.alias == "pickle").unwrap();
+        pickle.pinned = true;
+        pickle.level = Level::Light;
+        let n = apply_ranks(&mut cat, &[("opencode/big-pickle".into(), Level::Frontier, "x".into())], "judge");
+        assert_eq!(n, 0);
+        assert_eq!(cat.iter().find(|e| e.alias == "pickle").unwrap().level, Level::Light);
+        // Claude entries aren't ranked either: their tier is fixed.
+        assert_eq!(apply_ranks(&mut cat, &[("opus".into(), Level::Light, "x".into())], "judge"), 0);
+    }
+
+    #[test]
+    fn judge_ranks_are_read_from_chatty_replies() {
+        let reply = "Sure!\n```json\n{\"ranks\":[{\"id\":\"opencode/iceman-free\",\"level\":\"strong\",\"why\":\"new, long context\"},{\"id\":\"x\",\"level\":\"huge\"}]}\n```";
+        let r = parse_ranks(reply).unwrap();
+        assert_eq!(r, vec![("opencode/iceman-free".to_string(), Level::Strong, "new, long context".to_string())]);
+        assert!(parse_ranks("no idea").is_err());
+        assert!(parse_ranks("{\"ranks\":[]}").is_err());
+    }
+
+    #[test]
+    fn the_rank_prompt_carries_metadata_and_results() {
+        let z = zen();
+        let cat = default_catalog();
+        let pickle = cat.iter().find(|e| e.alias == "pickle").unwrap();
+        let mut stats = BTreeMap::new();
+        stats.insert(pickle.id.clone(), ModelStats { ok: 7, failed: 2, refused: 0, unavailable: 0 });
+        let p = rank_prompt(&[(pickle, meta_for(pickle, &z))], &stats);
+        assert!(p.contains("\"opencode/big-pickle\""));
+        assert!(p.contains("\"context_tokens\": 200000"));
+        assert!(p.contains("\"turns_done\": 7"));
+        assert!(p.contains("Claude Opus is frontier"));
+    }
+
+    #[test]
+    fn fixed_tiers_apply_unless_pinned() {
+        let mut cat = default_catalog();
+        for e in cat.iter_mut() {
+            e.level = Level::Light;
+        }
+        cat.iter_mut().find(|e| e.alias == "haiku").unwrap().pinned = true;
+        apply_fixed(&mut cat);
+        let get = |a: &str| cat.iter().find(|e| e.alias == a).unwrap().level;
+        assert_eq!(get("opus"), Level::Frontier);
+        assert_eq!(get("sonnet"), Level::Strong);
+        assert_eq!(get("haiku"), Level::Light);
+        assert_eq!(get("codex"), Level::Frontier);
+        assert!(!is_ranked(cat.iter().find(|e| e.alias == "codex").unwrap()));
+    }
+}

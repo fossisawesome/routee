@@ -1,0 +1,197 @@
+# routee
+
+A minimal, TUI-style desktop harness for AI coding. Built with Tauri 2, TypeScript and a Rust backend.
+
+routee runs coding turns three ways, and one session can move between all of them:
+
+- **Claude subscriptions** run through the **Claude Code CLI**, signed in by you. routee never touches
+  subscription tokens.
+- **ChatGPT plans** run through OpenAI's **Codex CLI** (`codex app-server`), signed in through
+  Codex's own ChatGPT sign-in, in the same way.
+- **Model APIs** (opencode Zen, Anthropic, OpenAI, OpenRouter, a local Ollama or LM Studio, or any
+  OpenAI-compatible endpoint) run in **routee's own agent loop**, with its own tools and approvals.
+- **Free opencode models** run through the **opencode CLI**.
+
+On top of these it adds a router, multi-account failover, an approval bridge and a model catalog.
+
+![routee session](docs/screenshots/1-session-agent-loop.jpg)
+
+## What it does
+
+- **Router.** An AI judge (an opencode model; DeepSeek by default) scores each prompt on six axes. From
+  those scores it picks a **capability level** (light, mid, strong, frontier) and an **effort**
+  (low … max), and the two are chosen independently. The judge's instructions live in
+  `~/.routee/router/judge.md`. If the judge is slow, off or returns bad JSON, keyword heuristics take
+  over.
+- **Model catalog.** Claude, Codex, opencode and API models compete on equal terms. Any enabled model
+  that reaches the needed level can take a prompt. With "prefer free" on, free models with no token cap
+  win whenever one is good enough. A free model running just under its level gets one notch more effort.
+- **Levels rank themselves.**
+  - Claude's tiers are fixed whatever the version: Opus is frontier, Sonnet strong, Haiku mid. The same
+    goes for API ids such as `anthropic/claude-sonnet-6-1`. Codex's default model is frontier.
+  - Free opencode models change often. Every 24 hours (or on "rank now"), routee reads opencode Zen's
+    public model list, adds new free chat models, and turns off ones that have left it. If the judge
+    model itself disappears, the best remaining free model takes over.
+  - The judge model then ranks every automatic entry. It sees each model's published details (release
+    date, context size, reasoning, description) and how the model has done in routee: turns finished,
+    failed and refused.
+  - If the judge can't run, new models keep a cautious estimate from the same details, labelled
+    "estimate". Earlier rankings are kept.
+  - Pick a level yourself to pin it, and ranking leaves it alone. "pinned ↺" hands it back.
+- **Overrides.** Put tokens before a prompt:
+  - a model alias: `!opus`, `!deepseek`, `!pickle`
+  - a level: `!light` … `!frontier`
+  - an effort: `!low` … `!max`
+  - `!free` to use free models only
+  - `!go` to skip the clarify step
+- **routee's own agent loop.** Models on an API provider run in routee itself, not inside another CLI:
+  - Tools named like Claude Code's: Read, Write, Edit, Bash, Grep, Glob, LS and TodoWrite, plus the
+    design tools and `opencode_task`. On Windows, Bash runs Git Bash when it is installed, otherwise
+    PowerShell.
+  - The same modes and approval prompt as Claude turns. Plan mode refuses edits. Auto mode still asks
+    before commands that look destructive, and before edits outside the project.
+  - Both wire formats: OpenAI-compatible chat completions and Anthropic Messages (with extended
+    thinking, which is replayed across tool calls, and prompt caching).
+  - Auto-compact, skills (listed in the system prompt and read when they fit), project instructions
+    from `AGENTS.md`, `CLAUDE.md` or `.routee/instructions.md`, and the token saver.
+  - A session can switch runners mid-conversation. Whichever model comes next is told what the
+    others did since its last turn.
+  - Add providers under accounts › model APIs, then add models to the catalog as
+    `<provider>/<model>`, e.g. `anthropic/claude-opus-5-5` or `openrouter/qwen/qwen3-coder`.
+    A key typed there is saved in `config.toml`; an environment variable such as
+    `ANTHROPIC_API_KEY` keeps it out of the file.
+  - Paid opencode models use Zen (`https://opencode.ai/zen/v1`) in this loop once
+    `OPENCODE_API_KEY` is set. Free opencode models keep using the opencode CLI.
+- **Codex.** routee drives OpenAI's Codex CLI through `codex app-server`, so Codex asks routee
+  before commands and edits, and its commands, file changes, plan and replies show in the session.
+  - Several ChatGPT accounts, each with its own `CODEX_HOME` (the first uses your normal `~/.codex`;
+    added ones get a folder under `~/.routee/codex`). "sign in" opens ChatGPT's sign-in page in your
+    browser; Codex stores the result in that folder. routee never reads Codex's credentials.
+  - Modes: manual runs read-only and asks before edits or anything that must write. Accept-edits
+    asks before commands that aren't known to be safe and takes edits inside the project. Auto
+    works sandboxed in the project and asks to go outside it. Plan changes nothing. routee never
+    gives Codex full access.
+  - When an account hits its limit, routee reads the exact reset time from Codex's usage windows,
+    parks the account, and moves to the next one with a summary of the session (a thread can't
+    move between accounts' folders).
+  - Older CLIs without app-server run through `codex exec`, which can't ask for approval: there
+    manual and plan run read-only.
+  - Add specific models as `codex/<model>`; `codex/default` lets Codex choose.- **Clarify.** When the judge rates a prompt as too vague, routee shows its questions before running.
+  You can answer them in the prompt or run the prompt as it is.
+- **Multiple Claude accounts.** Each account has its own `CLAUDE_CONFIG_DIR`, and you sign in with
+  `/login` in a terminal that routee opens. routee never reads credentials. When a usage limit hits,
+  routee:
+  1. marks that account limited, reading the reset time from the message where it can;
+  2. moves the Claude transcript into the next account's folder and resumes it with `--resume`;
+  3. tells the model to carry on.
+
+  If the transcript can't be resumed, routee starts a fresh session seeded with its own record of the
+  conversation and the open tasks. When every account is limited, routee can continue on other
+  models.
+- **Waiting for a reset.** When every account is limited and no other model can take the turn (or
+  "continue on other models" is off), the turn stays open until the soonest reset, then carries on
+  from where it stopped. Esc stops waiting. The wait lasts only while routee is open, and a reset
+  time the limit message didn't state is marked as an estimate.
+- **Modes.** Manual, accept edits, plan and auto. Shift+Tab cycles them.
+  - Manual and accept-edits use `--permission-prompt-tool`, backed by routee's own MCP server, so
+    approval prompts appear in the app (allow, always allow, deny).
+  - Auto uses Claude Code's classifier mode. It never uses bypassPermissions.
+- **opencode.** Free models handle whatever the router gives them. Claude can also hand side tasks to an
+  opencode subagent through the `mcp__routee__opencode_task` tool. Paid opencode models work with an API
+  key.
+- **Auto-compact.** routee runs Claude Code's `/compact` before a turn once the context passes a
+  threshold (140k tokens by default).
+- **Skills.** Skills from `~/.routee/skills` and `~/.claude/skills` are passed to every account as a
+  plugin. Skills marked "on start" are activated on each session's first turn.
+- **MCPs.** Paste a command, URL, JSON block or `claude mcp add` line; routee works out the rest and can
+  test the server. You can also import the servers from `~/.claude.json`.
+- **Token saver (experimental).** Strips filler from prompts (code is never touched) and asks models for
+  terse replies.
+- **Safety fallback.** If a model's safety filter declines a turn, routee retries on the next model that
+  fits, which can be an opencode model if you allow it.
+- **Design canvas.** A pannable, zoomable board of HTML artboards that you and the agents work on
+  together:
+  - Pin comments on an artboard (press `c`, then click). Agents read them, fix the design and
+    resolve them with a reply.
+  - Ask an agent from the canvas, or press "apply comments", "2 variants" or "tidy to tokens".
+    The request is routed like any prompt.
+  - Shared design tokens (`tokens.css`) are inlined into every artboard, so a change there
+    restyles them all.
+  - Drag a label to move an artboard; drag its corner to resize. `f` fits the view.
+  - It's all plain files in `<project>/.routee/design/` (`canvas.json`, `tokens.css`,
+    `boards/<id>.html`). Claude edits them with routee's `mcp__routee__design_*` tools, which
+    are approved automatically because they only touch that folder. opencode edits the files
+    directly. The canvas reloads whenever they change.
+  - Previews run in a sandboxed frame with scripts off.
+- **Themes.** Five built in (ember, glacier, moss, paper, mono). Custom themes go in
+  `~/.routee/themes/<name>.toml` and reload when you save the file.
+
+## Post-quantum TLS
+
+routee's own HTTPS requests (model APIs, opencode Zen, the judge, remote MCP servers) use rustls
+with the aws-lc-rs provider. They offer the hybrid **X25519MLKEM768** key exchange first, so traffic
+recorded today can't be decrypted later by a quantum computer, as long as the server supports it.
+Servers that don't support it fall back to classical X25519.
+
+What this does not cover:
+
+- The Claude Code, Codex and opencode CLIs make their own connections with their own TLS stacks.
+- Server certificates and code signing still use classical signatures. That only matters at
+  handshake time, not for recorded traffic.
+- Local `http://` endpoints (Ollama, LM Studio) have no TLS at all.
+- A server that only speaks TLS 1.2 gets no post-quantum protection.
+
+To check which hosts negotiate the hybrid group:
+
+```powershell
+cd src-tauri; cargo test probe_provider_hosts -- --ignored --nocapture
+```
+
+## Requirements
+
+- [Claude Code](https://code.claude.com) CLI (`claude`) on PATH, or its path set under accounts › tools
+- [opencode](https://opencode.ai) CLI (`opencode`) for free models, the judge and subagents (optional)
+- [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`) for a ChatGPT plan's Codex (optional)
+- API keys for any model APIs you want to use (optional)
+- To build: Rust (stable), Node 20+, and on Windows the MSVC build tools and WebView2
+
+## Develop
+
+```powershell
+npm install
+npm run tauri dev
+```
+
+```powershell
+cd src-tauri; cargo test
+```
+
+## Build
+
+```powershell
+npm run tauri build
+```
+
+The installer is written to `src-tauri/target/release/bundle/nsis/`.
+
+## Files
+
+Everything routee stores is in `~/.routee`:
+
+| Path | What |
+|---|---|
+| `config.toml` | all settings, including the model catalog |
+| `state.json` | per-account usage and limits |
+| `sessions/` | routee's own transcript of each session |
+| `accounts/<id>/` | extra Claude config folders |
+| `codex/<id>/` | extra Codex accounts' `CODEX_HOME` folders |
+| `router/judge.md`, `router/examples.jsonl` | judge prompt and learned examples |
+| `skills/`, `themes/` | your skills and themes |
+
+Each project's design canvas is kept with the project, in `<project>/.routee/design/`.
+
+## Using several subscriptions
+
+Rotating between several Claude subscriptions to get past usage limits is something you need to square
+with Anthropic's terms for your plan. routee only automates switching between accounts you have
+signed in to yourself. The same goes for several ChatGPT plans with Codex and OpenAI's terms.

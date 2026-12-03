@@ -1,0 +1,633 @@
+//! Persistent configuration, stored as TOML in `~/.routee/config.toml`.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Root folder for everything routee writes: config, sessions, account dirs, skills, themes.
+pub fn routee_home() -> PathBuf {
+    if let Ok(dir) = std::env::var("ROUTEE_HOME") {
+        return PathBuf::from(dir);
+    }
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".routee")
+}
+
+pub fn config_path() -> PathBuf {
+    routee_home().join("config.toml")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Program name or absolute path of the Claude Code CLI.
+    pub claude_path: String,
+    /// Program name or absolute path of the opencode CLI.
+    pub opencode_path: String,
+    pub codex: CodexConfig,
+    pub default_cwd: Option<String>,
+    pub theme: String,
+    pub accounts: Vec<Account>,
+    pub failover: FailoverPolicy,
+    pub router: RouterConfig,
+    pub opencode: OpencodeConfig,
+    pub mcp_servers: Vec<McpServer>,
+    pub skills: SkillsConfig,
+    pub compact: CompactConfig,
+    pub optimize: OptimizeConfig,
+    pub safety: SafetyConfig,
+    /// Case-insensitive regexes. A failed turn whose error text matches one counts as a usage limit.
+    pub limit_patterns: Vec<String>,
+    /// Model APIs that routee's own agent loop talks to directly.
+    pub providers: Vec<ApiProvider>,
+    pub agent: AgentConfig,
+    /// Project folders the user trusts (canonical paths; each covers its subfolders). Only
+    /// routee's trust commands change this; see `trust.rs`.
+    pub trusted_folders: Vec<String>,
+    /// Show the models' thinking in sessions and chats, where the runner gives it out (Claude
+    /// Code and Anthropic APIs: summaries; OpenAI-compatible APIs: reasoning text).
+    pub show_thinking: bool,
+    /// The phone companion app (docs/phone.md). Only the phone commands change this.
+    pub phone: PhoneConfig,
+}
+
+/// Settings for calls with the phone companion app. Paired devices and their secrets are kept
+/// apart from this: metadata in `~/.routee/phone/devices.json`, secrets in the OS keychain.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PhoneConfig {
+    /// Off until the user turns it on; nothing listens while off.
+    pub enabled: bool,
+    pub port: u16,
+    /// The private addresses to listen on (a mesh VPN address and/or a trusted LAN address).
+    /// Never "all interfaces"; public addresses are refused.
+    pub bind_addrs: Vec<String>,
+    /// Minutes without keyboard or mouse input before routee counts you as away.
+    pub away_idle_mins: u32,
+    /// Minutes an item waits unanswered on screen before routee rings.
+    pub unanswered_mins: u32,
+    /// Minutes before a missed call is retried (once).
+    pub retry_mins: u32,
+    /// Quiet hours as "HH:MM" local time; both empty means none. May wrap past midnight.
+    pub quiet_start: String,
+    pub quiet_end: String,
+}
+
+impl Default for PhoneConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 47600,
+            bind_addrs: vec![],
+            away_idle_mins: 5,
+            unanswered_mins: 2,
+            retry_mins: 10,
+            quiet_start: String::new(),
+            quiet_end: String::new(),
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            claude_path: "claude".into(),
+            opencode_path: "opencode".into(),
+            codex: CodexConfig::default(),
+            default_cwd: None,
+            theme: "ember".into(),
+            accounts: vec![Account::default_account()],
+            failover: FailoverPolicy::default(),
+            router: RouterConfig::default(),
+            opencode: OpencodeConfig::default(),
+            mcp_servers: vec![],
+            skills: SkillsConfig::default(),
+            compact: CompactConfig::default(),
+            optimize: OptimizeConfig::default(),
+            safety: SafetyConfig::default(),
+            limit_patterns: default_limit_patterns(),
+            providers: default_providers(),
+            agent: AgentConfig::default(),
+            trusted_folders: vec![],
+            show_thinking: false,
+            phone: PhoneConfig::default(),
+        }
+    }
+}
+
+/// A model API for routee's own agent loop. `kind` is "openai" (any OpenAI-compatible
+/// chat-completions endpoint) or "anthropic" (the Messages API, with an API key).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ApiProvider {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub base_url: String,
+    /// Stored key. Leave empty to read `key_env` instead.
+    pub api_key: Option<String>,
+    /// Environment variable holding the key. Empty means the endpoint needs no key (local servers).
+    pub key_env: String,
+    pub enabled: bool,
+}
+
+impl Default for ApiProvider {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            kind: "openai".into(),
+            base_url: String::new(),
+            api_key: None,
+            key_env: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+impl ApiProvider {
+    pub fn key(&self) -> Option<String> {
+        self.api_key
+            .clone()
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| (!self.key_env.is_empty()).then(|| std::env::var(&self.key_env).ok()).flatten())
+            .filter(|k| !k.trim().is_empty())
+    }
+
+    /// Enabled, and either has a key or needs none.
+    pub fn ready(&self) -> bool {
+        let needs_key = !self.key_env.is_empty() || self.api_key.is_some();
+        self.enabled && !self.base_url.is_empty() && (!needs_key || self.key().is_some())
+    }
+}
+
+fn provider(id: &str, name: &str, kind: &str, base_url: &str, key_env: &str, enabled: bool) -> ApiProvider {
+    ApiProvider {
+        id: id.into(),
+        name: name.into(),
+        kind: kind.into(),
+        base_url: base_url.into(),
+        api_key: None,
+        key_env: key_env.into(),
+        enabled,
+    }
+}
+
+pub fn default_providers() -> Vec<ApiProvider> {
+    vec![
+        provider("zen", "opencode Zen", "openai", crate::opencode::ZEN_BASE_URL, "OPENCODE_API_KEY", true),
+        provider("anthropic", "Anthropic API", "anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY", true),
+        provider("openai", "OpenAI API", "openai", "https://api.openai.com/v1", "OPENAI_API_KEY", true),
+        provider("openrouter", "OpenRouter", "openai", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", true),
+        provider("local", "Local (Ollama / LM Studio)", "openai", "http://localhost:11434/v1", "", false),
+    ]
+}
+
+/// routee's own agent loop.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    /// Most model calls in one turn before routee stops and asks to continue.
+    pub max_steps: u32,
+    pub bash_timeout_secs: u64,
+    /// Largest tool output passed back to the model, in characters.
+    pub max_tool_output: usize,
+    /// Context window assumed when deciding to compact, in tokens.
+    pub context_window: u64,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self { max_steps: 60, bash_timeout_secs: 120, max_tool_output: 30_000, context_window: 200_000 }
+    }
+}
+
+pub fn default_limit_patterns() -> Vec<String> {
+    vec![
+        r"usage limit".into(),
+        r"hit your (session|weekly|opus|daily)? ?limit".into(),
+        r"limit reached".into(),
+        r"rate[_ ]limit".into(),
+        r"\b429\b".into(),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    /// `None` means the user's normal `~/.claude` folder; otherwise a separate CLAUDE_CONFIG_DIR.
+    pub config_dir: Option<String>,
+    pub plan: String,
+    pub enabled: bool,
+    /// Rough token budget for one 5h window. Used only for the estimated usage bar and early switch.
+    pub token_budget_5h: u64,
+}
+
+impl Default for Account {
+    fn default() -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "account".into(),
+            config_dir: None,
+            plan: "pro".into(),
+            enabled: true,
+            token_budget_5h: 0,
+        }
+    }
+}
+
+impl Account {
+    pub fn default_account() -> Self {
+        Self {
+            id: "default".into(),
+            name: "default".into(),
+            config_dir: None,
+            plan: "pro".into(),
+            enabled: true,
+            token_budget_5h: 0,
+        }
+    }
+
+    /// The folder Claude Code uses for this account.
+    pub fn resolved_config_dir(&self) -> PathBuf {
+        match &self.config_dir {
+            Some(d) => PathBuf::from(d),
+            None => dirs::home_dir().unwrap_or_default().join(".claude"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FailoverPolicy {
+    pub auto_switch: bool,
+    /// Switch before the next turn once the estimated window usage passes this percentage (0 = off).
+    pub switch_early_pct: u8,
+    pub carry_context: bool,
+    pub resume_tasks: bool,
+    pub opencode_fallback: bool,
+    /// "priority" (config order), "round-robin" or "least-used".
+    pub order: String,
+    /// How long a limited account is skipped when no reset time could be parsed.
+    pub cooldown_minutes: u32,
+    /// A rate_limit api_retry at or past this attempt number counts as a hard limit.
+    pub retry_limit_attempts: u32,
+    /// When every account is limited and no other model can take the turn (or fallback is off),
+    /// keep the turn open and carry on once a limit resets. Only while routee stays open.
+    pub wait_for_reset: bool,
+}
+
+impl Default for FailoverPolicy {
+    fn default() -> Self {
+        Self {
+            auto_switch: true,
+            switch_early_pct: 95,
+            carry_context: true,
+            resume_tasks: true,
+            opencode_fallback: true,
+            order: "priority".into(),
+            cooldown_minutes: 60,
+            retry_limit_attempts: 3,
+            wait_for_reset: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RouterConfig {
+    pub enabled: bool,
+    pub judge_enabled: bool,
+    /// opencode model selector (`provider/model`) used to rank prompts.
+    pub judge_model: String,
+    pub judge_timeout_ms: u64,
+    /// Prompts shorter than this skip the judge and use heuristics.
+    pub skip_short_chars: usize,
+    /// 0.0 leans cheaper, 1.0 leans smarter.
+    pub bias: f32,
+    /// Prefer free models (no token cap) whenever one reaches the needed level.
+    pub prefer_free: bool,
+    pub learn_from_overrides: bool,
+    /// Stop and show the judge's questions when a prompt is too vague for a good result.
+    pub ask_when_unclear: bool,
+    /// Ambiguity score (0..1) at or above which questions are shown.
+    pub unclear_threshold: f32,
+    /// Every routable model, Claude and opencode alike.
+    pub catalog: Vec<crate::router::ModelEntry>,
+    /// Re-rank automatic levels (and look for new free opencode models) this often. 0 = only by hand.
+    pub rank_every_hours: u32,
+    /// Catalog migrations already applied to this config. Missing in old files, so it reads as 0.
+    #[serde(default)]
+    pub catalog_rev: u32,
+}
+
+/// The newest catalog migration (see `migrate`).
+pub const CATALOG_REV: u32 = 2;
+
+/// OpenAI's Codex CLI, driven through `codex app-server` (or `codex exec` on older versions),
+/// signed in by the user through Codex's own ChatGPT sign-in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodexConfig {
+    pub enabled: bool,
+    /// Program name or absolute path of the Codex CLI.
+    pub path: String,
+    /// ChatGPT accounts, tried in this order. Each has its own CODEX_HOME.
+    pub accounts: Vec<CodexAccount>,
+}
+
+impl Default for CodexConfig {
+    fn default() -> Self {
+        Self { enabled: true, path: "codex".into(), accounts: vec![CodexAccount::default_account()] }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodexAccount {
+    pub id: String,
+    pub name: String,
+    /// `None` means Codex's normal `~/.codex`; otherwise this folder is its CODEX_HOME.
+    pub home: Option<String>,
+    pub enabled: bool,
+}
+
+impl Default for CodexAccount {
+    fn default() -> Self {
+        Self { id: uuid::Uuid::new_v4().to_string(), name: "Codex".into(), home: None, enabled: true }
+    }
+}
+
+impl CodexAccount {
+    pub const DEFAULT_ID: &'static str = "default";
+
+    pub fn default_account() -> Self {
+        Self { id: Self::DEFAULT_ID.into(), ..Default::default() }
+    }
+
+    /// A new account with its own folder under ~/.routee/codex.
+    pub fn new_extra(name: &str) -> Self {
+        let id = uuid::Uuid::new_v4().to_string();
+        let home = routee_home().join("codex").join(&id).display().to_string();
+        Self { id, name: name.into(), home: Some(home), enabled: true }
+    }
+}
+
+impl Default for RouterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            judge_enabled: true,
+            judge_model: "opencode/deepseek-v4.1-flash-free".into(),
+            judge_timeout_ms: 8000,
+            skip_short_chars: 40,
+            bias: 0.5,
+            prefer_free: true,
+            learn_from_overrides: true,
+            ask_when_unclear: true,
+            unclear_threshold: 0.7,
+            catalog: crate::router::default_catalog(),
+            rank_every_hours: 24,
+            catalog_rev: CATALOG_REV,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpencodeConfig {
+    pub enabled: bool,
+    pub free_for_trivial: bool,
+    pub allow_subagent: bool,
+    /// Optional key for paid opencode models; the OPENCODE_API_KEY environment variable also works.
+    pub api_key: Option<String>,
+    pub paid_fallback: bool,
+    /// Append `#<effort>` variants to model selectors. Retried without one if the model rejects it.
+    pub use_variants: bool,
+}
+
+impl Default for OpencodeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            free_for_trivial: true,
+            allow_subagent: true,
+            api_key: None,
+            paid_fallback: false,
+            use_variants: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct McpServer {
+    pub name: String,
+    /// "stdio" or "http".
+    pub transport: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    pub enabled: bool,
+    /// "global" or "project".
+    pub scope: String,
+}
+
+impl Default for McpServer {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            transport: "stdio".into(),
+            command: String::new(),
+            args: vec![],
+            env: BTreeMap::new(),
+            url: String::new(),
+            headers: BTreeMap::new(),
+            enabled: true,
+            scope: "global".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SkillsConfig {
+    /// Skill names the user has switched off.
+    pub disabled: Vec<String>,
+    /// Skills activated automatically on the first turn of every session.
+    pub autoload: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompactConfig {
+    /// Compact the Claude session before a turn once its context passes the threshold.
+    /// Claude Code also compacts on its own near the limit; this does it earlier.
+    pub enabled: bool,
+    pub threshold_tokens: u64,
+}
+
+impl Default for CompactConfig {
+    fn default() -> Self {
+        Self { enabled: true, threshold_tokens: 140_000 }
+    }
+}
+
+/// Experimental token saving.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OptimizeConfig {
+    pub enabled: bool,
+    /// Strip filler words from prompts before sending (code is left alone).
+    pub compress_prompts: bool,
+    /// Ask models for terse, caveman-style replies.
+    pub terse_replies: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SafetyConfig {
+    /// When a model's safety filter refuses a turn, retry on the next model that fits.
+    pub fallback_on_refusal: bool,
+    /// Let that retry go to an opencode model.
+    pub allow_opencode_downgrade: bool,
+    /// Case-insensitive regexes that mark a turn as refused.
+    pub refusal_patterns: Vec<String>,
+}
+
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self {
+            fallback_on_refusal: true,
+            allow_opencode_downgrade: true,
+            refusal_patterns: vec![
+                r"stop_reason\W+refusal".into(),
+                r"violat\w* (our |the )?usage polic".into(),
+                r"flagged (by|as) (potentially )?(unsafe|harmful)".into(),
+                r"declined (to respond|by) .*safety".into(),
+            ],
+        }
+    }
+}
+
+/// Brings an older config's catalog up to date. Returns whether anything changed.
+pub fn migrate(cfg: &mut Config) -> bool {
+    let start = cfg.router.catalog_rev;
+    if cfg.router.catalog_rev < 1 {
+        // Rev 1: Codex joins the catalog.
+        if !cfg.router.catalog.iter().any(|m| m.provider == "codex") {
+            if let Some(codex) = crate::router::default_catalog().into_iter().find(|m| m.provider == "codex") {
+                cfg.router.catalog.insert(0, codex);
+            }
+        }
+        cfg.router.catalog_rev = 1;
+    }
+    if cfg.router.catalog_rev < 2 {
+        // Rev 2: Codex gets an account list. Its one account keeps the normal ~/.codex.
+        if cfg.codex.accounts.is_empty() {
+            cfg.codex.accounts.push(CodexAccount::default_account());
+        }
+        cfg.router.catalog_rev = 2;
+    }
+    cfg.router.catalog_rev != start
+}
+
+pub fn load() -> Config {
+    let path = config_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match toml::from_str::<Config>(&text) {
+            Ok(mut cfg) => {
+                if migrate(&mut cfg) {
+                    let _ = save(&cfg);
+                }
+                cfg
+            }
+            Err(e) => {
+                eprintln!("routee: config parse error, using defaults: {e}");
+                Config::default()
+            }
+        },
+        Err(_) => {
+            let cfg = Config::default();
+            let _ = save(&cfg);
+            cfg
+        }
+    }
+}
+
+pub fn save(cfg: &Config) -> anyhow::Result<()> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = toml::to_string_pretty(cfg)?;
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_round_trips_through_toml() {
+        let cfg = Config::default();
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.accounts.len(), 1);
+        assert!(back.router.catalog.iter().any(|m| m.id == "opus"));
+    }
+
+    #[test]
+    fn missing_keys_fall_back_to_defaults() {
+        let back: Config = toml::from_str("theme = \"moss\"").unwrap();
+        assert_eq!(back.theme, "moss");
+        assert!(back.failover.auto_switch);
+    }
+
+    #[test]
+    fn a_config_from_before_ranking_loads_and_gains_codex() {
+        let old = r#"
+[router]
+enabled = true
+judge_model = "opencode/deepseek-v4.1-flash-free"
+
+[[router.catalog]]
+id = "opencode/big-pickle"
+alias = "pickle"
+provider = "opencode"
+level = "strong"
+free = true
+enabled = true
+"#;
+        let mut cfg: Config = toml::from_str(old).unwrap();
+        assert_eq!(cfg.router.catalog_rev, 0);
+        let pickle = &cfg.router.catalog[0];
+        assert!(!pickle.pinned, "old entries are left to ranking");
+        assert_eq!(pickle.level_by, "");
+        assert!(migrate(&mut cfg));
+        assert_eq!(cfg.router.catalog[0].id, "codex/default");
+        assert_eq!(cfg.router.catalog.len(), 2);
+        assert!(!migrate(&mut cfg), "runs once");
+        assert_eq!(cfg.router.rank_every_hours, 24);
+    }
+
+    #[test]
+    fn codex_settings_from_before_accounts_get_the_one_default_account() {
+        let old = "[codex]\nenabled = true\npath = \"codex\"\n\n[router]\ncatalog_rev = 1\n";
+        let mut cfg: Config = toml::from_str(old).unwrap();
+        assert_eq!(cfg.codex.accounts.len(), 1);
+        assert_eq!(cfg.codex.accounts[0].id, CodexAccount::DEFAULT_ID);
+        assert_eq!(cfg.codex.accounts[0].home, None, "the first account keeps the normal ~/.codex");
+        // An emptied list is refilled once, by the migration.
+        cfg.codex.accounts.clear();
+        assert!(migrate(&mut cfg));
+        assert_eq!(cfg.codex.accounts.len(), 1);
+        assert!(cfg.failover.wait_for_reset);
+        let extra = CodexAccount::new_extra("work");
+        assert!(extra.home.as_deref().is_some_and(|h| h.contains("codex")));
+    }
+}

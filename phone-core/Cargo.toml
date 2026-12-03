@@ -1,0 +1,30 @@
+[package]
+name = "routee-phone-core"
+version = "0.1.0"
+edition = "2021"
+description = "Shared core for routee's phone companion: pairing, the post-quantum TLS link and the call protocol"
+license = "GPL-3.0-only"
+
+[lib]
+name = "routee_phone_core"
+
+[dependencies]
+# aws-lc-rs provides the hybrid X25519MLKEM768 group. TLS 1.3-only is enforced in code
+# (`with_protocol_versions` in src/tls.rs), because a crate linking this one may turn on `tls12`.
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+tokio = { version = "1", features = ["io-util", "time", "macros", "rt"] }
+aws-lc-rs = "1"
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+zeroize = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "time", "macros", "rt-multi-thread", "test-util", "net"] }
+# Only for examples/fake_phone.rs: reads the pairing QR code from a screenshot.
+rqrr = "0.8"
+image = { version = "0.25", default-features = false, features = ["png"] }

@@ -1,0 +1,719 @@
+//! Streaming model clients for routee's own agent loop.
+//!
+//! Two wire formats cover almost every provider:
+//! - "openai": OpenAI-compatible chat completions (opencode Zen, OpenAI, OpenRouter, Ollama,
+//!   LM Studio, vLLM, …)
+//! - "anthropic": the Anthropic Messages API, with an API key.
+//!
+//! Conversations are kept in a provider-neutral form (`Msg`) and converted per request, so a
+//! session can move between providers.
+
+use crate::config::ApiProvider;
+use crate::router::Effort;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum Msg {
+    User { text: String },
+    Assistant {
+        text: String,
+        #[serde(default)]
+        calls: Vec<Call>,
+        /// Anthropic thinking blocks, replayed verbatim (they carry signatures) on tool turns.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        thinking: Vec<Value>,
+    },
+    Tool { id: String, name: String, content: String, is_error: bool },
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolDef {
+    pub name: String,
+    pub description: String,
+    pub schema: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stop {
+    End,
+    ToolUse,
+    MaxTokens,
+    Refusal,
+    Other(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Reply {
+    pub text: String,
+    pub calls: Vec<Call>,
+    pub thinking: Vec<Value>,
+    /// Reasoning text from OpenAI-compatible providers (`reasoning_content` or `reasoning`), only
+    /// for showing to the user: never sent back to the model, never part of `text`.
+    pub reasoning: String,
+    pub stop: Stop,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ErrKind {
+    /// 429 / overloaded: try another model.
+    RateLimit,
+    /// 401 / 403: the key is wrong or missing.
+    Auth,
+    /// 400: the request was rejected.
+    BadRequest,
+    Cancelled,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub struct CallError {
+    pub kind: ErrKind,
+    pub message: String,
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+fn cerr(kind: ErrKind, message: impl Into<String>) -> CallError {
+    CallError { kind, message: message.into() }
+}
+
+/// Per-turn switches, turned off when a provider rejects an optional field.
+#[derive(Debug, Clone, Default)]
+pub struct Quirks {
+    pub no_effort: bool,
+    pub no_stream_options: bool,
+}
+
+pub struct Request<'a> {
+    pub provider: &'a ApiProvider,
+    pub key: Option<String>,
+    pub model: &'a str,
+    pub system: &'a str,
+    pub messages: &'a [Msg],
+    pub tools: &'a [ToolDef],
+    pub effort: Effort,
+}
+
+/// Runs one model call, streaming text through `on_text`. Retries once without optional
+/// fields if the provider rejects them.
+pub async fn complete(
+    req: &Request<'_>,
+    quirks: &mut Quirks,
+    on_text: &mut (dyn FnMut(&str) + Send),
+    cancel: &Arc<AtomicBool>,
+) -> Result<Reply, CallError> {
+    let first = call_once(req, quirks, on_text, cancel).await;
+    match first {
+        Err(e) if e.kind == ErrKind::BadRequest && !(quirks.no_effort && quirks.no_stream_options) => {
+            quirks.no_effort = true;
+            quirks.no_stream_options = true;
+            call_once(req, quirks, on_text, cancel).await
+        }
+        other => other,
+    }
+}
+
+async fn call_once(
+    req: &Request<'_>,
+    quirks: &Quirks,
+    on_text: &mut (dyn FnMut(&str) + Send),
+    cancel: &Arc<AtomicBool>,
+) -> Result<Reply, CallError> {
+    let base = req.provider.base_url.trim_end_matches('/');
+    let (url, body) = match req.provider.kind.as_str() {
+        "anthropic" => (format!("{base}/v1/messages"), anthropic_body(req, quirks)),
+        _ => (format!("{base}/chat/completions"), openai_body(req, quirks)),
+    };
+    let client = crate::net::client_builder()
+        .connect_timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| cerr(ErrKind::Other, e.to_string()))?;
+    let mut rb = client.post(&url).json(&body).header("accept", "text/event-stream");
+    if req.provider.kind == "anthropic" {
+        rb = rb.header("anthropic-version", "2023-06-01");
+        if let Some(k) = &req.key {
+            rb = rb.header("x-api-key", k);
+        }
+    } else if let Some(k) = &req.key {
+        rb = rb.bearer_auth(k);
+    }
+    if req.provider.id == "openrouter" {
+        rb = rb.header("X-Title", "routee");
+    }
+    let resp = tokio::select! {
+        r = rb.send() => r.map_err(|e| cerr(ErrKind::Other, format!("could not reach {}: {e}", req.provider.name)))?,
+        _ = wait_cancel(cancel) => return Err(cerr(ErrKind::Cancelled, "stopped")),
+    };
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        let msg = error_message(&text).unwrap_or_else(|| crate::store::clip(&text, 400));
+        let kind = match status.as_u16() {
+            401 | 403 => ErrKind::Auth,
+            429 | 529 | 503 => ErrKind::RateLimit,
+            400 | 404 | 422 => ErrKind::BadRequest,
+            _ => ErrKind::Other,
+        };
+        return Err(cerr(kind, format!("{} {}: {msg}", req.provider.name, status.as_u16())));
+    }
+
+    // Read the body on its own task so a stop request never waits on the network.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<Vec<u8>, String>>();
+    let reader = tokio::spawn(async move {
+        let mut resp = resp;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(300), resp.chunk()).await {
+                Ok(Ok(Some(b))) => {
+                    if tx.send(Ok(b.to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Ok(Ok(None)) => break,
+                Ok(Err(e)) => {
+                    let _ = tx.send(Err(e.to_string()));
+                    break;
+                }
+                Err(_) => {
+                    let _ = tx.send(Err("no data from the model for 5 minutes".into()));
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut parser = if req.provider.kind == "anthropic" { Parser::anthropic() } else { Parser::openai() };
+    let mut buf = String::new();
+    loop {
+        let next = tokio::select! {
+            n = rx.recv() => n,
+            _ = wait_cancel(cancel) => { reader.abort(); return Err(cerr(ErrKind::Cancelled, "stopped")); }
+        };
+        let Some(chunk) = next else { break };
+        let bytes = chunk.map_err(|e| cerr(ErrKind::Other, e))?;
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(i) = buf.find('\n') {
+            let line = buf[..i].trim_end_matches('\r').to_string();
+            buf.drain(..=i);
+            if let Some(data) = line.strip_prefix("data:") {
+                let data = data.trim();
+                if data == "[DONE]" || data.is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Value>(data) {
+                    Ok(v) => parser.feed(&v, on_text)?,
+                    Err(_) => continue,
+                }
+            }
+        }
+    }
+    Ok(parser.finish())
+}
+
+async fn wait_cancel(cancel: &Arc<AtomicBool>) {
+    while !cancel.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+fn error_message(body: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let e = v.get("error")?;
+    Some(match e {
+        Value::String(s) => s.clone(),
+        _ => e.get("message").and_then(|m| m.as_str()).map(String::from).unwrap_or_else(|| e.to_string()),
+    })
+}
+
+// ---------- request bodies ----------
+
+fn openai_effort(e: Effort) -> &'static str {
+    match e {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        _ => "high",
+    }
+}
+
+pub fn openai_messages(system: &str, messages: &[Msg]) -> Vec<Value> {
+    let mut out = vec![json!({"role": "system", "content": system})];
+    for m in messages {
+        match m {
+            Msg::User { text } => out.push(json!({"role": "user", "content": text})),
+            Msg::Assistant { text, calls, .. } => {
+                let mut v = json!({"role": "assistant", "content": if text.is_empty() && !calls.is_empty() { Value::Null } else { json!(text) }});
+                if !calls.is_empty() {
+                    v["tool_calls"] = Value::Array(
+                        calls
+                            .iter()
+                            .map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.args.to_string()}}))
+                            .collect(),
+                    );
+                }
+                out.push(v);
+            }
+            Msg::Tool { id, content, .. } => out.push(json!({"role": "tool", "tool_call_id": id, "content": content})),
+        }
+    }
+    out
+}
+
+fn openai_body(req: &Request<'_>, q: &Quirks) -> Value {
+    let mut body = json!({
+        "model": req.model,
+        "messages": openai_messages(req.system, req.messages),
+        "stream": true,
+    });
+    if !req.tools.is_empty() {
+        body["tools"] = Value::Array(
+            req.tools
+                .iter()
+                .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.schema}}))
+                .collect(),
+        );
+    }
+    if !q.no_stream_options {
+        body["stream_options"] = json!({"include_usage": true});
+    }
+    if !q.no_effort && req.effort != Effort::Medium {
+        body["reasoning_effort"] = json!(openai_effort(req.effort));
+    }
+    body
+}
+
+/// Anthropic accepts tool ids matching [A-Za-z0-9_-]+; other providers' ids (e.g. "functions.Write:0") are rewritten
+/// the same way on both the call and its result, so a session can move between providers.
+fn anthropic_id(id: &str) -> String {
+    let s: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    if s.is_empty() { "toolu_none".into() } else { s }
+}
+
+/// Anthropic wants alternating turns, with tool results inside a user turn.
+pub fn anthropic_messages(messages: &[Msg], with_thinking: bool) -> Vec<Value> {
+    let mut out: Vec<Value> = vec![];
+    let push = |role: &str, block: Value, out: &mut Vec<Value>| {
+        if let Some(last) = out.last_mut() {
+            if last["role"] == role {
+                last["content"].as_array_mut().unwrap().push(block);
+                return;
+            }
+        }
+        out.push(json!({"role": role, "content": [block]}));
+    };
+    for m in messages {
+        match m {
+            Msg::User { text } => push("user", json!({"type": "text", "text": text}), &mut out),
+            Msg::Assistant { text, calls, thinking } => {
+                if with_thinking {
+                    for t in thinking {
+                        push("assistant", t.clone(), &mut out);
+                    }
+                }
+                if !text.is_empty() {
+                    push("assistant", json!({"type": "text", "text": text}), &mut out);
+                }
+                for c in calls {
+                    let input = if c.args.is_object() { c.args.clone() } else { json!({}) };
+                    push("assistant", json!({"type": "tool_use", "id": anthropic_id(&c.id), "name": c.name, "input": input}), &mut out);
+                }
+                if text.is_empty() && calls.is_empty() {
+                    push("assistant", json!({"type": "text", "text": "(no reply)"}), &mut out);
+                }
+            }
+            Msg::Tool { id, content, is_error, .. } => push(
+                "user",
+                json!({"type": "tool_result", "tool_use_id": anthropic_id(id), "content": content, "is_error": is_error}),
+                &mut out,
+            ),
+        }
+    }
+    out
+}
+
+fn thinking_budget(e: Effort) -> u32 {
+    match e {
+        Effort::Low => 0,
+        Effort::Medium => 2_048,
+        Effort::High => 8_192,
+        Effort::Xhigh => 16_384,
+        Effort::Max => 32_000,
+    }
+}
+
+fn anthropic_body(req: &Request<'_>, q: &Quirks) -> Value {
+    let budget = if q.no_effort { 0 } else { thinking_budget(req.effort) };
+    let mut body = json!({
+        "model": req.model,
+        "max_tokens": 16_000 + budget,
+        "stream": true,
+        "system": [{"type": "text", "text": req.system, "cache_control": {"type": "ephemeral"}}],
+        "messages": anthropic_messages(req.messages, budget > 0),
+    });
+    if !req.tools.is_empty() {
+        let n = req.tools.len();
+        body["tools"] = Value::Array(
+            req.tools
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let mut v = json!({"name": t.name, "description": t.description, "input_schema": t.schema});
+                    if i + 1 == n {
+                        v["cache_control"] = json!({"type": "ephemeral"});
+                    }
+                    v
+                })
+                .collect(),
+        );
+    }
+    if budget > 0 {
+        body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+    }
+    body
+}
+
+// ---------- stream parsing ----------
+
+#[derive(Default)]
+struct PartialCall {
+    id: String,
+    name: String,
+    args: String,
+}
+
+#[derive(Default)]
+struct Block {
+    kind: String,
+    text: String,
+    signature: String,
+    data: String,
+    call: PartialCall,
+}
+
+struct Parser {
+    anthropic: bool,
+    text: String,
+    reasoning: String,
+    calls: BTreeMap<usize, PartialCall>,
+    blocks: BTreeMap<usize, Block>,
+    stop: Option<String>,
+    input_tokens: u64,
+    output_tokens: u64,
+}
+
+impl Parser {
+    fn openai() -> Self {
+        Self { anthropic: false, text: String::new(), reasoning: String::new(), calls: BTreeMap::new(), blocks: BTreeMap::new(), stop: None, input_tokens: 0, output_tokens: 0 }
+    }
+
+    fn anthropic() -> Self {
+        Self { anthropic: true, ..Self::openai() }
+    }
+
+    fn feed(&mut self, v: &Value, on_text: &mut (dyn FnMut(&str) + Send)) -> Result<(), CallError> {
+        if let Some(e) = v.get("error") {
+            let msg = e.get("message").and_then(|m| m.as_str()).unwrap_or("stream error").to_string();
+            let t = e.get("type").and_then(|m| m.as_str()).unwrap_or("");
+            let kind = if t.contains("overloaded") || t.contains("rate_limit") || msg.to_lowercase().contains("rate limit") {
+                ErrKind::RateLimit
+            } else {
+                ErrKind::Other
+            };
+            return Err(cerr(kind, msg));
+        }
+        if self.anthropic { self.feed_anthropic(v, on_text) } else { self.feed_openai(v, on_text) }
+        Ok(())
+    }
+
+    fn feed_openai(&mut self, v: &Value, on_text: &mut (dyn FnMut(&str) + Send)) {
+        if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+            self.input_tokens = u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(self.input_tokens);
+            self.output_tokens = u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(self.output_tokens);
+        }
+        let Some(choice) = v.pointer("/choices/0") else { return };
+        if let Some(r) = choice.get("finish_reason").and_then(|r| r.as_str()) {
+            self.stop = Some(r.to_string());
+        }
+        let Some(delta) = choice.get("delta") else { return };
+        // DeepSeek and others send `reasoning_content`; OpenRouter sends `reasoning`.
+        if let Some(t) = delta.get("reasoning_content").or_else(|| delta.get("reasoning")).and_then(|t| t.as_str()) {
+            self.reasoning.push_str(t);
+        }
+        if let Some(t) = delta.get("content").and_then(|t| t.as_str()) {
+            if !t.is_empty() {
+                self.text.push_str(t);
+                on_text(t);
+            }
+        }
+        if let Some(calls) = delta.get("tool_calls").and_then(|c| c.as_array()) {
+            for (pos, c) in calls.iter().enumerate() {
+                let idx = c.get("index").and_then(|i| i.as_u64()).map(|i| i as usize).unwrap_or(pos);
+                let p = self.calls.entry(idx).or_default();
+                if let Some(id) = c.get("id").and_then(|x| x.as_str()) {
+                    if !id.is_empty() {
+                        p.id = id.to_string();
+                    }
+                }
+                if let Some(n) = c.pointer("/function/name").and_then(|x| x.as_str()) {
+                    p.name.push_str(n);
+                }
+                if let Some(a) = c.pointer("/function/arguments") {
+                    match a {
+                        Value::String(s) => p.args.push_str(s),
+                        Value::Object(_) => p.args = a.to_string(),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn feed_anthropic(&mut self, v: &Value, on_text: &mut (dyn FnMut(&str) + Send)) {
+        let idx = v.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
+        match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+            "message_start" => {
+                if let Some(u) = v.pointer("/message/usage") {
+                    let n = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                    self.input_tokens = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+                    self.output_tokens = n("output_tokens");
+                }
+            }
+            "content_block_start" => {
+                let cb = v.get("content_block").cloned().unwrap_or(json!({}));
+                let mut b = Block { kind: cb.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string(), ..Default::default() };
+                match b.kind.as_str() {
+                    "tool_use" => {
+                        b.call.id = cb.get("id").and_then(|x| x.as_str()).unwrap_or("").into();
+                        b.call.name = cb.get("name").and_then(|x| x.as_str()).unwrap_or("").into();
+                    }
+                    "redacted_thinking" => b.data = cb.get("data").and_then(|x| x.as_str()).unwrap_or("").into(),
+                    "text" => {
+                        if let Some(t) = cb.get("text").and_then(|x| x.as_str()) {
+                            b.text.push_str(t);
+                        }
+                    }
+                    _ => {}
+                }
+                self.blocks.insert(idx, b);
+            }
+            "content_block_delta" => {
+                let Some(b) = self.blocks.get_mut(&idx) else { return };
+                let d = v.get("delta").cloned().unwrap_or(json!({}));
+                match d.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                    "text_delta" => {
+                        let t = d.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                        b.text.push_str(t);
+                        self.text.push_str(t);
+                        on_text(t);
+                    }
+                    "input_json_delta" => b.call.args.push_str(d.get("partial_json").and_then(|x| x.as_str()).unwrap_or("")),
+                    "thinking_delta" => b.text.push_str(d.get("thinking").and_then(|x| x.as_str()).unwrap_or("")),
+                    "signature_delta" => b.signature.push_str(d.get("signature").and_then(|x| x.as_str()).unwrap_or("")),
+                    _ => {}
+                }
+            }
+            "message_delta" => {
+                if let Some(r) = v.pointer("/delta/stop_reason").and_then(|r| r.as_str()) {
+                    self.stop = Some(r.to_string());
+                }
+                if let Some(o) = v.pointer("/usage/output_tokens").and_then(|x| x.as_u64()) {
+                    self.output_tokens = o;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(self) -> Reply {
+        let mut calls = vec![];
+        let mut thinking = vec![];
+        let parse_args = |s: &str| -> Value {
+            if s.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(s).unwrap_or_else(|_| json!({"_raw": s}))
+            }
+        };
+        if self.anthropic {
+            for (_, b) in self.blocks {
+                match b.kind.as_str() {
+                    "tool_use" => calls.push(Call { id: b.call.id, name: b.call.name, args: parse_args(&b.call.args) }),
+                    "thinking" => thinking.push(json!({"type": "thinking", "thinking": b.text, "signature": b.signature})),
+                    "redacted_thinking" => thinking.push(json!({"type": "redacted_thinking", "data": b.data})),
+                    _ => {}
+                }
+            }
+        } else {
+            for (i, p) in self.calls {
+                let id = if p.id.is_empty() { format!("call_{i}_{}", uuid::Uuid::new_v4().simple()) } else { p.id };
+                calls.push(Call { id, name: p.name, args: parse_args(&p.args) });
+            }
+        }
+        let stop = match self.stop.as_deref() {
+            Some("tool_calls") | Some("tool_use") | Some("function_call") => Stop::ToolUse,
+            Some("stop") | Some("end_turn") | Some("stop_sequence") | None => {
+                if calls.is_empty() { Stop::End } else { Stop::ToolUse }
+            }
+            Some("length") | Some("max_tokens") => Stop::MaxTokens,
+            Some("content_filter") | Some("refusal") => Stop::Refusal,
+            Some(other) => {
+                if calls.is_empty() { Stop::Other(other.to_string()) } else { Stop::ToolUse }
+            }
+        };
+        Reply { text: self.text, calls, thinking, reasoning: self.reasoning, stop, input_tokens: self.input_tokens, output_tokens: self.output_tokens }
+    }
+}
+
+/// Lists model ids from a provider, to test its key and help fill the catalog.
+pub async fn list_models(p: &ApiProvider, key: Option<String>) -> anyhow::Result<Vec<String>> {
+    let base = p.base_url.trim_end_matches('/');
+    let url = if p.kind == "anthropic" { format!("{base}/v1/models") } else { format!("{base}/models") };
+    let client = crate::net::client_builder().timeout(Duration::from_secs(20)).build()?;
+    let mut rb = client.get(url);
+    if p.kind == "anthropic" {
+        rb = rb.header("anthropic-version", "2023-06-01");
+        if let Some(k) = &key {
+            rb = rb.header("x-api-key", k);
+        }
+    } else if let Some(k) = &key {
+        rb = rb.bearer_auth(k);
+    }
+    let resp = rb.send().await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        anyhow::bail!("{}: {}", status.as_u16(), error_message(&text).unwrap_or_else(|| crate::store::clip(&text, 200)));
+    }
+    let v: Value = serde_json::from_str(&text)?;
+    let list = v.get("data").or_else(|| v.get("models")).and_then(|d| d.as_array()).cloned().unwrap_or_default();
+    let mut ids: Vec<String> = list
+        .iter()
+        .filter_map(|m| m.get("id").or_else(|| m.get("name")).and_then(|x| x.as_str()).map(String::from))
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed_all(p: &mut Parser, lines: &[&str]) -> String {
+        let mut seen = String::new();
+        for l in lines {
+            let v: Value = serde_json::from_str(l).unwrap();
+            p.feed(&v, &mut |t: &str| seen.push_str(t)).unwrap();
+        }
+        seen
+    }
+
+    #[test]
+    fn openai_stream_with_tool_call() {
+        let mut p = Parser::openai();
+        let seen = feed_all(&mut p, &[
+            r#"{"choices":[{"delta":{"content":"Let me look."}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"Read","arguments":"{\"file_"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"path\":\"a.rs\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":9}}"#,
+        ]);
+        let r = p.finish();
+        assert_eq!(seen, "Let me look.");
+        assert_eq!(r.stop, Stop::ToolUse);
+        assert_eq!(r.calls, vec![Call { id: "c1".into(), name: "Read".into(), args: json!({"file_path": "a.rs"}) }]);
+        assert_eq!((r.input_tokens, r.output_tokens), (120, 9));
+    }
+
+    #[test]
+    fn openai_reasoning_is_kept_apart_from_text() {
+        let mut p = Parser::openai();
+        let seen = feed_all(&mut p, &[
+            r#"{"choices":[{"delta":{"reasoning_content":"First, "}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":"check."}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":null,"content":"Done."}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ]);
+        let r = p.finish();
+        assert_eq!(seen, "Done.");
+        assert_eq!(r.text, "Done.");
+        assert_eq!(r.reasoning, "First, check.");
+    }
+
+    #[test]
+    fn anthropic_stream_with_thinking_and_tool() {
+        let mut p = Parser::anthropic();
+        feed_all(&mut p, &[
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":50,"cache_read_input_tokens":1000,"output_tokens":1}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Editing."}}"#,
+            r#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu1","name":"Edit"}}"#,
+            r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"x\"}"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":42}}"#,
+        ]);
+        let r = p.finish();
+        assert_eq!(r.text, "Editing.");
+        assert_eq!(r.stop, Stop::ToolUse);
+        assert_eq!(r.calls[0].name, "Edit");
+        assert_eq!(r.thinking[0]["signature"], "sig");
+        assert_eq!((r.input_tokens, r.output_tokens), (1050, 42));
+    }
+
+    #[test]
+    fn refusal_and_errors() {
+        let mut p = Parser::anthropic();
+        feed_all(&mut p, &[r#"{"type":"message_delta","delta":{"stop_reason":"refusal"}}"#]);
+        assert_eq!(p.finish().stop, Stop::Refusal);
+        let mut p = Parser::openai();
+        let v = json!({"error": {"type": "overloaded_error", "message": "Overloaded"}});
+        assert_eq!(p.feed(&v, &mut |_: &str| {}).unwrap_err().kind, ErrKind::RateLimit);
+    }
+
+    #[test]
+    fn anthropic_ids_are_made_valid() {
+        assert_eq!(anthropic_id("functions.Write:0"), "functions_Write_0");
+        assert_eq!(anthropic_id("call_abc-1"), "call_abc-1");
+        assert_eq!(anthropic_id(""), "toolu_none");
+    }
+
+    #[test]
+    fn anthropic_messages_group_tool_results() {
+        let msgs = vec![
+            Msg::User { text: "fix it".into() },
+            Msg::Assistant { text: "".into(), calls: vec![
+                Call { id: "a".into(), name: "Read".into(), args: json!({"file_path": "x"}) },
+                Call { id: "b".into(), name: "Read".into(), args: json!({"file_path": "y"}) },
+            ], thinking: vec![] },
+            Msg::Tool { id: "a".into(), name: "Read".into(), content: "1".into(), is_error: false },
+            Msg::Tool { id: "b".into(), name: "Read".into(), content: "2".into(), is_error: false },
+            Msg::User { text: "and also".into() },
+        ];
+        let out = anthropic_messages(&msgs, false);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[2]["role"], "user");
+        assert_eq!(out[2]["content"].as_array().unwrap().len(), 3);
+        let oa = openai_messages("sys", &msgs);
+        assert_eq!(oa[2]["tool_calls"].as_array().unwrap().len(), 2);
+        assert_eq!(oa[2]["content"], Value::Null);
+        assert_eq!(oa[3]["role"], "tool");
+    }
+}

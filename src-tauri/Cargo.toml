@@ -1,0 +1,42 @@
+[package]
+name = "routee"
+version = "0.1.0"
+description = "routee: a minimal TUI-style agent harness"
+edition = "2021"
+
+[lib]
+name = "routee_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tokio = { version = "1", features = ["process", "io-util", "net", "sync", "time", "macros", "rt-multi-thread", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider"] }
+# aws-lc-rs provider: offers the hybrid X25519MLKEM768 (post-quantum) key exchange first.
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+webpki-roots = "1"
+anyhow = "1"
+dirs = "5"
+uuid = { version = "1", features = ["v4"] }
+which = "6"
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Phone companion (docs/phone.md): shared link core, keychain for secrets, interface list, QR codes.
+routee-phone-core = { path = "../phone-core" }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+if-addrs = "0.13"
+qrcode = { version = "0.14", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
+
+[profile.release]
+strip = true
+lto = true

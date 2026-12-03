@@ -1,0 +1,530 @@
+//! Driving the Claude Code CLI in print mode and turning its stream-json output into events.
+
+use serde_json::Value;
+
+/// Permission modes as routee names them, mapped to Claude Code's `--permission-mode`.
+pub fn permission_mode_flag(mode: &str) -> &'static str {
+    match mode {
+        "manual" => "default",
+        "accept-edits" => "acceptEdits",
+        "plan" => "plan",
+        // Claude Code's classifier mode. Never bypassPermissions.
+        "auto" => "auto",
+        _ => "default",
+    }
+}
+
+/// Flags for a folder the user hasn't trusted (checked against Claude Code 2.1.335):
+/// - `--restricted`: removes Bash, PowerShell, the other code-running tools and WebFetch, ignores
+///   the user, project and local settings files, and keeps the file tools inside the folder.
+/// - `--safe-mode`: no CLAUDE.md, skills, plugins, hooks or MCP servers from anywhere.
+/// - `--strict-mcp-config`: only the MCP servers routee passes with `--mcp-config`.
+pub const UNTRUSTED_FLAGS: &[&str] = &["--restricted", "--safe-mode", "--strict-mcp-config"];
+
+pub struct RunSpec {
+    pub model: String,
+    pub effort: String,
+    pub mode: String,
+    /// Session id or absolute `.jsonl` path to resume.
+    pub resume: Option<String>,
+    pub mcp_config_file: Option<String>,
+    pub permission_tool: Option<String>,
+    pub plugin_dirs: Vec<String>,
+    pub append_system_prompt_file: Option<String>,
+    /// `--thinking-display summarized`: stream thinking summaries instead of leaving them out.
+    /// The flag is hidden in Claude Code 2.1, so it is only passed when the user asks to see thinking.
+    pub thinking_display: bool,
+    /// A chat-tab turn: `--tools ""`, so Claude has no built-in tools at all, and the system
+    /// prompt file replaces Claude Code's own (coding) system prompt instead of adding to it.
+    pub no_tools: bool,
+}
+
+pub fn build_args(spec: &RunSpec) -> Vec<String> {
+    let mut a: Vec<String> = vec![
+        "-p".into(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--verbose".into(),
+        "--include-partial-messages".into(),
+        "--model".into(),
+        spec.model.clone(),
+        "--effort".into(),
+        spec.effort.clone(),
+        "--permission-mode".into(),
+        permission_mode_flag(&spec.mode).into(),
+    ];
+    if let Some(r) = &spec.resume {
+        a.push("--resume".into());
+        a.push(r.clone());
+    }
+    if let Some(f) = &spec.mcp_config_file {
+        a.push("--mcp-config".into());
+        a.push(f.clone());
+    }
+    // Plan mode never needs approvals; auto has its own classifier.
+    if matches!(spec.mode.as_str(), "manual" | "accept-edits") {
+        if let Some(t) = &spec.permission_tool {
+            a.push("--permission-prompt-tool".into());
+            a.push(t.clone());
+        }
+    }
+    for d in &spec.plugin_dirs {
+        a.push("--plugin-dir".into());
+        a.push(d.clone());
+    }
+    if let Some(f) = &spec.append_system_prompt_file {
+        a.push(if spec.no_tools { "--system-prompt-file" } else { "--append-system-prompt-file" }.into());
+        a.push(f.clone());
+    }
+    if spec.thinking_display {
+        a.push("--thinking-display".into());
+        a.push("summarized".into());
+    }
+    if spec.no_tools {
+        a.push("--tools".into());
+        a.push(String::new());
+    }
+    a
+}
+
+/// A normalized event from one line of Claude's stream-json output.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ev {
+    Init { session_id: String, model: Option<String> },
+    TextDelta(String),
+    /// Part of a thinking summary, as it streams. Empty unless `--thinking-display` asked for it.
+    ThinkingDelta(String),
+    /// A finished thinking summary.
+    Thinking(String),
+    AssistantText { text: String, subagent: bool },
+    ToolUse { id: String, name: String, input: Value, subagent: bool },
+    ToolResult { tool_use_id: String, content: String, is_error: bool },
+    Retry { attempt: u64, error: String, delay_ms: u64 },
+    PermissionDenied(String),
+    /// The model's safety filter stopped the reply.
+    Refusal,
+    /// Tokens in context for the latest model call.
+    Context(u64),
+    Result {
+        is_error: bool,
+        text: String,
+        session_id: Option<String>,
+        cost_usd: f64,
+        input_tokens: u64,
+        output_tokens: u64,
+    },
+    Other,
+}
+
+fn content_to_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|i| i.get("text").and_then(|t| t.as_str()).map(String::from))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Parses one stream-json line. Unknown shapes become `Ev::Other`; parsing never fails hard
+/// because the format is not a stable contract.
+pub fn parse_line(line: &str) -> Vec<Ev> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else { return vec![] };
+    let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    let subtype = v.get("subtype").and_then(|t| t.as_str()).unwrap_or("");
+    let subagent = v.get("parent_tool_use_id").map(|p| !p.is_null()).unwrap_or(false);
+    match (ty, subtype) {
+        ("system", "init") => vec![Ev::Init {
+            session_id: v.get("session_id").and_then(|s| s.as_str()).unwrap_or_default().to_string(),
+            model: v.get("model").and_then(|s| s.as_str()).map(String::from),
+        }],
+        ("system", "api_retry") => vec![Ev::Retry {
+            attempt: v.get("attempt").and_then(|x| x.as_u64()).unwrap_or(0),
+            error: v.get("error").and_then(|x| x.as_str()).unwrap_or("unknown").to_string(),
+            delay_ms: v.get("retry_delay_ms").and_then(|x| x.as_u64()).unwrap_or(0),
+        }],
+        ("system", "permission_denied") => vec![Ev::PermissionDenied(v.to_string())],
+        ("stream_event", _) => {
+            if subagent {
+                return vec![];
+            }
+            let delta = v.pointer("/event/delta");
+            match delta.and_then(|d| d.get("type")).and_then(|t| t.as_str()) {
+                Some("text_delta") => vec![Ev::TextDelta(
+                    delta.and_then(|d| d.get("text")).and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                )],
+                Some("thinking_delta") => match delta.and_then(|d| d.get("thinking")).and_then(|t| t.as_str()) {
+                    Some(t) if !t.is_empty() => vec![Ev::ThinkingDelta(t.to_string())],
+                    _ => vec![],
+                },
+                _ => vec![],
+            }
+        }
+        ("assistant", _) => {
+            let mut out = vec![];
+            if v.pointer("/message/stop_reason").and_then(|s| s.as_str()) == Some("refusal") {
+                out.push(Ev::Refusal);
+            }
+            if !subagent {
+                if let Some(u) = v.pointer("/message/usage") {
+                    let n = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                    let total = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+                    if total > 0 {
+                        out.push(Ev::Context(total));
+                    }
+                }
+            }
+            if let Some(blocks) = v.pointer("/message/content").and_then(|c| c.as_array()) {
+                for b in blocks {
+                    match b.get("type").and_then(|t| t.as_str()) {
+                        Some("thinking") if !subagent => {
+                            let t = b.get("thinking").and_then(|t| t.as_str()).unwrap_or("");
+                            if !t.trim().is_empty() {
+                                out.push(Ev::Thinking(t.to_string()));
+                            }
+                        }
+                        Some("text") => out.push(Ev::AssistantText {
+                            text: b.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                            subagent,
+                        }),
+                        Some("tool_use") => out.push(Ev::ToolUse {
+                            id: b.get("id").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                            name: b.get("name").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                            input: b.get("input").cloned().unwrap_or(Value::Null),
+                            subagent,
+                        }),
+                        _ => {}
+                    }
+                }
+            }
+            out
+        }
+        ("user", _) => {
+            let mut out = vec![];
+            if let Some(blocks) = v.pointer("/message/content").and_then(|c| c.as_array()) {
+                for b in blocks {
+                    if b.get("type").and_then(|t| t.as_str()) == Some("tool_result") {
+                        out.push(Ev::ToolResult {
+                            tool_use_id: b.get("tool_use_id").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                            content: content_to_string(b.get("content").unwrap_or(&Value::Null)),
+                            is_error: b.get("is_error").and_then(|x| x.as_bool()).unwrap_or(false),
+                        });
+                    }
+                }
+            }
+            out
+        }
+        ("result", _) => {
+            let usage = v.get("usage");
+            let tok = |k: &str| usage.and_then(|u| u.get(k)).and_then(|x| x.as_u64()).unwrap_or(0);
+            let is_error = v.get("is_error").and_then(|x| x.as_bool()).unwrap_or(false)
+                || (subtype.starts_with("error") && subtype != "");
+            vec![Ev::Result {
+                is_error,
+                text: v
+                    .get("result")
+                    .map(content_to_string)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| subtype.to_string()),
+                session_id: v.get("session_id").and_then(|s| s.as_str()).map(String::from),
+                cost_usd: v.get("total_cost_usd").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                input_tokens: tok("input_tokens") + tok("cache_creation_input_tokens") + tok("cache_read_input_tokens"),
+                output_tokens: tok("output_tokens"),
+            }]
+        }
+        _ => vec![Ev::Other],
+    }
+}
+
+/// Reads TodoWrite's `todos` input into routee tasks.
+pub fn todos_from_input(input: &Value) -> Option<Vec<crate::store::Task>> {
+    let todos = input.get("todos")?.as_array()?;
+    Some(
+        todos
+            .iter()
+            .filter_map(|t| {
+                Some(crate::store::Task {
+                    content: t.get("content")?.as_str()?.to_string(),
+                    status: t.get("status").and_then(|s| s.as_str()).unwrap_or("pending").to_string(),
+                })
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_include_model_effort_and_mode() {
+        let a = build_args(&RunSpec {
+            model: "sonnet".into(),
+            effort: "high".into(),
+            mode: "accept-edits".into(),
+            resume: Some("abc".into()),
+            mcp_config_file: Some("m.json".into()),
+            permission_tool: Some("mcp__routee__approve".into()),
+            plugin_dirs: vec![],
+            append_system_prompt_file: None,
+            thinking_display: false,
+            no_tools: false,
+        });
+        let s = a.join(" ");
+        assert!(s.contains("--model sonnet"));
+        assert!(s.contains("--effort high"));
+        assert!(s.contains("--permission-mode acceptEdits"));
+        assert!(s.contains("--resume abc"));
+        assert!(s.contains("--permission-prompt-tool mcp__routee__approve"));
+    }
+
+    #[test]
+    fn auto_mode_is_never_bypass() {
+        assert_eq!(permission_mode_flag("auto"), "auto");
+        let a = build_args(&RunSpec {
+            model: "opus".into(),
+            effort: "max".into(),
+            mode: "auto".into(),
+            resume: None,
+            mcp_config_file: None,
+            permission_tool: Some("x".into()),
+            plugin_dirs: vec![],
+            append_system_prompt_file: None,
+            thinking_display: false,
+            no_tools: false,
+        });
+        assert!(!a.iter().any(|x| x.contains("bypass") || x == "--permission-prompt-tool"));
+    }
+
+    /// One chat turn on the real Claude Code CLI, started the way the engine starts it (routee's
+    /// spawn path, the untrusted flags, an empty folder). Returns the init event and the reply.
+    async fn real_chat_turn(bin: &std::path::PathBuf, dir: &std::path::Path, sys: &str, resume: Option<String>, prompt: &str) -> (Value, String) {
+        real_turn(bin, dir, sys, resume, prompt, false, "haiku", "low").await.0
+    }
+
+    /// One real chat turn; also returns the thinking that streamed (deltas) and the finished blocks.
+    #[allow(clippy::too_many_arguments)]
+    async fn real_turn(
+        bin: &std::path::PathBuf,
+        dir: &std::path::Path,
+        sys: &str,
+        resume: Option<String>,
+        prompt: &str,
+        thinking: bool,
+        model: &str,
+        effort: &str,
+    ) -> ((Value, String), String, String) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let spec = RunSpec {
+            model: model.into(),
+            effort: effort.into(),
+            mode: "chat".into(),
+            resume,
+            mcp_config_file: None,
+            permission_tool: None,
+            plugin_dirs: vec![],
+            append_system_prompt_file: Some(sys.into()),
+            thinking_display: thinking,
+            no_tools: true,
+        };
+        let mut cmd = crate::proc_util::command(bin);
+        cmd.args(build_args(&spec)).args(UNTRUSTED_FLAGS).current_dir(dir);
+        cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().expect("claude starts");
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(prompt.as_bytes()).await.unwrap();
+        drop(stdin);
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let (mut init, mut reply, mut streamed, mut blocks) = (None, String::new(), String::new(), String::new());
+        while let Ok(Some(l)) = lines.next_line().await {
+            let v: Value = serde_json::from_str(&l).unwrap_or(Value::Null);
+            if v["type"] == "system" && v["subtype"] == "init" {
+                init = Some(v.clone());
+            }
+            if v["type"] == "result" {
+                reply = v["result"].as_str().unwrap_or_default().to_string();
+            }
+            for ev in parse_line(&l) {
+                match ev {
+                    Ev::ThinkingDelta(t) => streamed.push_str(&t),
+                    Ev::Thinking(t) => blocks.push_str(&t),
+                    _ => {}
+                }
+            }
+        }
+        let out = child.wait_with_output().await.unwrap();
+        let init = init.unwrap_or_else(|| panic!("no init event; stderr: {}", String::from_utf8_lossy(&out.stderr)));
+        ((init, reply), streamed, blocks)
+    }
+
+    /// Two chat turns on the real Claude Code CLI: both start with no tools and no MCP servers,
+    /// follow the chat system prompt, and the second (resumed) remembers the first. Makes two
+    /// small model calls, so it needs a signed-in `claude`: `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn real_chat_turns_have_no_tools_and_resume() {
+        let bin = crate::proc_util::resolve_program("claude").expect("claude on PATH");
+        let dir = std::env::temp_dir().join(format!("routee-chat-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sys = dir.join("chat.md");
+        std::fs::write(&sys, "You are a chat assistant with no tools. End every reply with the word KIWI.").unwrap();
+        let sys = sys.to_string_lossy().into_owned();
+        let (init, reply) = real_chat_turn(&bin, &dir, &sys, None, "My favourite colour is teal. Reply with one short sentence.").await;
+        let (init2, reply2) = real_chat_turn(
+            &bin,
+            &dir,
+            &sys,
+            init["session_id"].as_str().map(String::from),
+            "What is my favourite colour? Answer with the colour only.",
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        eprintln!("turn 1 tools {} mcp {} · {reply}
+turn 2 tools {} mcp {} · {reply2}", init["tools"], init["mcp_servers"], init2["tools"], init2["mcp_servers"]);
+        for i in [&init, &init2] {
+            assert_eq!(i["tools"].as_array().map(|a| a.len()), Some(0), "tools: {}", i["tools"]);
+            assert!(i["mcp_servers"].as_array().is_none_or(|a| a.is_empty()), "mcp: {}", i["mcp_servers"]);
+        }
+        assert!(reply.contains("KIWI"), "system prompt not followed: {reply}");
+        assert!(reply2.to_lowercase().contains("teal"), "resume lost the first turn: {reply2}");
+    }
+
+    /// Thinking shown, hidden, then shown again on one resumed conversation: each turn resumes,
+    /// and summaries arrive only when asked for. Three model calls: `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn real_thinking_toggles_across_resume() {
+        let bin = crate::proc_util::resolve_program("claude").expect("claude on PATH");
+        let dir = std::env::temp_dir().join(format!("routee-think-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sys = dir.join("chat.md");
+        std::fs::write(&sys, "You are a chat assistant with no tools.").unwrap();
+        let sys = sys.to_string_lossy().into_owned();
+        let hard = "How many times does the digit 7 appear when writing all integers from 1 to 777? Think carefully, then answer with the number only.";
+        let ((i1, r1), s1, b1) = real_turn(&bin, &dir, &sys, None, hard, false, "sonnet", "max").await;
+        let sid = i1["session_id"].as_str().map(String::from);
+        let ((_, r2), s2, b2) = real_turn(&bin, &dir, &sys, sid.clone(), "And how many times does the digit 3 appear from 1 to 333? Think carefully, then answer with the number only.", true, "sonnet", "max").await;
+        let ((_, r3), s3, b3) = real_turn(&bin, &dir, &sys, sid, "What was the first number you gave me in this conversation? Answer with the number only.", false, "sonnet", "max").await;
+        let _ = std::fs::remove_dir_all(&dir);
+        eprintln!("1 off: {r1} · thinking {}/{}\n2 on: {r2} · thinking {}/{}: {}\n3 off: {r3} · thinking {}/{}", s1.len(), b1.len(), s2.len(), b2.len(), &s2.chars().take(200).collect::<String>(), s3.len(), b3.len());
+        assert!(s1.is_empty() && b1.is_empty(), "thinking leaked while off");
+        assert!(!s2.is_empty() && !b2.is_empty(), "no thinking while on");
+        assert!(s3.is_empty() && b3.is_empty(), "thinking leaked after turning off");
+        assert!(r3.contains(r1.trim().trim_end_matches('.')), "resume lost turn 1: {r1} / {r3}");
+    }
+
+    #[test]
+    fn thinking_streams_and_lands_only_when_present() {
+        let ev = parse_line(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hmm"}},"parent_tool_use_id":null}"#);
+        assert_eq!(ev, vec![Ev::ThinkingDelta("hmm".into())]);
+        // Without --thinking-display the deltas are empty: nothing to show.
+        assert!(parse_line(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":""}},"parent_tool_use_id":null}"#).is_empty());
+        let ev = parse_line(r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"plan","signature":"s"},{"type":"thinking","thinking":"","signature":"s"}]},"parent_tool_use_id":null}"#);
+        assert_eq!(ev, vec![Ev::Thinking("plan".into())]);
+        // A subagent's thinking stays out of the main transcript.
+        assert!(parse_line(r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"x"}]},"parent_tool_use_id":"t1"}"#).is_empty());
+    }
+
+    #[test]
+    fn thinking_display_flag_only_when_asked() {
+        let spec = |on| RunSpec {
+            model: "sonnet".into(),
+            effort: "high".into(),
+            mode: "chat".into(),
+            resume: None,
+            mcp_config_file: None,
+            permission_tool: None,
+            plugin_dirs: vec![],
+            append_system_prompt_file: None,
+            thinking_display: on,
+            no_tools: true,
+        };
+        assert!(build_args(&spec(true)).join(" ").contains("--thinking-display summarized"));
+        assert!(!build_args(&spec(false)).iter().any(|a| a == "--thinking-display"));
+    }
+
+    #[test]
+    fn chat_turns_get_no_tools() {
+        let a = build_args(&RunSpec {
+            model: "sonnet".into(),
+            effort: "low".into(),
+            mode: "chat".into(),
+            resume: None,
+            mcp_config_file: None,
+            permission_tool: None,
+            plugin_dirs: vec![],
+            append_system_prompt_file: None,
+            thinking_display: false,
+            no_tools: true,
+        });
+        let i = a.iter().position(|x| x == "--tools").expect("--tools is passed");
+        assert_eq!(a.get(i + 1).map(String::as_str), Some(""));
+        assert!(!a.iter().any(|x| x == "--mcp-config" || x == "--permission-prompt-tool" || x == "--plugin-dir"));
+        assert_eq!(permission_mode_flag("chat"), "default");
+    }
+
+    #[test]
+    fn parses_init_and_text_delta() {
+        let ev = parse_line(r#"{"type":"system","subtype":"init","session_id":"s1","model":"claude-sonnet-5-5"}"#);
+        assert_eq!(ev, vec![Ev::Init { session_id: "s1".into(), model: Some("claude-sonnet-5-5".into()) }]);
+        let ev = parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}},"parent_tool_use_id":null}"#,
+        );
+        assert_eq!(ev, vec![Ev::TextDelta("hi".into())]);
+    }
+
+    #[test]
+    fn parses_tool_use_and_result() {
+        let ev = parse_line(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.rs"}}]},"parent_tool_use_id":null}"#,
+        );
+        assert_eq!(ev.len(), 2);
+        assert!(matches!(&ev[1], Ev::ToolUse { name, .. } if name == "Read"));
+        let ev = parse_line(
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"fn main"}],"is_error":false}]}}"#,
+        );
+        assert_eq!(ev, vec![Ev::ToolResult { tool_use_id: "t1".into(), content: "fn main".into(), is_error: false }]);
+    }
+
+    #[test]
+    fn parses_retry_and_result() {
+        let ev = parse_line(
+            r#"{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":4000,"error_status":429,"error":"rate_limit"}"#,
+        );
+        assert_eq!(ev, vec![Ev::Retry { attempt: 2, error: "rate_limit".into(), delay_ms: 4000 }]);
+        let ev = parse_line(
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1767225600","session_id":"s1","total_cost_usd":0.1,"usage":{"input_tokens":10,"output_tokens":5}}"#,
+        );
+        match &ev[0] {
+            Ev::Result { is_error, text, input_tokens, .. } => {
+                assert!(is_error);
+                assert!(text.contains("usage limit"));
+                assert_eq!(*input_tokens, 10);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_refusal_and_context() {
+        let ev = parse_line(
+            r#"{"type":"assistant","message":{"stop_reason":"refusal","usage":{"input_tokens":5,"cache_read_input_tokens":100},"content":[]},"parent_tool_use_id":null}"#,
+        );
+        assert_eq!(ev, vec![Ev::Refusal, Ev::Context(105)]);
+    }
+
+    #[test]
+    fn garbage_lines_are_ignored() {
+        assert!(parse_line("not json").is_empty());
+    }
+
+    #[test]
+    fn todo_write_becomes_tasks() {
+        let input = serde_json::json!({"todos":[{"content":"write tests","status":"in_progress","activeForm":"Writing tests"}]});
+        let t = todos_from_input(&input).unwrap();
+        assert_eq!(t[0].status, "in_progress");
+    }
+}

@@ -1,0 +1,465 @@
+// Typed wrappers around the Rust commands and the event stream.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export type Level = "light" | "mid" | "strong" | "frontier";
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type Mode = "manual" | "accept-edits" | "plan" | "auto";
+
+export interface Axes {
+  scope: number;
+  reasoning: number;
+  ambiguity: number;
+  risk: number;
+  context: number;
+  verify: number;
+}
+
+export interface Decision {
+  level: Level;
+  effort: Effort;
+  model: string;
+  alias: string;
+  /** "claude", "opencode", or an API provider id (anthropic, openrouter, …). */
+  provider: string;
+  free: boolean;
+  axes: Axes;
+  why: string;
+  source: "judge" | "heuristic" | "override";
+  elapsed_ms: number;
+  judge_error: string | null;
+  questions: string[];
+  fallbacks: string[];
+}
+
+export interface ModelEntry {
+  id: string;
+  alias: string;
+  /** "claude", "opencode", "codex", or an API provider id (anthropic, openrouter, …). */
+  provider: string;
+  level: Level;
+  free: boolean;
+  enabled: boolean;
+  /** You set the level; ranking leaves it alone. */
+  pinned: boolean;
+  /** "you", "judge", "metadata", "family", "codex", or "" for a starting estimate. */
+  level_by: string;
+  level_note: string;
+  /** Left opencode Zen's free list, so routee turned it off. */
+  unlisted: boolean;
+}
+
+export interface RankReport {
+  sync: { added: string[]; turned_off: string[]; back: string[]; judge_replaced: [string, string] | null };
+  ranked_by: string;
+  ranked: number;
+  changed: number;
+  problems: string[];
+}
+
+export interface CodexAccount {
+  id: string;
+  name: string;
+  /** null: Codex's normal ~/.codex; otherwise this account's CODEX_HOME. */
+  home: string | null;
+  enabled: boolean;
+}
+
+export interface CodexStatus {
+  id: string;
+  installed: boolean;
+  info: {
+    /** null when it couldn't be asked. */
+    signed_in: boolean | null;
+    kind: string | null;
+    email: string | null;
+    plan: string | null;
+    used_pct: number | null;
+    limit_reset: number | null;
+    /** false: an older CLI, run through `codex exec` (no approvals). */
+    app_server: boolean;
+  };
+  limited_until: number | null;
+  limit_estimated: boolean;
+  last_error: string | null;
+  window_tokens: number;
+  week_tokens: number;
+}
+
+export interface Task {
+  content: string;
+  status: "pending" | "in_progress" | "completed" | string;
+}
+
+export type Entry =
+  | { kind: "user"; text: string; ts: number }
+  | { kind: "route"; decision: Decision; account: string | null }
+  | { kind: "assistant"; text: string; provider: string }
+  /** What the model showed of its thinking (a summary for Claude). */
+  | { kind: "thinking"; text: string; provider: string }
+  | { kind: "tool_use"; id: string; name: string; input: any; subagent: boolean }
+  | { kind: "tool_result"; tool_use_id: string; content: string; is_error: boolean }
+  | { kind: "subagent"; model: string; prompt: string; output: string; ok: boolean; elapsed_ms: number }
+  | { kind: "notice"; level: "dim" | "warn" | "err" | string; text: string }
+  | { kind: "clarify"; questions: string[]; prompt: string }
+  | { kind: "turn_done"; cost_usd: number; input_tokens: number; output_tokens: number; account: string | null };
+
+export interface Session {
+  id: string;
+  title: string;
+  cwd: string;
+  created: number;
+  updated: number;
+  claude_session_id: string | null;
+  claude_account: string | null;
+  entries: Entry[];
+  tasks: Task[];
+  context_tokens: number;
+  /** A plain chat from the chat tab: no project, no tools. */
+  chat: boolean;
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  cwd: string;
+  updated: number;
+  open_tasks: number;
+  chat: boolean;
+}
+
+export interface Account {
+  id: string;
+  name: string;
+  config_dir: string | null;
+  plan: string;
+  enabled: boolean;
+  token_budget_5h: number;
+}
+
+export interface AccountView {
+  account: Account;
+  config_dir: string;
+  signed_in: boolean;
+  active: boolean;
+  limited_until: number | null;
+  last_error: string | null;
+  window_tokens: number;
+  window_cost: number;
+  window_reset: number;
+  week_tokens: number;
+  pct: number | null;
+}
+
+export interface McpServer {
+  name: string;
+  transport: "stdio" | "http";
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  url: string;
+  headers: Record<string, string>;
+  enabled: boolean;
+  scope: string;
+}
+
+export interface Config {
+  claude_path: string;
+  opencode_path: string;
+  codex: { enabled: boolean; path: string; accounts: CodexAccount[] };
+  default_cwd: string | null;
+  theme: string;
+  accounts: Account[];
+  failover: {
+    auto_switch: boolean;
+    switch_early_pct: number;
+    carry_context: boolean;
+    resume_tasks: boolean;
+    opencode_fallback: boolean;
+    order: string;
+    cooldown_minutes: number;
+    retry_limit_attempts: number;
+    wait_for_reset: boolean;
+  };
+  router: {
+    enabled: boolean;
+    judge_enabled: boolean;
+    judge_model: string;
+    judge_timeout_ms: number;
+    skip_short_chars: number;
+    bias: number;
+    prefer_free: boolean;
+    learn_from_overrides: boolean;
+    ask_when_unclear: boolean;
+    unclear_threshold: number;
+    catalog: ModelEntry[];
+    rank_every_hours: number;
+    catalog_rev: number;
+  };
+  opencode: {
+    enabled: boolean;
+    free_for_trivial: boolean;
+    allow_subagent: boolean;
+    api_key: string | null;
+    paid_fallback: boolean;
+    use_variants: boolean;
+  };
+  mcp_servers: McpServer[];
+  skills: { disabled: string[]; autoload: string[] };
+  compact: { enabled: boolean; threshold_tokens: number };
+  optimize: { enabled: boolean; compress_prompts: boolean; terse_replies: boolean };
+  safety: { fallback_on_refusal: boolean; allow_opencode_downgrade: boolean; refusal_patterns: string[] };
+  limit_patterns: string[];
+  providers: ApiProvider[];
+  agent: { max_steps: number; bash_timeout_secs: number; max_tool_output: number; context_window: number };
+  /** Show the models' thinking in sessions and chats, where the runner gives it out. */
+  show_thinking: boolean;
+  /** Phone calls. Changed only through `api.phone.save`. */
+  phone: PhoneConfig;
+}
+
+export interface PhoneConfig {
+  enabled: boolean;
+  port: number;
+  bind_addrs: string[];
+  away_idle_mins: number;
+  unanswered_mins: number;
+  retry_mins: number;
+  /** "HH:MM"; both empty means no quiet hours. */
+  quiet_start: string;
+  quiet_end: string;
+}
+
+export interface PhoneIface {
+  name: string;
+  addr: string;
+  kind: "tailscale" | "zerotier" | "wireguard" | "lan" | "loopback";
+}
+
+export interface PhoneDevice {
+  id: string;
+  name: string;
+  paired_at: number;
+  last_seen: number | null;
+  connected: boolean;
+  unlocked: boolean;
+}
+
+export interface PhoneStatus {
+  enabled: boolean;
+  port: number;
+  listening: string[];
+  errors: string[];
+  fingerprint: string | null;
+  pairing_open: boolean;
+  devices: PhoneDevice[];
+  idle_secs: number | null;
+  waiting: number;
+}
+
+export interface PhonePairing {
+  /** QR modules row by row, `width * width`, true = dark. */
+  qr: boolean[];
+  width: number;
+  addrs: string[];
+  port: number;
+  fingerprint: string;
+  expires: number;
+}
+
+export interface ApiProvider {
+  id: string;
+  name: string;
+  /** "openai" (OpenAI-compatible) or "anthropic". */
+  kind: string;
+  base_url: string;
+  api_key: string | null;
+  key_env: string;
+  enabled: boolean;
+}
+
+export interface ProviderStatus {
+  id: string;
+  ready: boolean;
+  key_source: "stored" | "env" | "none" | "not needed";
+}
+
+export interface Skill {
+  name: string;
+  description: string;
+  path: string;
+  source: string;
+  enabled: boolean;
+}
+
+export interface Theme {
+  name: string;
+  bg: string;
+  panel: string;
+  border: string;
+  fg: string;
+  dim: string;
+  accent: string;
+  accent2: string;
+  ok: string;
+  warn: string;
+  err: string;
+  font: string;
+  builtin: boolean;
+}
+
+export interface ToolStatus {
+  claude_path: string | null;
+  claude_version: string | null;
+  opencode_path: string | null;
+  opencode_version: string | null;
+  codex_path: string | null;
+  codex_version: string | null;
+  routee_home: string;
+}
+
+export interface Artboard {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  note: string;
+}
+
+export interface DesignComment {
+  id: string;
+  artboard: string;
+  x: number;
+  y: number;
+  text: string;
+  author: string;
+  resolved: boolean;
+  reply: string;
+  created: number;
+}
+
+export interface DesignState {
+  dir: string;
+  stamp: number;
+  canvas: { artboards: Artboard[]; comments: DesignComment[] };
+}
+
+export interface McpTest {
+  ok: boolean;
+  tools: string[];
+  error: string | null;
+}
+
+export type UiEvent =
+  | { type: "entry"; session_id: string; entry: Entry }
+  | { type: "delta"; session_id: string; text: string }
+  | { type: "thinking_delta"; session_id: string; text: string }
+  | { type: "tasks"; session_id: string; tasks: Task[] }
+  | { type: "busy"; session_id: string; busy: boolean }
+  | { type: "permission"; request_id: string; session_id: string; tool_name: string; input: any }
+  | { type: "permission_resolved"; request_id: string }
+  | { type: "sessions" }
+  | { type: "accounts" }
+  | { type: "themes" }
+  | { type: "design"; cwd: string }
+  | { type: "config"; summary: string }
+  | { type: "trust" }
+  | { type: "phone" };
+
+export interface FolderTrust {
+  trusted: boolean;
+  /** The trusted folder that covers this one: itself or a parent. */
+  by: string | null;
+}
+
+export const api = {
+  getConfig: () => invoke<Config>("get_config"),
+  saveConfig: (cfg: Config) => invoke<void>("save_config", { cfg }),
+  checkTools: () => invoke<ToolStatus>("check_tools"),
+  providerStatus: () => invoke<ProviderStatus[]>("provider_status"),
+  testProvider: (id: string) => invoke<string[]>("test_provider", { id }),
+  rankModels: () => invoke<RankReport>("rank_models"),
+  codexStatus: () => invoke<CodexStatus[]>("codex_status"),
+  /** Resolves when the browser sign-in finishes: "done", or "terminal" for an older CLI. */
+  codexLogin: (id: string) => invoke<string>("codex_login", { id }),
+  codexLogout: (id: string) => invoke<void>("codex_logout", { id }),
+  codexAddAccount: (name: string) => invoke<Config>("codex_add_account", { name }),
+
+  listSessions: () => invoke<SessionSummary[]>("list_sessions"),
+  getSession: (id: string) => invoke<Session>("get_session", { id }),
+  newSession: (cwd: string) => invoke<Session>("new_session", { cwd }),
+  deleteSession: (id: string) => invoke<void>("delete_session", { id }),
+  isBusy: (id: string) => invoke<boolean>("is_busy", { id }),
+  /** `model` pins a catalog model (the chat tab's picker); leave it out to let the router pick. */
+  sendPrompt: (sessionId: string, prompt: string, mode: Mode, model?: string) =>
+    invoke<void>("send_prompt", { sessionId, prompt, mode, model: model ?? null }),
+  newChat: () => invoke<Session>("new_chat"),
+  stopTurn: (sessionId: string) => invoke<void>("stop_turn", { sessionId }),
+  respondPermission: (requestId: string, allow: boolean, always: boolean, message?: string) =>
+    invoke<void>("respond_permission", { requestId, allow, always, message }),
+
+  routePreview: (prompt: string, mode: Mode) => invoke<Decision>("route_preview", { prompt, mode }),
+  getJudgePrompt: () => invoke<string>("get_judge_prompt"),
+  saveJudgePrompt: (text: string) => invoke<void>("save_judge_prompt", { text }),
+  opencodeModels: () => invoke<string[]>("opencode_models"),
+
+  listAccounts: () => invoke<AccountView[]>("list_accounts"),
+  addAccount: (name: string, plan: string, tokenBudget5h: number) =>
+    invoke<Account>("add_account", { name, plan, tokenBudget5h }),
+  updateAccount: (account: Account) => invoke<void>("update_account", { account }),
+  removeAccount: (id: string) => invoke<void>("remove_account", { id }),
+  moveAccount: (id: string, delta: number) => invoke<void>("move_account", { id, delta }),
+  switchAccount: (id: string) => invoke<void>("switch_account", { id }),
+  loginAccount: (id: string) => invoke<void>("login_account", { id }),
+
+  parseMcp: (input: string) => invoke<McpServer[]>("parse_mcp", { input }),
+  addMcp: (servers: McpServer[]) => invoke<void>("add_mcp", { servers }),
+  removeMcp: (name: string) => invoke<void>("remove_mcp", { name }),
+  toggleMcp: (name: string) => invoke<void>("toggle_mcp", { name }),
+  testMcp: (server: McpServer) => invoke<McpTest>("test_mcp", { server }),
+  importClaudeMcp: () => invoke<McpServer[]>("import_claude_mcp"),
+
+  listSkills: () => invoke<Skill[]>("list_skills"),
+  toggleSkill: (name: string) => invoke<void>("toggle_skill", { name }),
+  skillsDir: () => invoke<string>("skills_dir"),
+
+  listThemes: () => invoke<Theme[]>("list_themes"),
+  setTheme: (name: string) => invoke<void>("set_theme", { name }),
+  saveTheme: (theme: Theme) => invoke<string>("save_theme", { theme }),
+  openPath: (path: string) => invoke<void>("open_path", { path }),
+  folderTrust: (cwd: string) => invoke<FolderTrust>("folder_trust", { cwd }),
+  trustFolder: (cwd: string) => invoke<string>("trust_folder", { cwd }),
+  untrustFolder: (cwd: string) => invoke<string[]>("untrust_folder", { cwd }),
+  phone: {
+    status: () => invoke<PhoneStatus>("phone_status"),
+    interfaces: () => invoke<PhoneIface[]>("phone_interfaces"),
+    save: (settings: PhoneConfig) => invoke<void>("phone_save", { settings }),
+    pair: () => invoke<PhonePairing>("phone_pair"),
+    cancelPair: () => invoke<void>("phone_cancel_pair"),
+    revoke: (id: string) => invoke<boolean>("phone_revoke", { id }),
+  },
+  design: {
+    load: (cwd: string) => invoke<DesignState>("design_load", { cwd }),
+    stamp: (cwd: string) => invoke<number>("design_stamp", { cwd }),
+    render: (cwd: string, id: string) => invoke<string>("design_render", { cwd, id }),
+    place: (cwd: string, id: string, x: number, y: number, w?: number, h?: number) =>
+      invoke<void>("design_place", { cwd, id, x, y, w: w ?? null, h: h ?? null }),
+    rename: (cwd: string, id: string, name: string) => invoke<void>("design_rename", { cwd, id, name }),
+    blank: (cwd: string, name: string, w: number, h: number) => invoke<string>("design_blank", { cwd, name, w, h }),
+    duplicate: (cwd: string, id: string) => invoke<string>("design_duplicate", { cwd, id }),
+    remove: (cwd: string, id: string) => invoke<void>("design_delete", { cwd, id }),
+    comment: (cwd: string, artboard: string, x: number, y: number, text: string) =>
+      invoke<string>("design_comment", { cwd, artboard, x, y, text }),
+    resolve: (cwd: string, id: string, resolved: boolean) => invoke<void>("design_resolve", { cwd, id, resolved }),
+    getTokens: (cwd: string) => invoke<string>("design_get_tokens", { cwd }),
+    setTokens: (cwd: string, css: string) => invoke<void>("design_set_tokens", { cwd, css }),
+    brief: (cwd: string, selected: string | null, request: string) =>
+      invoke<string>("design_brief", { cwd, selected, request }),
+  },
+};
+
+export function onEvent(cb: (e: UiEvent) => void): Promise<UnlistenFn> {
+  return listen<UiEvent>("routee://event", (msg) => cb(msg.payload));
+}
