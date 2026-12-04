@@ -90,6 +90,10 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@v3
+        with:
+          # The default list includes "tools", which is no longer in Google's SDK repository.
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install the NDK
         run: |
           sdkmanager --install "ndk;${NDK_VERSION}"
@@ -162,6 +166,10 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@v3
+        with:
+          # The default list includes "tools", which is no longer in Google's SDK repository.
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install the NDK
         run: |
           sdkmanager --install "ndk;${NDK_VERSION}"
