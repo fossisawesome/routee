@@ -17,12 +17,14 @@
 //!   a model), with warnings for hidden characters, bidi controls and lookalike letters.
 
 pub mod approval;
+pub mod audio;
 pub mod client;
 pub mod crypto;
 pub mod frame;
 pub mod identity;
 pub mod pairing;
 pub mod proto;
+pub mod relay;
 pub mod server;
 pub mod store;
 pub mod tls;
@@ -54,6 +56,12 @@ pub enum Error {
     NotPostQuantum(String),
     #[error("device store: {0}")]
     Store(String),
+    /// The relay answered, but routee isn't connected to it (or the relay is unreachable).
+    #[error("{0}")]
+    RelayOffline(String),
+    /// The relay refused routee (revoked, re-registered elsewhere, unknown).
+    #[error("the relay refused: {0}")]
+    RelayRefused(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

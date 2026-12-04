@@ -123,6 +123,13 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     are approved automatically because they only touch that folder. opencode edits the files
     directly. The canvas reloads whenever they change.
   - Previews run in a sandboxed frame with scripts off.
+- **Phone calls (off by default).** Pair an Android phone in the phone tab and routee rings it
+  when a session needs you while you're away: approve by saying yes (with the phone unlocked),
+  or call routee and start or continue a session by voice. It works over your LAN, a mesh VPN
+  such as Tailscale, or a relay you host yourself (for 5G, or a PC in a VM), always on an
+  end-to-end post-quantum TLS link. Speech runs on the PC
+  (Whisper, Piper or Kokoro, downloaded from the phone tab). The app is in `android/`; it has
+  been built but not yet tried on a real phone. See [docs/phone.md](docs/phone.md).
 - **Themes.** Five built in (ember, glacier, moss, paper, mono). Custom themes go in
   `~/.routee/themes/<name>.toml` and reload when you save the file.
 
@@ -153,7 +160,10 @@ cd src-tauri; cargo test probe_provider_hosts -- --ignored --nocapture
 - [opencode](https://opencode.ai) CLI (`opencode`) for free models, the judge and subagents (optional)
 - [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`) for a ChatGPT plan's Codex (optional)
 - API keys for any model APIs you want to use (optional)
-- To build: Rust (stable), Node 20+, and on Windows the MSVC build tools and WebView2
+- To build: Rust (stable), Node 20+, CMake (for the phone calls' Opus audio), and on Windows the
+  MSVC build tools and WebView2
+- To build the phone app: JDK 17, the Android SDK and NDK 27, `cargo-ndk` and the Rust target
+  `aarch64-linux-android`. CI builds it too (`.github/workflows/ci.yml`).
 
 ## Develop
 
@@ -174,6 +184,33 @@ npm run tauri build
 
 The installer is written to `src-tauri/target/release/bundle/nsis/`.
 
+The phone app (Android 9 or later, 64-bit ARM):
+
+```powershell
+cd android; ./gradlew assembleDebug
+```
+
+The APK is written to `android/app/build/outputs/apk/debug/`.
+
+Signed releases come from CI. Pushing a tag such as `v0.1.0` builds a release APK, signs it and
+publishes it with its SHA-256 as a GitHub Release. It needs four repository secrets:
+`ROUTEE_KEYSTORE_BASE64` (the keystore file, base64), `ROUTEE_KEYSTORE_PASSWORD`,
+`ROUTEE_KEY_ALIAS` and `ROUTEE_KEY_PASSWORD`. Keep a backup of the keystore: phones only install
+an update signed with the same key.
+
+The relay for phone calls (optional, [docs/relay.md](docs/relay.md)) is a small Docker container
+built from this repository. On the server, copy `relay/.env.example` to `relay/.env` and fill it
+in, then:
+
+```bash
+sudo mkdir -p /mnt/docker-data/routee-relay && sudo chown 65532:65532 /mnt/docker-data/routee-relay
+docker compose -f compose.relay.yaml up -d --build
+```
+
+Point two reverse-proxy hosts at it (relay → `127.0.0.1:47700` with WebSockets on, admin page →
+`127.0.0.1:47701`). The first visit to the admin page asks for the setup token from
+`docker compose -f compose.relay.yaml logs relay`.
+
 ## Files
 
 Everything routee stores is in `~/.routee`:
@@ -187,6 +224,7 @@ Everything routee stores is in `~/.routee`:
 | `codex/<id>/` | extra Codex accounts' `CODEX_HOME` folders |
 | `router/judge.md`, `router/examples.jsonl` | judge prompt and learned examples |
 | `skills/`, `themes/` | your skills and themes |
+| `phone/` | paired phones (their secrets are in the OS keychain) and `phone/models/`, the speech models |
 
 Each project's design canvas is kept with the project, in `<project>/.routee/design/`.
 

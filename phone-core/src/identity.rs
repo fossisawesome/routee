@@ -45,6 +45,14 @@ impl Identity {
         fingerprint(&self.cert_der)
     }
 
+    /// Signs `msg` with the identity's Ed25519 key. Used once, to redeem a relay invite, so the
+    /// relay can check routee registers its own fingerprint (docs/relay.md).
+    pub fn sign(&self, msg: &[u8]) -> Result<Vec<u8>> {
+        use aws_lc_rs::signature::Ed25519KeyPair;
+        let kp = Ed25519KeyPair::from_pkcs8_maybe_unchecked(&self.key_pkcs8).map_err(|e| crate::Error::Protocol(format!("identity key: {e}")))?;
+        Ok(kp.sign(msg).as_ref().to_vec())
+    }
+
     pub(crate) fn cert(&self) -> CertificateDer<'static> {
         CertificateDer::from(self.cert_der.clone())
     }

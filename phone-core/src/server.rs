@@ -44,6 +44,11 @@ impl PhoneServer {
         Ok(Self { identity, acceptor, store, pending: Mutex::new(None) })
     }
 
+    /// routee's identity: it signs the invite when joining a relay.
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
     pub fn fingerprint(&self) -> String {
         self.identity.fingerprint()
     }
@@ -55,8 +60,18 @@ impl PhoneServer {
     /// Opens a pairing window and returns the offer to show as a QR code. Any earlier offer is
     /// cancelled. The token works for one attempt only, successful or not.
     pub fn begin_pairing(&self, addrs: Vec<String>, port: u16, ttl: Duration) -> PairingOffer {
+        self.open_pairing(addrs, port, None, ttl)
+    }
+
+    /// The same, for a phone that connects through a relay (docs/relay.md): the offer names only
+    /// the relay.
+    pub fn begin_relay_pairing(&self, relay: String, ttl: Duration) -> PairingOffer {
+        self.open_pairing(vec![], 0, Some(relay), ttl)
+    }
+
+    fn open_pairing(&self, addrs: Vec<String>, port: u16, relay: Option<String>, ttl: Duration) -> PairingOffer {
         let token = Secret::generate();
-        let offer = PairingOffer::new(addrs, port, self.fingerprint(), &token, now_secs() + ttl.as_secs());
+        let offer = PairingOffer::new(addrs, port, self.fingerprint(), &token, now_secs() + ttl.as_secs(), relay);
         *self.pending.lock().unwrap() = Some(PendingPairing { token, deadline: Instant::now() + ttl });
         offer
     }

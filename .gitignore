@@ -3,3 +3,8 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 phone-core/target/
+phone-android/target/
+relay/target/
+relay-proto/target/
+# The relay's settings on a server hold its secret key (relay/.env.example is the template).
+relay/.env

@@ -70,6 +70,15 @@ pub struct PhoneConfig {
     /// Quiet hours as "HH:MM" local time; both empty means none. May wrap past midnight.
     pub quiet_start: String,
     pub quiet_end: String,
+    /// Speech to text: "auto" (picked by hardware), "base.en" or "small.en".
+    pub stt_model: String,
+    /// Text to speech: "piper" (on the PC, default), "kokoro" (on the PC) or "phone" (the
+    /// phone's own voice).
+    pub tts: String,
+    /// The relay routee connects out to (docs/relay.md), as `wss://host`; empty for none. Set
+    /// only by joining with an invite (`phone_relay_join`); the id and secret it gave routee are
+    /// in the keychain. While set, phones pair and connect through it.
+    pub relay_url: String,
 }
 
 impl Default for PhoneConfig {
@@ -83,6 +92,9 @@ impl Default for PhoneConfig {
             retry_mins: 10,
             quiet_start: String::new(),
             quiet_end: String::new(),
+            stt_model: "auto".into(),
+            tts: "piper".into(),
+            relay_url: String::new(),
         }
     }
 }

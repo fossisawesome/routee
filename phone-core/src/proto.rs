@@ -72,8 +72,17 @@ pub enum Msg {
     LockState { unlocked: bool },
     /// routee → phone: what Whisper heard, shown on screen. `confidence` is 0–1.
     Heard { call_id: String, text: String, confidence: f32 },
-    /// routee → phone: text routee is speaking (also shown as a caption).
-    Speak { call_id: String, text: String },
+    /// routee → phone: text routee is speaking (also shown as a caption). `id` counts up within
+    /// a call; the phone reports it back in [`Msg::Spoken`]. With `audio`, routee streams the
+    /// voice as audio frames right after this message, ending with [`Msg::SpeakEnd`]; without
+    /// it, the phone says `text` with its own voice.
+    Speak { call_id: String, id: u64, text: String, audio: bool },
+    /// routee → phone: the audio for `Speak` `id` is complete.
+    SpeakEnd { call_id: String, id: u64 },
+    /// phone → routee: `Speak` `id` finished playing, or was cut off. An answer to an approval
+    /// only counts if it starts after its prompt finished, so routee's own voice (which can
+    /// contain "yes") is never taken as the answer.
+    Spoken { call_id: String, id: u64 },
     /// routee → phone: stop speaking now (barge-in).
     StopSpeaking { call_id: String },
     /// routee → phone: an approval is waiting. `spoken` is said aloud. `detail` is the exact raw

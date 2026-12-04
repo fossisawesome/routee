@@ -703,14 +703,38 @@ fn phone_save(e: Eng, p: Ph, settings: config::PhoneConfig) -> Res<()> {
     if settings.port < 1024 {
         return Err("pick a port from 1024 up".into());
     }
+    if !["auto", "base.en", "small.en"].contains(&settings.stt_model.as_str()) {
+        return Err(format!("unknown speech-to-text model \"{}\"", settings.stt_model));
+    }
+    if !["piper", "kokoro", "phone"].contains(&settings.tts.as_str()) {
+        return Err(format!("unknown voice \"{}\"", settings.tts));
+    }
     for t in [&settings.quiet_start, &settings.quiet_end] {
         if !t.trim().is_empty() && phone::ring::parse_hhmm(t).is_none() {
             return Err(format!("quiet hours need HH:MM, got \"{t}\""));
         }
     }
+    let old = e.cfg().phone;
+    // Only joining and leaving change the relay.
+    let mut settings = settings;
+    settings.relay_url = old.relay_url.clone();
+    let speech_changed = old.stt_model != settings.stt_model || old.tts != settings.tts;
     e.update_cfg(|c| c.phone = settings).map_err(err)?;
     p.apply();
+    if speech_changed {
+        p.speech_settings_changed();
+    }
     Ok(())
+}
+
+#[tauri::command]
+fn phone_download_models(p: Ph) -> Res<()> {
+    p.download_models()
+}
+
+#[tauri::command]
+fn phone_remove_model(p: Ph, id: String) -> Res<()> {
+    p.remove_model(&id)
 }
 
 #[tauri::command]
@@ -726,6 +750,24 @@ fn phone_cancel_pair(p: Ph) {
 #[tauri::command]
 fn phone_revoke(p: Ph, id: String) -> Res<bool> {
     p.revoke(&id)
+}
+
+/// Joins a relay (docs/relay.md) with an invite from its admin page, then connects to it.
+#[tauri::command]
+async fn phone_relay_join(e: State<'_, Arc<Engine>>, p: State<'_, Arc<phone::Phone>>, url: String, invite: String) -> Res<()> {
+    let url = p.join_relay(&url, &invite).await?;
+    e.update_cfg(|c| c.phone.relay_url = url).map_err(err)?;
+    p.apply();
+    Ok(())
+}
+
+/// Stops using the relay and forgets its key.
+#[tauri::command]
+fn phone_relay_leave(e: Eng, p: Ph) -> Res<()> {
+    p.leave_relay();
+    e.update_cfg(|c| c.phone.relay_url.clear()).map_err(err)?;
+    p.apply();
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -773,6 +815,10 @@ pub fn run() {
             phone_pair,
             phone_cancel_pair,
             phone_revoke,
+            phone_relay_join,
+            phone_relay_leave,
+            phone_download_models,
+            phone_remove_model,
             get_config,
             save_config,
             check_tools,
