@@ -192,11 +192,16 @@ cd android; ./gradlew assembleDebug
 
 The APK is written to `android/app/build/outputs/apk/debug/`.
 
-Signed releases come from CI. Pushing a tag such as `v0.1.0` builds a release APK, signs it and
-publishes it with its SHA-256 as a GitHub Release. It needs four repository secrets:
-`ROUTEE_KEYSTORE_BASE64` (the keystore file, base64), `ROUTEE_KEYSTORE_PASSWORD`,
-`ROUTEE_KEY_ALIAS` and `ROUTEE_KEY_PASSWORD`. Keep a backup of the keystore: phones only install
-an update signed with the same key.
+Releases come from CI (`.github/workflows/release.yml`). Pushing a tag such as `v0.1.0` builds
+the desktop app for Windows (installer), Linux (`.deb` and AppImage) and macOS (Apple silicon
+`.dmg`), and the signed APK, then publishes them with their SHA-256 sums as one GitHub Release,
+only once every build has passed. Running the workflow by hand is a dry run that publishes
+nothing. The macOS app is signed ad hoc, not notarised: open it the first time with right-click >
+Open.
+
+The APK needs four repository secrets: `ROUTEE_KEYSTORE_BASE64` (the keystore file, base64),
+`ROUTEE_KEYSTORE_PASSWORD`, `ROUTEE_KEY_ALIAS` and `ROUTEE_KEY_PASSWORD`. Keep a backup of the
+keystore: phones only install an update signed with the same key.
 
 The relay for phone calls (optional, [docs/relay.md](docs/relay.md)) is a small Docker container
 built from this repository. On the server, copy `relay/.env.example` to `relay/.env` and fill it
