@@ -2300,6 +2300,28 @@ impl Engine {
         self.emit(UiEvent::PermissionResolved { request_id: request_id.into() });
     }
 
+    /// Answers an approval from a phone call: allow once or deny, never "always". Returns false if
+    /// it wasn't waiting any more (answered at the PC, or timed out).
+    pub fn answer_from_phone(&self, request_id: &str, allow: bool) -> bool {
+        let Some((_, tx)) = self.pending.lock().unwrap().remove(request_id) else {
+            return false;
+        };
+        let message = if allow { String::new() } else { "The user denied this from their phone.".into() };
+        let _ = tx.send(PermReply { allow, always: false, message });
+        self.emit(UiEvent::PermissionResolved { request_id: request_id.into() });
+        true
+    }
+
+    /// The session a pending approval belongs to.
+    pub fn pending_session(&self, request_id: &str) -> Option<String> {
+        self.pending.lock().unwrap().get(request_id).map(|(s, _)| s.clone())
+    }
+
+    /// Whether the session's running turn is in a trusted folder. False when nothing is running.
+    pub fn session_trusted(&self, session_id: &str) -> bool {
+        self.turn_rules(session_id).1
+    }
+
     pub async fn handle_bridge(&self, session_id: &str, tool: &str, args: Value) -> Result<String, String> {
         // Checked here, in the app, whatever the calling process claims about itself.
         let (mode, trusted) = self.turn_rules(session_id);

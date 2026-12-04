@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- UniFFI's bindings use java.lang.ref.Cleaner (API 33) only after checking at run time
+         that it exists, and fall back to JNA's cleaner otherwise. -->
+    <issue id="NewApi">
+        <ignore path="build/generated/uniffi/**" />
+    </issue>
+    <!-- English-only UI built in code; not translated. -->
+    <issue id="SetTextI18n" severity="ignore" />
+</lint>

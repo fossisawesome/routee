@@ -1,0 +1,59 @@
+# routee-relay: joins routee and its phones when they can't reach each other directly
+# (docs/relay.md). One container, built from this repository (never pulled), behind your reverse
+# proxy (Nginx Proxy Manager / NPM Plus).
+#
+#   relay   :47700  WebSockets for routee and phones. Proxy host with "Websockets Support" on.
+#           :47701  the admin page: invites, routee instances, revoke, audit log. Its own proxy host.
+#
+# Both ports are published on loopback only: the proxy on this host reaches them, nothing else can.
+# The relay can't read calls: routee's post-quantum link runs end to end inside the streams it joins.
+#
+# Values come from a .env next to this file (see .env.example) or the stack's environment variables
+# (Portainer / Arcane). Only the variables listed below reach the container.
+name: routee-relay
+
+services:
+  relay:
+    build: { context: .., dockerfile: relay/Dockerfile }
+    image: routee-relay:${IMAGE_TAG:-local}
+    # Built from this repository, never pulled (there is no registry copy).
+    pull_policy: build
+    restart: unless-stopped
+    user: "65532:65532"
+    environment:
+      RELAY_URL: ${RELAY_URL:?set RELAY_URL (wss://relay.example.com), the address people enter in routee}
+      ADMIN_URL: ${ADMIN_URL:?set ADMIN_URL (https://relay-admin.example.com), the admin page's address}
+      RELAY_SECRET_KEY: ${RELAY_SECRET_KEY:?set RELAY_SECRET_KEY (openssl rand -hex 32). Back it up; changing it signs every routee out of the relay}
+      # The header the reverse proxy puts the visitor's address in (x-real-ip for Nginx Proxy Manager).
+      # Only believed when the connection comes from a private address, i.e. the proxy.
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-x-real-ip}
+      MAX_PHONES_PER_INSTANCE: ${MAX_PHONES_PER_INSTANCE:-8}
+      RELAY_LISTEN: ":47700"
+      ADMIN_LISTEN: ":47701"
+      DATA_DIR: /data
+    # Loopback only. Never change these to 0.0.0.0 or a bare "47700:47700": the relay and the admin
+    # page must only be reachable through the HTTPS proxy.
+    ports:
+      - "127.0.0.1:47700:47700"
+      - "127.0.0.1:47701:47701"
+    volumes:
+      # The SQLite file: owner account, invites, instances, traffic, audit log. Create the folder and
+      # give it to the container's user first: sudo mkdir -p /mnt/docker-data/routee-relay &&
+      # sudo chown 65532:65532 /mnt/docker-data/routee-relay
+      - ${RELAY_DATA_DIR:-/mnt/docker-data/routee-relay}:/data
+    healthcheck:
+      test: ["CMD", "/routee-relay", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # The same hardening as other stacks.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=1m"]
+    pids_limit: 64
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }

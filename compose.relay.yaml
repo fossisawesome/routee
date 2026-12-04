@@ -1,0 +1,8 @@
+# Entry point for tools that deploy from a git checkout of the whole repository (Portainer git
+# stacks, Arcane's GitOps sync, Dockge). The real stack is relay/docker-compose.yml; its image is
+# built from the repository (build context ".."), and this include resolves its paths from relay/.
+#
+# Values come from the .env next to this file or the tool's environment variables
+# (see relay/.env.example).
+include:
+  - relay/docker-compose.yml

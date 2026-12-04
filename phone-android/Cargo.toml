@@ -1,0 +1,32 @@
+[package]
+name = "routee-phone-android"
+version = "0.1.0"
+edition = "2021"
+description = "The UniFFI surface of routee's phone core, for the Android app"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "routee_phone"
+# cdylib: libroutee_phone.so in the APK. lib: for the tests and the bindgen binary.
+crate-type = ["cdylib", "lib"]
+
+# Generates the Kotlin bindings from the built library, with the same UniFFI version as the
+# library itself: `cargo run --bin uniffi-bindgen -- generate --library <lib> --language kotlin`.
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+
+[dependencies]
+routee-phone-core = { path = "../phone-core" }
+uniffi = { version = "0.33", features = ["cli"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
+serde = "1"
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

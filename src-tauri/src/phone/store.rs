@@ -65,6 +65,44 @@ impl Vault for MemVault {
     }
 }
 
+const RELAY_KEY: &str = "relay";
+
+/// What joining a relay gave routee. Kept in the keychain as one entry, with the relay's
+/// address, so a hand-edited `relay_url` can't pair the secret with another relay.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RelayCreds {
+    pub url: String,
+    pub instance_id: String,
+    /// Hex.
+    pub secret: String,
+}
+
+impl RelayCreds {
+    pub fn secret_bytes(&self) -> Option<Vec<u8>> {
+        let s = self.secret.as_bytes();
+        if s.len() % 2 != 0 {
+            return None;
+        }
+        s.chunks(2).map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()).collect()
+    }
+
+    pub fn new(url: String, instance_id: String, secret: &[u8]) -> Self {
+        Self { url, instance_id, secret: secret.iter().map(|b| format!("{b:02x}")).collect() }
+    }
+}
+
+pub fn load_relay(vault: &dyn Vault) -> Option<RelayCreds> {
+    serde_json::from_str(&vault.get(RELAY_KEY)?).ok()
+}
+
+pub fn save_relay(vault: &dyn Vault, c: &RelayCreds) -> Result<(), String> {
+    vault.set(RELAY_KEY, &serde_json::to_string(c).expect("serialises"))
+}
+
+pub fn forget_relay(vault: &dyn Vault) {
+    vault.delete(RELAY_KEY);
+}
+
 pub fn phone_dir() -> PathBuf {
     routee_home().join("phone")
 }
@@ -253,5 +291,19 @@ mod tests {
         let (c, fresh) = load_identity(&dir, &vault).unwrap();
         assert!(fresh);
         assert_ne!(c.fingerprint(), a.fingerprint());
+    }
+
+    #[test]
+    fn relay_creds_round_trip() {
+        let v = MemVault::default();
+        assert!(load_relay(&v).is_none());
+        let c = RelayCreds::new("wss://relay.example.com".into(), "id-1".into(), &[0, 1, 0xab, 0xff]);
+        assert_eq!(c.secret, "0001abff");
+        save_relay(&v, &c).unwrap();
+        let back = load_relay(&v).unwrap();
+        assert_eq!(back, c);
+        assert_eq!(back.secret_bytes().unwrap(), vec![0, 1, 0xab, 0xff]);
+        forget_relay(&v);
+        assert!(load_relay(&v).is_none());
     }
 }

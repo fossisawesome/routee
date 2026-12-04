@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark, no action bar: each screen draws routee's own title bar and status bar. -->
+    <style name="Routee" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/routee_bg</item>
+        <item name="android:colorBackground">@color/routee_bg</item>
+        <item name="android:colorPrimary">@color/routee_bg</item>
+        <item name="android:colorAccent">@color/routee_accent</item>
+        <item name="android:textColorPrimary">@color/routee_fg</item>
+        <item name="android:textColorSecondary">@color/routee_dim</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

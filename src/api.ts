@@ -228,6 +228,21 @@ export interface PhoneConfig {
   /** "HH:MM"; both empty means no quiet hours. */
   quiet_start: string;
   quiet_end: string;
+  /** "auto", "base.en" or "small.en". */
+  stt_model: string;
+  /** "piper", "kokoro" or "phone" (the phone's own voice). */
+  tts: string;
+  /** The relay (`wss://host`), or "" for none. Changed only by `api.phone.relayJoin/relayLeave`. */
+  relay_url: string;
+}
+
+export interface PhoneRelay {
+  url: string;
+  /** "refused" means routee has to join again with a new invite. */
+  state: "connecting" | "connected" | "offline" | "refused";
+  detail: string | null;
+  /** The name the relay has for this routee. */
+  name: string | null;
 }
 
 export interface PhoneIface {
@@ -255,6 +270,29 @@ export interface PhoneStatus {
   devices: PhoneDevice[];
   idle_secs: number | null;
   waiting: number;
+  speech: PhoneSpeech;
+  relay: PhoneRelay | null;
+}
+
+export interface PhoneModel {
+  id: string;
+  label: string;
+  bytes: number;
+  installed: boolean;
+  /** The current settings use it. */
+  needed: boolean;
+  /** Bytes so far, while downloading. */
+  done: number | null;
+}
+
+export interface PhoneSpeech {
+  state: "ready" | "loading" | "failed" | "unloaded";
+  problem: string | null;
+  /** The Whisper model "auto" picks on this PC. */
+  auto_stt: string;
+  models: PhoneModel[];
+  downloading: boolean;
+  download_error: string | null;
 }
 
 export interface PhonePairing {
@@ -263,6 +301,8 @@ export interface PhonePairing {
   width: number;
   addrs: string[];
   port: number;
+  /** The relay the phone will use (then `addrs` is empty). */
+  relay: string | null;
   fingerprint: string;
   expires: number;
 }
@@ -439,6 +479,10 @@ export const api = {
     pair: () => invoke<PhonePairing>("phone_pair"),
     cancelPair: () => invoke<void>("phone_cancel_pair"),
     revoke: (id: string) => invoke<boolean>("phone_revoke", { id }),
+    relayJoin: (url: string, invite: string) => invoke<void>("phone_relay_join", { url, invite }),
+    relayLeave: () => invoke<void>("phone_relay_leave"),
+    downloadModels: () => invoke<void>("phone_download_models"),
+    removeModel: (id: string) => invoke<void>("phone_remove_model", { id }),
   },
   design: {
     load: (cwd: string) => invoke<DesignState>("design_load", { cwd }),

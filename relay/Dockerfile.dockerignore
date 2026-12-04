@@ -1,0 +1,7 @@
+# The build context is the repository root; only the relay and its protocol crate go in.
+*
+!relay/
+!relay-proto/
+relay/target/
+relay-proto/target/
+relay/.env

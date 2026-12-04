@@ -18,11 +18,15 @@ pub struct PairingOffer {
     /// The one-time pairing token, base64url.
     pub token: String,
     pub expires: u64,
+    /// The relay to connect through (`wss://host`), when routee uses one (docs/relay.md). Then
+    /// `addrs` is empty and the phone only ever uses the relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
 }
 
 impl PairingOffer {
-    pub(crate) fn new(addrs: Vec<String>, port: u16, server_fp: String, token: &Secret, expires: u64) -> Self {
-        Self { v: PROTOCOL_VERSION, addrs, port, server_fp, token: token.to_b64(), expires }
+    pub(crate) fn new(addrs: Vec<String>, port: u16, server_fp: String, token: &Secret, expires: u64, relay: Option<String>) -> Self {
+        Self { v: PROTOCOL_VERSION, addrs, port, server_fp, token: token.to_b64(), expires, relay }
     }
 
     /// The text to put in the QR code.
@@ -51,6 +55,7 @@ impl std::fmt::Debug for PairingOffer {
             .field("port", &self.port)
             .field("server_fp", &self.server_fp)
             .field("expires", &self.expires)
+            .field("relay", &self.relay)
             .finish_non_exhaustive()
     }
 }
@@ -62,11 +67,15 @@ mod tests {
     #[test]
     fn qr_round_trip() {
         let t = Secret::generate();
-        let o = PairingOffer::new(vec!["100.64.0.1".into(), "192.168.1.5".into()], 47600, "ab".repeat(32), &t, 123);
+        let o = PairingOffer::new(vec!["100.64.0.1".into(), "192.168.1.5".into()], 47600, "ab".repeat(32), &t, 123, None);
         let back = PairingOffer::from_qr(&o.to_qr()).unwrap();
         assert_eq!(back.addrs, o.addrs);
         assert_eq!(back.token().unwrap().as_bytes(), t.as_bytes());
         assert!(!format!("{o:?}").contains(&o.token), "debug output must not show the token");
         assert!(PairingOffer::from_qr("https://example.com").is_err());
+        assert!(back.relay.is_none());
+        assert!(!o.to_qr().is_empty());
+        let r = PairingOffer::new(vec![], 0, "ab".repeat(32), &t, 123, Some("wss://relay.example.com".into()));
+        assert_eq!(PairingOffer::from_qr(&r.to_qr()).unwrap().relay.as_deref(), Some("wss://relay.example.com"));
     }
 }

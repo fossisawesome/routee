@@ -1,0 +1,197 @@
+# Builds and tests routee and its phone app. Local toolchains are temporary; this is the build
+# of record.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    # A version tag (v1.2.3) also builds a signed release APK and publishes it as a GitHub
+    # Release (the android-release job).
+    tags: ['v*']
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    # The desktop app, its phone server and speech. Windows, like the machines it runs on.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            phone-core
+      - run: npm ci
+      - run: npm run typecheck
+      # The Rust crate embeds ../dist at compile time, tests included.
+      - run: npm run build
+      # CMake (preinstalled on the runner) builds Opus for the phone's audio.
+      - run: cargo test --manifest-path phone-core/Cargo.toml
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri build -- --no-bundle
+
+  phone-core-linux:
+    # The Rust core the Android app is built from, on the platform its library targets.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            phone-core
+            phone-android
+      - run: cargo test --manifest-path phone-core/Cargo.toml
+      - run: cargo test --manifest-path phone-android/Cargo.toml
+
+  relay:
+    # The self-hosted relay (docs/relay.md): its tests, and the image as it's deployed.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            relay-proto
+            relay
+      - run: cargo test --manifest-path relay-proto/Cargo.toml
+      - run: cargo test --manifest-path relay/Cargo.toml
+      # The same build as `docker compose -f compose.relay.yaml up -d --build` on the server.
+      - name: Build the relay image
+        run: docker build -f relay/Dockerfile -t routee-relay:ci .
+      - name: Check the image starts and answers its healthcheck
+        run: |
+          docker run -d --name relay --read-only --tmpfs /tmp --user 65532:65532             -e RELAY_URL=wss://relay.example.com -e ADMIN_URL=https://relay-admin.example.com             -e RELAY_SECRET_KEY=$(openssl rand -hex 32) -e DATA_DIR=/tmp routee-relay:ci
+          for i in $(seq 1 20); do
+            if docker exec relay /routee-relay --healthcheck; then exit 0; fi
+            sleep 1
+          done
+          docker logs relay
+          exit 1
+
+  android:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Install the NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: phone-android
+      - run: cargo install cargo-ndk --locked
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and lint the APK
+        working-directory: android
+        # The wrapper may lose its executable bit when committed from Windows.
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug lintDebug --console=plain
+      - name: Check the Rust core is in the APK
+        run: unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -q lib/arm64-v8a/libroutee_phone.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: routee-phone-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-lint-report
+          path: android/app/build/reports/lint-results-debug.html
+
+  android-release:
+    # Needs these repository secrets: ROUTEE_KEYSTORE_BASE64 (the keystore file, base64),
+    # ROUTEE_KEYSTORE_PASSWORD, ROUTEE_KEY_ALIAS and ROUTEE_KEY_PASSWORD. Without them the job
+    # fails rather than publish an APK that won't install.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, phone-core-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version from the tag
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if ! [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Release tags look like v1.2.3, got $tag"; exit 1
+          fi
+          major=${BASH_REMATCH[1]}; minor=${BASH_REMATCH[2]}; patch=${BASH_REMATCH[3]}
+          if (( minor > 99 || patch > 99 )); then
+            echo "::error::Minor and patch must be below 100 (they make the version code)"; exit 1
+          fi
+          echo "ROUTEE_VERSION_NAME=${major}.${minor}.${patch}" >> "$GITHUB_ENV"
+          echo "ROUTEE_VERSION_CODE=$(( major * 10000 + minor * 100 + patch ))" >> "$GITHUB_ENV"
+      - name: Keystore from secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ROUTEE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ROUTEE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ROUTEE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ROUTEE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::The signing secrets aren't set; see the comment on this job"; exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "ROUTEE_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Install the NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - run: cargo install cargo-ndk --locked
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the signed release APK
+        working-directory: android
+        env:
+          ROUTEE_KEYSTORE_PASSWORD: ${{ secrets.ROUTEE_KEYSTORE_PASSWORD }}
+          ROUTEE_KEY_ALIAS: ${{ secrets.ROUTEE_KEY_ALIAS }}
+          ROUTEE_KEY_PASSWORD: ${{ secrets.ROUTEE_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --console=plain
+      - name: Check the signature and name the files
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk"
+          out="routee-phone-${ROUTEE_VERSION_NAME}.apk"
+          cp "$apk" "$out"
+          sha256sum "$out" > "$out.sha256"
+          echo "APK=$out" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/release.keystore"
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$APK" "$APK.sha256" --title "routee phone ${ROUTEE_VERSION_NAME}" --generate-notes
