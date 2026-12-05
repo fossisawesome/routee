@@ -106,17 +106,41 @@ fn signed_in(app: &App, headers: &HeaderMap) -> bool {
     cookie_token(headers).is_some_and(|t| app.db.session_ok(&t, now(), SESSION_IDLE, SESSION_MAX))
 }
 
-/// POSTs only from the admin page itself.
+/// POSTs only from the admin page itself. Scheme and host are case-insensitive, so compare
+/// them that way.
 fn same_origin(app: &App, headers: &HeaderMap) -> bool {
-    let origin = &app.cfg.admin_url;
+    origin_matches(&app.cfg.admin_url, headers)
+}
+
+fn origin_matches(admin_url: &str, headers: &HeaderMap) -> bool {
+    let want = admin_url.to_ascii_lowercase();
     match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        Some(o) => o == origin,
-        None => headers.get(header::REFERER).and_then(|v| v.to_str().ok()).is_some_and(|r| r == origin || r.starts_with(&format!("{origin}/"))),
+        Some(o) => o.to_ascii_lowercase() == want,
+        None => headers.get(header::REFERER).and_then(|v| v.to_str().ok()).map(str::to_ascii_lowercase).is_some_and(|r| r == want || r.starts_with(&format!("{want}/"))),
     }
 }
 
-fn forbidden() -> Response {
-    html(StatusCode::FORBIDDEN, page::layout("refused", "", &boxed("refused", "bad", "<div>That request didn't come from this page.</div>"), "✗ refused"))
+/// Where the browser says the request came from, for the refusal message.
+fn sent_from(headers: &HeaderMap) -> String {
+    let get = |h| headers.get(h).and_then(|v: &HeaderValue| v.to_str().ok());
+    match (get(header::ORIGIN), get(header::REFERER)) {
+        (Some(o), _) => o.to_string(),
+        (None, Some(r)) => r.to_string(),
+        (None, None) => "nowhere (no Origin or Referer header)".into(),
+    }
+}
+
+/// Usually means ADMIN_URL doesn't match the address in the browser, so say both: the admin
+/// address isn't secret, and the other one is the visitor's own.
+fn forbidden(app: &App, headers: &HeaderMap) -> Response {
+    let from = sent_from(headers);
+    eprintln!("routee-relay: refused an admin POST from {from}; ADMIN_URL is {}", app.cfg.admin_url);
+    let body = format!(
+        "<div>That request didn't come from this page.</div><div class=\"dim\">The browser sent it from <b>{}</b>, but ADMIN_URL is <b>{}</b>. If this is your admin page, set ADMIN_URL to the address in the address bar and restart the relay.</div>",
+        page::esc(&from),
+        page::esc(&app.cfg.admin_url)
+    );
+    html(StatusCode::FORBIDDEN, page::layout("refused", "", &boxed("refused", "bad", &body), "✗ refused"))
 }
 
 fn new_session(app: &App) -> Response {
@@ -329,7 +353,7 @@ struct SetupForm {
 
 async fn setup(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(f): Form<SetupForm>) -> Response {
     if !same_origin(&app, &headers) {
-        return forbidden();
+        return forbidden(&app, &headers);
     }
     if app.db.owner().is_some() {
         return Redirect::to("/").into_response();
@@ -390,7 +414,7 @@ struct CodeForm {
 
 async fn setup_confirm(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(f): Form<CodeForm>) -> Response {
     if !same_origin(&app, &headers) {
-        return forbidden();
+        return forbidden(&app, &headers);
     }
     let mut pending = app.admin.pending.lock().unwrap();
     let Some(p) = pending.as_ref().filter(|p| p.at.elapsed() < Duration::from_secs(600)) else {
@@ -429,7 +453,7 @@ struct LoginForm {
 
 async fn login(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(f): Form<LoginForm>) -> Response {
     if !same_origin(&app, &headers) {
-        return forbidden();
+        return forbidden(&app, &headers);
     }
     let from = ip(&app, peer, &headers);
     if !app.hub.allow(app.cfg.client_ip(peer, &headers), "login", 10.0, 5.0) {
@@ -460,7 +484,7 @@ async fn login(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<Socke
 
 async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if !same_origin(&app, &headers) {
-        return forbidden();
+        return forbidden(&app, &headers);
     }
     if let Some(t) = cookie_token(&headers) {
         app.db.end_session(&t);
@@ -481,7 +505,7 @@ struct InviteForm {
 
 async fn create_invite(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Form(f): Form<InviteForm>) -> Response {
     if !same_origin(&app, &headers) {
-        return forbidden();
+        return forbidden(&app, &headers);
     }
     if !signed_in(&app, &headers) {
         return login_page(None);
@@ -498,7 +522,7 @@ async fn create_invite(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectIn
 
 async fn delete_invite(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     if !same_origin(&app, &headers) {
-        return forbidden();
+        return forbidden(&app, &headers);
     }
     if !signed_in(&app, &headers) {
         return login_page(None);
@@ -531,7 +555,7 @@ async fn revoke_page(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): 
 
 async fn revoke(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     if !same_origin(&app, &headers) {
-        return forbidden();
+        return forbidden(&app, &headers);
     }
     if !signed_in(&app, &headers) {
         return login_page(None);
@@ -555,6 +579,24 @@ mod tests {
         assert_eq!(c.len(), 24);
         assert_eq!(c.matches('-').count(), 4);
         assert!(!c.contains(['0', '1', 'o', 'l', 'i']));
+    }
+
+    #[test]
+    fn origin_check() {
+        let h = |k: header::HeaderName, v: &str| {
+            let mut m = HeaderMap::new();
+            m.insert(k, HeaderValue::from_str(v).unwrap());
+            m
+        };
+        let url = "https://relay-admin.example.com";
+        assert!(origin_matches(url, &h(header::ORIGIN, "https://relay-admin.example.com")));
+        assert!(origin_matches(url, &h(header::ORIGIN, "https://Relay-Admin.Example.com")));
+        assert!(origin_matches(url, &h(header::REFERER, "https://relay-admin.example.com/setup")));
+        assert!(!origin_matches(url, &h(header::ORIGIN, "https://relay-admin.lan.example.com")));
+        assert!(!origin_matches(url, &h(header::ORIGIN, "http://relay-admin.example.com")));
+        assert!(!origin_matches(url, &h(header::REFERER, "https://relay-admin.example.com.evil.net/")));
+        assert!(!origin_matches(url, &HeaderMap::new()));
+        assert_eq!(sent_from(&HeaderMap::new()), "nowhere (no Origin or Referer header)");
     }
 
     #[test]

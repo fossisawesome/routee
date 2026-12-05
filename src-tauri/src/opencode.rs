@@ -70,9 +70,10 @@ pub async fn run(
     let bin = proc_util::resolve_program(&cfg.opencode_path)
         .ok_or_else(|| anyhow::anyhow!("opencode CLI not found; install it or set its path"))?;
     let simple = prompt.len() < 2000 && !prompt.contains(['\n', '"', '%', '^', '&', '|', '<', '>']);
-    let (tmp, message) = if simple { (None, prompt.to_string()) } else {
+    // Deleted on drop, so a caller's timeout can't leave the prompt on disk.
+    let (_tmp, message) = if simple { (None, prompt.to_string()) } else {
         let (p, m) = prompt_file(prompt)?;
-        (Some(p), m)
+        (Some(PromptFile(p)), m)
     };
     let variant = if cfg.opencode.use_variants { effort } else { None };
     let mut outcome = run_once(&bin, cwd, &selector(model, variant), &message, lines.clone(), pid_out).await?;
@@ -83,10 +84,27 @@ pub async fn run(
             outcome = run_once(&bin, cwd, model, &message, lines, None).await?;
         }
     }
-    if let Some(p) = tmp {
-        let _ = std::fs::remove_file(p);
-    }
     Ok(outcome)
+}
+
+struct PromptFile(PathBuf);
+
+impl Drop for PromptFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A reply from `opencode run` without the header lines it prints before the answer
+/// ("> build · model").
+pub fn reply_text(output: &str) -> String {
+    output
+        .lines()
+        .skip_while(|l| l.trim().is_empty() || (l.trim_start().starts_with("> ") && l.contains(" · ")))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 async fn run_once(

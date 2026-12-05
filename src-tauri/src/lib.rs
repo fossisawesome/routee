@@ -703,11 +703,15 @@ fn phone_save(e: Eng, p: Ph, settings: config::PhoneConfig) -> Res<()> {
     if settings.port < 1024 {
         return Err("pick a port from 1024 up".into());
     }
-    if !["auto", "base.en", "small.en"].contains(&settings.stt_model.as_str()) {
+    if !["auto", "parakeet", "base.en", "small.en"].contains(&settings.stt_model.as_str()) {
         return Err(format!("unknown speech-to-text model \"{}\"", settings.stt_model));
     }
     if !["piper", "kokoro", "phone"].contains(&settings.tts.as_str()) {
         return Err(format!("unknown voice \"{}\"", settings.tts));
+    }
+    let assistant = settings.assistant.trim();
+    if !["auto", "off"].contains(&assistant) && !e.cfg().router.catalog.iter().any(|m| m.id == assistant) {
+        return Err(format!("unknown assistant model \"{assistant}\""));
     }
     for t in [&settings.quiet_start, &settings.quiet_end] {
         if !t.trim().is_empty() && phone::ring::parse_hhmm(t).is_none() {

@@ -12,7 +12,12 @@
 //! - **Calls.** Answering hands the phone what's waiting: notices on screen, and approvals asked
 //!   one at a time, with spoken text built by code from the raw tool input. The rules for
 //!   answering them by voice live in [`call`].
+//! - **The voice assistant.** The rest of the conversation, and the spoken summaries of replies,
+//!   come from a model when one is set up ([`assistant`]); code keeps every gate.
 
+pub mod assistant;
+pub mod brain;
+pub mod memory;
 pub mod call;
 pub mod idle;
 pub mod models;
@@ -26,7 +31,8 @@ pub mod store;
 use crate::engine::{Engine, UiEvent};
 use crate::guard::{command_concern, Guard};
 use crate::store::Entry;
-use call::{Call, PhoneState, Resolved, Utterance};
+use brain::Brain;
+use call::{Call, Next, PhoneState, Resolved, Utterance};
 use ring::{ring_item, ApprovalInfo, Policy, Ringer};
 use routee_phone_core::approval::{self, ApprovalText, Flag};
 use routee_phone_core::frame::{self, Frame};
@@ -163,6 +169,8 @@ pub struct Phone {
     downloads: Mutex<Downloads>,
     /// Sessions routee promised on a call to call back about when their turn ends.
     callbacks: Mutex<HashSet<String>>,
+    /// The last call (or the one in progress), for the desktop transcript.
+    last_call: Mutex<Option<CallView>>,
 }
 
 #[derive(Serialize)]
@@ -187,6 +195,13 @@ pub struct DeviceView {
     pub unlocked: bool,
 }
 
+#[derive(Serialize, Clone)]
+pub struct CallView {
+    pub id: String,
+    pub active: bool,
+    pub lines: Vec<call::CallLine>,
+}
+
 #[derive(Serialize)]
 pub struct Status {
     pub enabled: bool,
@@ -203,6 +218,20 @@ pub struct Status {
     pub waiting: usize,
     pub speech: SpeechView,
     pub relay: Option<RelayView>,
+    pub assistant: AssistantView,
+    /// The current or last phone call transcript.
+    pub call: Option<CallView>,
+}
+
+/// The voice assistant's model, for the phone tab.
+#[derive(Serialize)]
+pub struct AssistantView {
+    /// The model the next call would use, or none for code only.
+    pub active: Option<String>,
+    /// What "auto" picks on this PC right now.
+    pub auto: Option<String>,
+    /// Models to choose from: (id, label).
+    pub options: Vec<(String, String)>,
 }
 
 #[derive(Serialize)]
@@ -231,6 +260,7 @@ impl Phone {
             speech: Mutex::new(SpeechState::Unloaded),
             downloads: Mutex::new(Downloads::default()),
             callbacks: Mutex::new(HashSet::new()),
+            last_call: Mutex::new(None),
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         engine.set_event_tap(tx);
@@ -539,11 +569,18 @@ impl Phone {
         }
         writer.abort();
         transcriber.abort();
-        {
+        let ended_call = {
             let mut rt = self.rt.lock().unwrap();
             if rt.conns.get(&device_id).is_some_and(|c| c.gen == gen) {
+                let had = rt.conns.get(&device_id).and_then(|c| c.call.as_ref().map(|k| k.id.clone()));
                 rt.conns.remove(&device_id);
+                had
+            } else {
+                None
             }
+        };
+        if let Some(id) = ended_call {
+            self.end_call_view(Some(&id));
         }
         self.emit();
     }
@@ -658,7 +695,7 @@ impl Phone {
         }
     }
 
-    fn on_msg(&self, device_id: &str, m: Msg) {
+    fn on_msg(self: &Arc<Self>, device_id: &str, m: Msg) {
         match m {
             Msg::Ping { n } => self.send(device_id, Msg::Pong { n }),
             Msg::LockState { unlocked } => {
@@ -674,22 +711,34 @@ impl Phone {
                 }
             }
             Msg::Spoken { call_id, id } => {
+                let mut ended = false;
                 if let Some(c) = self.rt.lock().unwrap().conns.get_mut(device_id) {
                     c.speaking.remove(&id);
                     if let Some(call) = c.call.as_mut().filter(|k| k.id == call_id) {
                         if call.spoken(id, Instant::now()) {
                             // The goodbye has been said.
                             c.call = None;
-                            c.post(Msg::Hangup { call_id, reason: "routee hung up".into() });
+                            c.post(Msg::Hangup { call_id: call_id.clone(), reason: "routee hung up".into() });
+                            ended = true;
                         }
                     }
                 }
+                if ended {
+                    self.end_call_view(Some(&call_id));
+                    self.emit();
+                }
             }
             Msg::Hangup { call_id, .. } => {
+                let mut ended = false;
                 if let Some(c) = self.rt.lock().unwrap().conns.get_mut(device_id) {
                     if c.call.as_ref().is_some_and(|k| k.id == call_id) {
                         c.call = None;
+                        ended = true;
                     }
+                }
+                if ended {
+                    self.end_call_view(Some(&call_id));
+                    self.emit();
                 }
             }
             Msg::Answer { call_id } => self.on_answer(device_id, &call_id),
@@ -699,56 +748,244 @@ impl Phone {
         }
     }
 
-    /// Runs `f` on this phone's call, then sends what it produced.
-    fn with_call(&self, device_id: &str, f: impl FnOnce(&mut Call, &PhoneState, &mut Vec<Msg>)) {
+    /// Runs `f` on this phone's call, then sends what it produced. None when there's no call.
+    fn with_call<R>(&self, device_id: &str, f: impl FnOnce(&mut Call, &PhoneState, &mut Vec<Msg>) -> R) -> Option<R> {
         let mut out = vec![];
-        let mut rt = self.rt.lock().unwrap();
-        let Some(c) = rt.conns.get_mut(device_id) else { return };
-        let Some(call) = c.call.as_mut() else { return };
-        let phone = PhoneState { unlocked: c.unlocked, seen: &c.seen };
-        f(call, &phone, &mut out);
-        for m in out {
-            c.post(m);
+        let mut new_lines: Vec<call::CallLine> = vec![];
+        let mut call_id = String::new();
+        let r = {
+            let mut rt = self.rt.lock().unwrap();
+            let c = rt.conns.get_mut(device_id)?;
+            let call = c.call.as_mut()?;
+            call_id = call.id.clone();
+            let phone = PhoneState { unlocked: c.unlocked, seen: &c.seen };
+            let r = f(call, &phone, &mut out);
+            for m in &out {
+                match m {
+                    Msg::Speak { text, .. } => {
+                        if let Some(line) = call.push_line("routee", text) {
+                            new_lines.push(line);
+                        }
+                    }
+                    Msg::Heard { text, .. } => {
+                        if let Some(line) = call.push_line("you", text) {
+                            new_lines.push(line);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !new_lines.is_empty() {
+                *self.last_call.lock().unwrap() = Some(CallView {
+                    id: call.id.clone(),
+                    active: true,
+                    lines: call.transcript.clone(),
+                });
+            }
+            for m in out {
+                c.post(m);
+            }
+            r
+        };
+        for line in new_lines {
+            self.engine.emit(UiEvent::PhoneLine {
+                call_id: call_id.clone(),
+                speaker: line.speaker,
+                text: line.text,
+                n: line.n,
+            });
+        }
+        Some(r)
+    }
+
+    fn end_call_view(&self, call_id: Option<&str>) {
+        let mut last = self.last_call.lock().unwrap();
+        if let Some(c) = last.as_mut() {
+            if call_id.map_or(true, |id| c.id == id) {
+                c.active = false;
+            }
         }
     }
 
     /// Starts a call on this phone, ending any other call (another phone answered).
     fn begin_call(&self, device_id: &str, call_id: &str) {
-        let mut rt = self.rt.lock().unwrap();
-        for (id, c) in rt.conns.iter_mut() {
-            if id != device_id {
-                if let Some(old) = c.call.take() {
-                    c.post(Msg::Hangup { call_id: old.id, reason: "answered on another phone".into() });
+        // Started before taking the lock: spawning the process can take a moment.
+        let brain = self.start_brain();
+        let replaced = {
+            let mut rt = self.rt.lock().unwrap();
+            let mut replaced = false;
+            for (id, c) in rt.conns.iter_mut() {
+                if id != device_id {
+                    if let Some(old) = c.call.take() {
+                        c.post(Msg::Hangup { call_id: old.id.clone(), reason: "answered on another phone".into() });
+                        replaced = true;
+                    }
                 }
             }
+            if let Some(c) = rt.conns.get_mut(device_id) {
+                let mut call = Call::new(call_id);
+                call.brain = brain;
+                c.call = Some(call);
+                c.speaking.clear();
+            }
+            replaced
+        };
+        if replaced {
+            self.end_call_view(None);
         }
-        if let Some(c) = rt.conns.get_mut(device_id) {
-            c.call = Some(Call::new(call_id));
-            c.speaking.clear();
-        }
+        *self.last_call.lock().unwrap() = Some(CallView { id: call_id.to_string(), active: true, lines: vec![] });
+        self.emit();
     }
 
-    /// What the user said on a call, transcribed. Approvals take it first.
-    pub fn on_utterance(&self, device_id: &str, u: Utterance) {
+    /// What the user said on a call, transcribed. Approvals take it first, then plain commands;
+    /// the rest goes to the voice assistant when there is one. The model is asked off the lock
+    /// and off the transcriber, so a "yes" or a "stop" said meanwhile is never held up.
+    pub fn on_utterance(self: &Arc<Self>, device_id: &str, u: Utterance) {
         let engine = self.engine.clone();
-        self.with_call(device_id, |call, phone, out| {
-            if call.heard(&u, phone, &mut |info, allow| resolve_from_phone(&engine, info, allow), out) {
-                return;
+        let model = assistant::conversation_model(&engine, &engine.cfg());
+        let waiting = self.ringer.lock().unwrap().approvals().len();
+        let asked = self
+            .with_call(device_id, |call, phone, out| {
+                if call.heard(&u, phone, &mut |info, allow| resolve_from_phone(&engine, info, allow), out) {
+                    return None;
+                }
+                let has_assistant = model.is_some() || call.brain.as_ref().is_some_and(|b| b.alive());
+                match call.begin(&u, phone, &mut EngineTalk(&engine), Instant::now(), out, has_assistant) {
+                    Next::Done(_) => None,
+                    Next::Ask { ticket, heard } => {
+                        let ctx = call.context(phone, waiting, &EngineTalk(&engine));
+                        // The warm assistant gets only what it hasn't heard yet.
+                        let warm = call.brain.clone().filter(|b| b.alive()).map(|b| {
+                            let (since, happened) = call.for_brain();
+                            let input = b.turn_input(&ctx, &since, &happened, &heard);
+                            (b, input)
+                        });
+                        Some((ticket, heard, call.id.clone(), ctx, warm))
+                    }
+                }
+            })
+            .flatten();
+        let Some((ticket, heard, call_id, ctx, warm)) = asked else { return };
+        let label = match (&warm, &model) {
+            (Some(_), _) => "warm".to_string(),
+            (None, Some(m)) => m.clone(),
+            (None, None) => return,
+        };
+        let me = self.clone();
+        let dev = device_id.to_string();
+        spawn(async move {
+            let ask: std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> = match warm {
+                Some((b, input)) => Box::pin(async move { b.ask(&input, brain::TIMEOUT).await }),
+                None => {
+                    let engine = me.engine.clone();
+                    let input = assistant::conversation_input(&ctx, &heard);
+                    let model = label.clone();
+                    Box::pin(async move { engine.ask_once(&model, assistant::SYSTEM, &input, assistant::CONVERSATION_TIMEOUT).await.map_err(|e| e.to_string()) })
+                }
+            };
+            tokio::pin!(ask);
+            let answer = tokio::select! {
+                a = &mut ask => a,
+                _ = tokio::time::sleep(assistant::FILLER_AFTER) => {
+                    me.with_call(&dev, |call, _, out| if call.id == call_id { call.still_thinking(ticket, out) });
+                    ask.await
+                }
+            };
+            let decision = answer.and_then(|text| assistant::parse(&text, &ctx, &heard));
+            if let Err(e) = &decision {
+                eprintln!("phone assistant ({label}): {e}; the code rules decide instead");
             }
-            call.converse(&u, phone, &mut EngineTalk(&engine), Instant::now(), out);
+            let engine = me.engine.clone();
+            me.with_call(&dev, |call, phone, out| {
+                if call.id == call_id {
+                    // A warm assistant that died is replaced by one-off questions.
+                    if call.brain.as_ref().is_some_and(|b| !b.alive()) {
+                        call.brain = None;
+                    }
+                    call.decided(ticket, decision.ok(), phone, &mut EngineTalk(&engine), Instant::now(), out);
+                }
+            });
         });
     }
 
-    fn on_answer(&self, device_id: &str, call_id: &str) {
+    /// Starts the warm assistant for a call, when the conversation runs on Claude. It may look
+    /// at files in the folders of recent sessions that are trusted, and nowhere else.
+    fn start_brain(&self) -> Option<Arc<Brain>> {
+        let cfg = self.engine.cfg();
+        let model = assistant::conversation_model(&self.engine, &cfg)?;
+        if Engine::model_entry(&cfg, &model).provider != "claude" {
+            return None;
+        }
+        let mut dirs: Vec<String> = vec![];
+        for s in crate::store::list().into_iter().filter(|s| !s.chat) {
+            if dirs.len() >= 8 {
+                break;
+            }
+            if !dirs.contains(&s.cwd) && self.engine.is_trusted(&s.cwd) && std::path::Path::new(&s.cwd).is_dir() {
+                dirs.push(s.cwd);
+            }
+        }
+        let system = brain::system(&dirs, &memory::load().prompt_section());
+        match Brain::start(&self.engine, &model, &system, &dirs) {
+            Ok(b) => Some(Arc::new(b)),
+            Err(e) => {
+                eprintln!("phone assistant: couldn't start a warm {model}: {e}; asking one question at a time instead");
+                None
+            }
+        }
+    }
+
+    /// The warm assistant greets a caller who dialled in. If it's slow or says something
+    /// other than a greeting, code greets instead.
+    fn greet(self: &Arc<Self>, device_id: &str, fallback: String) {
+        let waiting = self.ringer.lock().unwrap().approvals().len();
+        let engine = self.engine.clone();
+        let Some((b, input, ctx, call_id)) = self
+            .with_call(device_id, |call, phone, _| {
+                let b = call.brain.clone().filter(|b| b.alive())?;
+                let ctx = call.context(phone, waiting, &EngineTalk(&engine));
+                let (since, happened) = call.for_brain();
+                let input = b.greet_input(&ctx, &since, &happened);
+                Some((b, input, ctx, call.id.clone()))
+            })
+            .flatten()
+        else {
+            self.with_call(device_id, |call, _, out| call.say(fallback, out));
+            return;
+        };
+        let me = self.clone();
+        let dev = device_id.to_string();
+        spawn(async move {
+            let answer = b.ask(&input, brain::GREETING_TIMEOUT).await;
+            let said = match answer.and_then(|text| assistant::parse(&text, &ctx, "")) {
+                Ok(assistant::Decision { intent: talk::Intent::Say(text), .. }) => text,
+                other => {
+                    if let Err(e) = other {
+                        eprintln!("phone assistant greeting: {e}; code greets instead");
+                    }
+                    fallback
+                }
+            };
+            me.with_call(&dev, |call, _, out| {
+                // Once they've started talking, a late greeting would only get in the way.
+                if call.id == call_id && !call.heard_anything() {
+                    call.say(said, out);
+                }
+            });
+        });
+    }
+
+    fn on_answer(self: &Arc<Self>, device_id: &str, call_id: &str) {
         let items = self.ringer.lock().unwrap().answered();
         self.broadcast(Msg::Hangup { call_id: call_id.into(), reason: "answered on another phone".into() }, Some(device_id));
         self.begin_call(device_id, call_id);
         let problem = self.speech_problem();
+        let has_approvals = items.iter().any(|(_, info)| info.is_some());
         // How each finished, failed or clarify turn went, and the session to talk about next.
-        let outcomes: Vec<(String, String)> = items
+        let outcomes: Vec<TurnReply> = items
             .iter()
             .filter(|(_, info)| info.is_none())
-            .map(|(item, _)| turn_outcome(&self.engine, &item.session_id))
+            .map(|(item, _)| turn_reply(&self.engine, &item.session_id))
             .collect();
         let focus = items.iter().rev().find(|(_, info)| info.is_none()).and_then(|(item, _)| self.engine.session(&item.session_id).ok());
         self.with_call(device_id, |call, _, out| {
@@ -757,14 +994,17 @@ impl Phone {
                 call.say(format!("{p} Until then, answer at the PC."), out);
             }
             let mut said = outcomes.iter();
-            for (item, info) in items {
+            for (item, info) in &items {
                 match info {
-                    Some(info) => call.add_approval(info, out),
+                    Some(info) => call.add_approval(info.clone(), out),
                     None => {
-                        let (spoken, full) = said.next().cloned().unwrap_or_default();
-                        call.show(ShowKind::Reply, &format!("{} · {}", item.title, reason_text(item.reason)), &full, out);
-                        if !spoken.is_empty() && !call.is_asking() {
-                            call.say(format!("{}: {spoken}", item.title), out);
+                        let r = said.next().cloned().unwrap_or_default();
+                        call.show(ShowKind::Reply, &format!("{} · {}", item.title, reason_text(item.reason)), &r.full, out);
+                        // With approvals to ask, the turns before the first one are said now in
+                        // code's words, as they always were; a model's summary would land
+                        // in the middle of the approval.
+                        if has_approvals && !r.spoken.is_empty() && !call.is_asking() {
+                            call.say(format!("{}: {}", item.title, r.spoken), out);
                         }
                     }
                 }
@@ -774,9 +1014,39 @@ impl Phone {
             }
         });
         self.emit();
+        // Otherwise the spoken summaries follow, written by a model from each turn's own
+        // provider when there is one.
+        if has_approvals {
+            return;
+        }
+        let titles: Vec<String> = items.iter().filter(|(_, info)| info.is_none()).map(|(item, _)| item.title.clone()).collect();
+        let me = self.clone();
+        let (dev, call_id) = (device_id.to_string(), call_id.to_string());
+        spawn(async move {
+            for (title, reply) in titles.into_iter().zip(outcomes) {
+                let spoken = speak_reply(&me.engine, &reply).await;
+                if spoken.is_empty() {
+                    continue;
+                }
+                let gone = me
+                    .with_call(&dev, |call, _, out| {
+                        if call.id != call_id {
+                            return true;
+                        }
+                        if !call.is_asking() {
+                            call.say(format!("{title}: {spoken}"), out);
+                        }
+                        false
+                    })
+                    .unwrap_or(true);
+                if gone {
+                    break;
+                }
+            }
+        });
     }
 
-    fn on_dial(&self, device_id: &str, call_id: &str) {
+    fn on_dial(self: &Arc<Self>, device_id: &str, call_id: &str) {
         let approvals = self.ringer.lock().unwrap().approvals();
         let sessions: Vec<String> = crate::store::list()
             .into_iter()
@@ -788,13 +1058,19 @@ impl Phone {
         if !approvals.is_empty() {
             text.push_str(&format!(" {} waiting for your approval.", plural(approvals.len(), "action is", "actions are")));
         }
-        if approvals.is_empty() {
-            text.push_str(" Which session?");
-        }
+        let has_approvals = !approvals.is_empty();
         let problem = self.speech_problem();
         self.begin_call(device_id, call_id);
+        // With approvals waiting, code asks them first, as always. Otherwise the assistant
+        // greets (when there is a warm one), with code's line if it can't.
+        let warm = !has_approvals && problem.is_none() && self.with_call(device_id, |call, _, _| call.brain.is_some()).unwrap_or(false);
         self.with_call(device_id, |call, _, out| {
-            call.say(text, out);
+            if !warm {
+                if !has_approvals {
+                    text.push_str(" What can I do?");
+                }
+                call.say(text.clone(), out);
+            }
             if let Some(p) = &problem {
                 call.say(format!("{p} Until then, answer at the PC."), out);
             }
@@ -803,10 +1079,13 @@ impl Phone {
                 call.add_approval(info, out);
             }
         });
+        if warm {
+            self.greet(device_id, "routee here. What can I do?".into());
+        }
     }
 
     /// Watches the engine's events for things worth ringing about.
-    fn on_event(&self, ev: UiEvent) {
+    fn on_event(self: &Arc<Self>, ev: UiEvent) {
         if !self.engine.cfg().phone.enabled {
             return;
         }
@@ -838,11 +1117,18 @@ impl Phone {
                 // A call that sent this turn hears how it went, instead of a ring.
                 let following: Vec<String> = self.calls().into_iter().filter(|id| self.call_waits_on(id, &session_id)).collect();
                 if !following.is_empty() {
-                    let (spoken, full) = turn_outcome(&self.engine, &session_id);
-                    for id in following {
-                        self.with_call(&id, |call, _, out| call.turn_done(&session_id, &spoken, &full, out));
+                    let reply = turn_reply(&self.engine, &session_id);
+                    for id in &following {
+                        self.with_call(id, |call, _, out| call.turn_ended(&session_id, &reply.full, out));
                     }
                     self.callbacks.lock().unwrap().remove(&session_id);
+                    let me = self.clone();
+                    spawn(async move {
+                        let spoken = speak_reply(&me.engine, &reply).await;
+                        for id in following {
+                            me.with_call(&id, |call, _, out| call.reply_ready(&session_id, &spoken, out));
+                        }
+                    });
                     return;
                 }
                 let promised = self.callbacks.lock().unwrap().remove(&session_id);
@@ -962,6 +1248,23 @@ impl Phone {
             waiting: self.ringer.lock().unwrap().len(),
             speech: self.speech_view(&cfg),
             relay: if cfg.enabled { rt.relay.clone() } else { None },
+            assistant: self.assistant_view(),
+            call: self.last_call.lock().unwrap().clone(),
+        }
+    }
+
+    fn assistant_view(&self) -> AssistantView {
+        let cfg = self.engine.cfg();
+        AssistantView {
+            active: assistant::conversation_model(&self.engine, &cfg),
+            auto: assistant::auto_model(&self.engine, &cfg),
+            options: cfg
+                .router
+                .catalog
+                .iter()
+                .filter(|m| m.enabled && !m.unlisted)
+                .map(|m| (m.id.clone(), format!("{} · {}{}", m.alias, m.provider, if m.free { " · free" } else { "" })))
+                .collect(),
         }
     }
 
@@ -976,7 +1279,7 @@ impl Phone {
         SpeechView {
             state,
             problem,
-            auto_stt: models::auto_whisper().id.trim_start_matches("whisper-").into(),
+            auto_stt: models::stt_name(models::auto_stt()).into(),
             models: models::ALL.into_iter().map(|m| models::view(m, cfg, d.progress.get(m.id).copied())).collect(),
             downloading: d.active,
             download_error: d.error.clone(),
@@ -1231,34 +1534,72 @@ impl talk::Talk for EngineTalk<'_> {
         let sid = session_id.to_string();
         spawn(async move { engine.stop(&sid).await });
     }
+
+    fn last_reply(&self, session_id: &str) -> Option<String> {
+        let s = self.0.session(session_id).ok()?;
+        let text = s.entries.iter().rev().find_map(|e| if let Entry::Assistant { text, .. } = e { Some(text.as_str()) } else { None })?;
+        // Prose only: code blocks never leave for the assistant's provider.
+        Some(talk::spoken_summary(text))
+    }
+
+    fn remember(&mut self, words: &str) {
+        memory::add_note(words);
+    }
 }
 
-/// How the last turn of a session went: something to say, and the full reply for the screen.
-fn turn_outcome(engine: &Engine, session_id: &str) -> (String, String) {
+/// How the last turn of a session went: what code would say, the full reply for the screen,
+/// and, for a plain reply, what a model may summarise it from.
+#[derive(Debug, Clone, Default)]
+struct TurnReply {
+    spoken: String,
+    full: String,
+    /// The model that wrote the reply, when the summary may come from a model.
+    model: Option<String>,
+}
+
+fn turn_reply(engine: &Engine, session_id: &str) -> TurnReply {
     let Ok(s) = engine.session(session_id) else {
-        return ("The turn ended.".into(), String::new());
+        return TurnReply { spoken: "The turn ended.".into(), ..Default::default() };
     };
     let start = s.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).map_or(0, |i| i + 1);
     let mut reply = String::new();
+    let mut model = String::new();
     let mut error = None;
     let mut questions = None;
     for e in &s.entries[start..] {
         match e {
-            Entry::Assistant { text, .. } => reply = text.clone(),
+            Entry::Assistant { text, provider } => {
+                reply = text.clone();
+                model = provider.clone();
+            }
             Entry::Notice { level, text } if level == "err" => error = Some(text.clone()),
             Entry::Clarify { questions: q, .. } => questions = Some(q.clone()),
             _ => {}
         }
     }
     if let Some(q) = questions {
-        let full = q.join("
-");
-        return (format!("Before it starts, routee asks: {} Answer, and I'll send it.", clip_words(&q.join(" "), 60)), full);
+        let full = q.join("\n");
+        return TurnReply { spoken: format!("Before it starts, routee asks: {} Answer, and I'll send it.", clip_words(&q.join(" "), 60)), full, model: None };
     }
     if let Some(e) = error {
-        return (format!("That failed: {}", clip_words(&e, 30)), reply);
+        return TurnReply { spoken: format!("That failed: {}", clip_words(&e, 30)), full: reply, model: None };
     }
-    (talk::spoken_summary(&reply), reply)
+    let has_words = !reply.trim().is_empty();
+    TurnReply { spoken: talk::spoken_summary(&reply), full: reply, model: has_words.then_some(model) }
+}
+
+/// What to say about a turn: a model's summary from the turn's own provider, or code's when
+/// there's no such model or it fails.
+async fn speak_reply(engine: &Engine, r: &TurnReply) -> String {
+    let Some(turn_model) = &r.model else { return r.spoken.clone() };
+    let Some(model) = assistant::reply_model(engine, &engine.cfg(), turn_model) else { return r.spoken.clone() };
+    match engine.ask_once(&model, assistant::REPLY_SYSTEM, &assistant::reply_input(&r.full), assistant::REPLY_TIMEOUT).await {
+        Ok(text) => assistant::speakable(&text).unwrap_or_else(|| r.spoken.clone()),
+        Err(e) => {
+            eprintln!("phone reply summary ({model}): {e}; code made it instead");
+            r.spoken.clone()
+        }
+    }
 }
 
 /// The first `n` words, with "…" if there were more.

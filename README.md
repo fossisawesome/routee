@@ -214,7 +214,11 @@ docker compose -f compose.relay.yaml up -d --build
 
 Point two reverse-proxy hosts at it (relay → `127.0.0.1:47700` with WebSockets on, admin page →
 `127.0.0.1:47701`). The first visit to the admin page asks for the setup token from
-`docker compose -f compose.relay.yaml logs relay`.
+`docker compose -f compose.relay.yaml logs relay`. `ADMIN_URL` must be exactly the admin page's
+address as the browser shows it, such as `https://relay-admin.example.com` with no path. If it
+isn't, the admin page refuses every form and shows both addresses. Fix `relay/.env`, then
+recreate the container with `docker compose -f compose.relay.yaml up -d`. A plain restart keeps
+the old environment.
 
 ## Files
 

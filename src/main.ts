@@ -221,6 +221,9 @@ function onEvent(e: UiEvent) {
     case "phone":
       views.phone.onEvent();
       return;
+    case "phone_line":
+      views.phone.onLine(e);
+      return;
     case "config":
       api.getConfig().then((c) => {
         store.config = c;
@@ -255,6 +258,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 async function boot() {
+  // `npm run dev` in a plain browser: fixture data and a worst-case switch (src/dev/mock.ts).
+  // Never in a production build, never in the app window.
+  if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) (await import("./dev/mock")).install();
   try {
     await store.init();
   } catch (e) {

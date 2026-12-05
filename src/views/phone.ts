@@ -26,6 +26,10 @@ export class PhoneView {
   private relayUrl = "";
   private relayInvite = "";
   private joining = false;
+  private callLinesEl: HTMLElement | null = null;
+  private callSeen = 0;
+  private transcriptStick = true;
+  private transcriptScrollTop = 0;
 
   constructor() {
     this.el.addEventListener("focusout", () => {
@@ -64,6 +68,36 @@ export class PhoneView {
   /** Called on the backend's "phone" event. */
   onEvent() {
     if (this.visible && document.body.contains(this.el)) this.refresh(false);
+  }
+
+  /** A transcript line arrived live. */
+  onLine(e: { call_id: string; speaker: string; text: string; n: number }) {
+    if (!this.visible || !document.body.contains(this.el)) return;
+    if (!this.status?.call || this.status.call.id !== e.call_id) {
+      // Missed the start; refresh to get the full call.
+      this.refresh(false);
+      return;
+    }
+    if (e.n <= this.callSeen) return;
+    this.callSeen = e.n;
+    if (!this.status.call.lines.some((l) => l.n === e.n)) {
+      this.status.call.lines.push({ speaker: e.speaker, text: e.text, n: e.n });
+    }
+    this.appendLine(e.speaker, e.text);
+  }
+
+  private appendLine(speaker: string, text: string) {
+    if (!this.callLinesEl) return;
+    const who = speaker === "you" ? "you" : "routee";
+    this.callLinesEl.appendChild(this.lineRow(who, text));
+    if (this.transcriptStick) this.callLinesEl.scrollTop = this.callLinesEl.scrollHeight;
+  }
+
+  private lineRow(who: string, text: string) {
+    const mine = who === "you";
+    return h("div", { style: { display: "flex", alignItems: "flex-start", gap: "8px", padding: "2px 0" } },
+      span(mine ? "acc" : "ok", mine ? "you" : "routee"),
+      h("span", { style: { whiteSpace: "pre-wrap", flex: "1 1 auto", minWidth: "0" } }, text));
   }
 
   private async refresh(withIfaces: boolean) {
@@ -124,8 +158,38 @@ export class PhoneView {
     ];
   }
 
+  private callBox() {
+    const call = this.status?.call;
+    if (!call || (call.lines.length === 0 && !call.active)) return null;
+    const title = call.active ? "live call" : "last call";
+    const status = call.active ? span("ok", "● on call") : span("dim", "ended");
+    const lines = h("div", {
+      style: { maxHeight: "220px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "2px", padding: "4px 0" },
+    });
+    this.callLinesEl = lines;
+    this.callSeen = 0;
+    for (const line of call.lines) {
+      if (line.n > this.callSeen) this.callSeen = line.n;
+      lines.appendChild(this.lineRow(line.speaker === "you" ? "you" : "routee", line.text));
+    }
+    const stick = this.transcriptStick;
+    const top = this.transcriptScrollTop;
+    requestAnimationFrame(() => {
+      if (this.callLinesEl !== lines) return;
+      lines.scrollTop = stick ? lines.scrollHeight : top;
+    });
+    return box(title, null,
+      h("div", { class: "row", style: { marginBottom: "6px" } }, status, span("dim", ` · ${call.lines.length} line${call.lines.length === 1 ? "" : "s"}`)),
+      call.lines.length ? lines : h("div", { class: "dim" }, call.active ? "Listening…" : "No transcript."));
+  }
+
   render() {
+    if (this.callLinesEl) {
+      this.transcriptStick = this.callLinesEl.scrollTop + this.callLinesEl.clientHeight >= this.callLinesEl.scrollHeight - 20;
+      this.transcriptScrollTop = this.callLinesEl.scrollTop;
+    }
     clear(this.el);
+    this.callLinesEl = null;
     const cfg = this.cfg;
     const st = this.status;
     if (!cfg || !st) return;
@@ -168,6 +232,7 @@ export class PhoneView {
     const relayBox = box("relay", null, ...this.relayContent(st));
     const pairBox = box("pair a phone", null, ...this.pairingContent(st));
     const speechBox = box("speech", null, ...this.speechContent(st));
+    const assistantBox = box("voice assistant", null, ...this.assistantContent(st));
 
     const devices = box(`paired phones · ${st.devices.length}`, null,
       st.devices.length === 0 ? h("div", { class: "dim" }, "None yet.") : null,
@@ -191,9 +256,10 @@ export class PhoneView {
           },
         }, "revoke"))));
 
+    const callBox = this.callBox();
     this.el.append(
-      h("div", { class: "col", style: { flex: "1 1 360px", maxWidth: "520px" } }, setup, relayBox, ringing, speechBox),
-      h("div", { class: "col", style: { flex: "1 1 360px" } }, pairBox, devices),
+      h("div", { class: "col", style: { flex: "1 1 360px", maxWidth: "520px" } }, setup, relayBox, ringing, speechBox, assistantBox),
+      h("div", { class: "col", style: { flex: "1 1 360px" } }, ...(callBox ? [callBox] : []), pairBox, devices),
     );
   }
 
@@ -238,12 +304,14 @@ export class PhoneView {
 
     return [
       h("div", { class: "dim" },
-        "Speech runs on this PC: nothing you say leaves it. Whisper hears you; routee answers in the voice you pick, or the phone reads its replies with its own voice."),
+        "Speech runs on this PC: your voice never leaves it. A speech model hears you; routee answers in the voice you pick, or the phone reads its replies with its own voice. ",
+        "The voice assistant below gets the text."),
       h("div", { class: "kv", style: { marginTop: "8px" } },
         ...this.select("phone-stt", "speech to text", cfg.stt_model, [
           ["auto", `auto · ${sp.auto_stt} on this PC`],
-          ["base.en", sized("whisper-base.en", "base.en · faster")],
-          ["small.en", sized("whisper-small.en", "small.en · more accurate")],
+          ["parakeet", sized("parakeet-tdt-0.6b-v2-int8", "Parakeet · most accurate")],
+          ["base.en", sized("whisper-base.en", "Whisper base.en · smallest")],
+          ["small.en", sized("whisper-small.en", "Whisper small.en")],
         ], (p, v) => (p.stt_model = v)),
         ...this.select("phone-tts", "routee's voice", cfg.tts, [
           ["piper", sized("piper-lessac-medium-int8", "Piper · light")],
@@ -283,6 +351,31 @@ export class PhoneView {
           this.refresh(false);
         },
       }, "delete"))),
+    ];
+  }
+
+  /** The model that understands what you say on a call and talks back (docs/phone.md). */
+  private assistantContent(st: PhoneStatus) {
+    const a = st.assistant;
+    const cfg = this.cfg;
+    const known = cfg.assistant === "auto" || cfg.assistant === "off" || a.options.some(([id]) => id === cfg.assistant);
+    const options: [string, string][] = [
+      ["auto", `auto · ${a.auto ?? "nothing available"}`],
+      ["off", "off · fixed phrases only"],
+      ...a.options,
+      ...(known ? [] : [[cfg.assistant, `${cfg.assistant} · not in the catalog`] as [string, string]]),
+    ];
+    const state = cfg.assistant === "off" ? h("div", { class: "dim" }, "○ off: routee understands only fixed phrases such as \"continue\" and \"stop\"")
+      : a.active ? h("div", { class: "ok" }, `● ${a.active}`)
+      : h("div", { class: "warn" }, "○ no model available: calls use fixed phrases until one is set up");
+    return [
+      h("div", { class: "dim" },
+        "A model understands what you say, picks sessions by meaning, answers questions and speaks replies in plain words. ",
+        "Your words, session titles and replies without their code go to it. Approvals never do: routee asks those itself and only a plain yes or no counts."),
+      h("div", { class: "kv", style: { marginTop: "8px" } },
+        ...this.select("phone-assistant", "model", cfg.assistant, options, (p, v) => (p.assistant = v))),
+      h("div", { style: { marginTop: "8px" } }, state),
+      h("div", { class: "dim", style: { marginTop: "4px" } }, "Reply summaries always come from the provider that ran the turn."),
     ];
   }
 

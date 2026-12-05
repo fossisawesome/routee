@@ -228,10 +228,12 @@ export interface PhoneConfig {
   /** "HH:MM"; both empty means no quiet hours. */
   quiet_start: string;
   quiet_end: string;
-  /** "auto", "base.en" or "small.en". */
+  /** "auto", "parakeet", "base.en" or "small.en". */
   stt_model: string;
   /** "piper", "kokoro" or "phone" (the phone's own voice). */
   tts: string;
+  /** The voice assistant's model: "auto", "off" (code rules only) or a catalog model id. */
+  assistant: string;
   /** The relay (`wss://host`), or "" for none. Changed only by `api.phone.relayJoin/relayLeave`. */
   relay_url: string;
 }
@@ -260,6 +262,18 @@ export interface PhoneDevice {
   unlocked: boolean;
 }
 
+export interface PhoneCallLine {
+  speaker: "you" | "routee" | string;
+  text: string;
+  n: number;
+}
+
+export interface PhoneCall {
+  id: string;
+  active: boolean;
+  lines: PhoneCallLine[];
+}
+
 export interface PhoneStatus {
   enabled: boolean;
   port: number;
@@ -272,6 +286,19 @@ export interface PhoneStatus {
   waiting: number;
   speech: PhoneSpeech;
   relay: PhoneRelay | null;
+  assistant: PhoneAssistant;
+  /** The current or last phone call transcript. */
+  call: PhoneCall | null;
+}
+
+/** The voice assistant's model (docs/phone.md, "Voice assistant"). */
+export interface PhoneAssistant {
+  /** The model the next call would use, or null for code rules only. */
+  active: string | null;
+  /** What "auto" picks on this PC right now. */
+  auto: string | null;
+  /** [model id, label] pairs to choose from. */
+  options: [string, string][];
 }
 
 export interface PhoneModel {
@@ -406,7 +433,8 @@ export type UiEvent =
   | { type: "design"; cwd: string }
   | { type: "config"; summary: string }
   | { type: "trust" }
-  | { type: "phone" };
+  | { type: "phone" }
+  | { type: "phone_line"; call_id: string; speaker: string; text: string; n: number };
 
 export interface FolderTrust {
   trusted: boolean;

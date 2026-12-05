@@ -54,6 +54,15 @@ pub enum UiEvent {
     Trust,
     /// The phone service changed: a device connected, paired or was revoked, or listening changed.
     Phone,
+    /// A line from the live phone call transcript.
+    PhoneLine {
+        call_id: String,
+        /// "you" (the caller) or "routee".
+        speaker: String,
+        text: String,
+        /// Counts up within a call, so late status refreshes don't duplicate or lose lines.
+        n: u32,
+    },
 }
 
 /// What one catalog ranking did.
@@ -339,16 +348,16 @@ impl Engine {
 
     // ---------- routing ----------
 
-    fn opencode_available(&self, cfg: &Config) -> bool {
+    pub fn opencode_available(&self, cfg: &Config) -> bool {
         cfg.opencode.enabled && proc_util::resolve_program(&cfg.opencode_path).is_some()
     }
 
-    fn claude_available(&self, cfg: &Config) -> bool {
+    pub fn claude_available(&self, cfg: &Config) -> bool {
         accounts::pick(cfg, &self.state()).is_some()
     }
 
     /// Installed, on, and with an account that isn't parked for a limit or a missing sign-in.
-    fn codex_available(&self, cfg: &Config) -> bool {
+    pub fn codex_available(&self, cfg: &Config) -> bool {
         cfg.codex.enabled && proc_util::resolve_program(&cfg.codex.path).is_some() && self.pick_codex(cfg, None).is_some()
     }
 
@@ -874,6 +883,166 @@ impl Engine {
         let upto = s.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(s.entries.len());
         let d = s.digest_range(from, upto, 16_000);
         (!d.trim().is_empty()).then_some(d)
+    }
+
+    // ---------- one-shot questions ----------
+
+    /// The catalog entry for a model id, or one made up from the id's shape when it isn't listed
+    /// (`codex/…`, `opencode/…`, `<api provider>/…`, else a Claude alias).
+    pub fn model_entry(cfg: &Config, model: &str) -> ModelEntry {
+        if let Some(e) = cfg.router.catalog.iter().find(|m| m.id == model) {
+            return e.clone();
+        }
+        let provider = match model.split_once('/') {
+            Some(("codex", _)) => "codex".to_string(),
+            Some(("opencode", _)) => "opencode".to_string(),
+            Some((p, _)) if cfg.providers.iter().any(|x| x.id == p) => p.to_string(),
+            _ => "claude".to_string(),
+        };
+        ModelEntry { id: model.into(), alias: model.into(), provider, free: model.contains("-free"), ..Default::default() }
+    }
+
+    /// Whether `model` can be asked right now: its CLI is installed with a usable account, or its
+    /// API has a key.
+    pub fn can_ask(&self, cfg: &Config, model: &str) -> bool {
+        let entry = Self::model_entry(cfg, model);
+        match self.runner(cfg, &entry) {
+            Runner::Claude => self.claude_available(cfg),
+            Runner::Codex => self.codex_available(cfg),
+            Runner::OpencodeCli => self.opencode_available(cfg),
+            Runner::Api(..) => true,
+        }
+    }
+
+    /// One question to a model, with no session, no project folder and (where the runner
+    /// allows) no tools: Claude runs with `--tools ""` and every untrusted-folder flag, Codex in
+    /// its read-only sandbox, both in an empty folder of routee's own. Used for the phone's voice
+    /// assistant. Returns the reply text.
+    pub async fn ask_once(&self, model: &str, system: &str, prompt: &str, timeout: Duration) -> anyhow::Result<String> {
+        let cfg = self.cfg();
+        let entry = Self::model_entry(&cfg, model);
+        let dir = routee_home().join("assistant");
+        std::fs::create_dir_all(&dir)?;
+        let cwd = dir.to_string_lossy().into_owned();
+        let fut = async {
+            match self.runner(&cfg, &entry) {
+                Runner::Claude => {
+                    let account = accounts::pick(&cfg, &self.state()).cloned().ok_or_else(|| anyhow::anyhow!("no Claude account is usable"))?;
+                    let sys = dir.join(format!("system-{}.md", uuid::Uuid::new_v4()));
+                    std::fs::write(&sys, system)?;
+                    let _cleanup = TempFile(sys.clone());
+                    let args: Vec<String> = vec![
+                        "-p".into(),
+                        "--output-format".into(),
+                        "text".into(),
+                        "--model".into(),
+                        entry.id.clone(),
+                        "--effort".into(),
+                        "low".into(),
+                        "--no-session-persistence".into(),
+                        "--system-prompt-file".into(),
+                        sys.to_string_lossy().into_owned(),
+                        "--tools".into(),
+                        String::new(),
+                    ];
+                    let mut cmd = self.claude_command(&cfg, &account, &cwd, args)?;
+                    // routee's own folder is never trusted, but say it outright.
+                    if self.is_trusted(&cwd) {
+                        cmd.args(claude::UNTRUSTED_FLAGS);
+                    }
+                    run_with_stdin(cmd, prompt).await
+                }
+                Runner::Codex => {
+                    let bin = proc_util::resolve_program(&cfg.codex.path).ok_or_else(|| anyhow::anyhow!("Codex CLI not found"))?;
+                    let acct = self.pick_codex(&cfg, None).ok_or_else(|| anyhow::anyhow!("no Codex account is usable"))?;
+                    let args = codex::exec_args(&cwd, codex::model_arg(&entry.id), Some("low"), "read-only", None);
+                    let mut cmd = proc_util::command(&bin);
+                    cmd.args(&args).current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                    if let Some(h) = &acct.home {
+                        codex::prepare_home(h)?;
+                        cmd.env("CODEX_HOME", h);
+                    }
+                    let out = run_with_stdin(cmd, &format!("{system}\n\n{prompt}")).await?;
+                    let text: Vec<String> = out
+                        .lines()
+                        .flat_map(codex::parse_line)
+                        .filter_map(|e| if let CodexEv::Text(t) = e { Some(t) } else { None })
+                        .collect();
+                    anyhow::ensure!(!text.is_empty(), "Codex gave no reply");
+                    Ok(text.join("\n"))
+                }
+                Runner::OpencodeCli => {
+                    let o = opencode::run(&cfg, &cwd, &entry.id, Some("low"), &format!("{system}\n\n{prompt}"), None, None).await?;
+                    anyhow::ensure!(o.ok, "opencode failed: {}", o.stderr.lines().last().unwrap_or(""));
+                    Ok(opencode::reply_text(&o.output))
+                }
+                Runner::Api(p, model) => {
+                    let messages = [Msg::User { text: prompt.to_string() }];
+                    let req = llm::Request { provider: &p, key: Self::provider_key(&cfg, &p), model: &model, system, messages: &messages, tools: &[], effort: Effort::Low };
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let reply = llm::complete(&req, &mut llm::Quirks::default(), &mut |_| {}, &cancel).await.map_err(|e| anyhow::anyhow!(e.message))?;
+                    Ok(reply.text)
+                }
+            }
+        };
+        let text = tokio::time::timeout(timeout, fut).await.map_err(|_| anyhow::anyhow!("{model} took longer than {} ms", timeout.as_millis()))??;
+        let text = text.trim().to_string();
+        anyhow::ensure!(!text.is_empty(), "{model} gave an empty reply");
+        Ok(text)
+    }
+
+    /// The command for a warm Claude on a phone call (`phone::brain`): `claude -p` reading
+    /// stream-json messages from stdin for as long as the call lasts. Its only tools are Read,
+    /// Grep and Glob, limited to `dirs` (none when `dirs` is empty), and it runs with every
+    /// untrusted-folder flag in an empty folder of routee's own. Returns the command and the id
+    /// of the account it runs on, for [`Engine::record_spend`].
+    pub fn claude_brain_command(&self, model: &str, system_file: &std::path::Path, dirs: &[String]) -> anyhow::Result<(tokio::process::Command, String)> {
+        let cfg = self.cfg();
+        let entry = Self::model_entry(&cfg, model);
+        anyhow::ensure!(matches!(self.runner(&cfg, &entry), Runner::Claude), "{model} isn't a Claude model");
+        let account = accounts::pick(&cfg, &self.state()).cloned().ok_or_else(|| anyhow::anyhow!("no Claude account is usable"))?;
+        let dir = routee_home().join("assistant");
+        std::fs::create_dir_all(&dir)?;
+        let cwd = dir.to_string_lossy().into_owned();
+        let tools = if dirs.is_empty() { String::new() } else { "Read,Grep,Glob".to_string() };
+        let mut args: Vec<String> = vec![
+            "-p".into(),
+            "--input-format".into(),
+            "stream-json".into(),
+            "--output-format".into(),
+            "stream-json".into(),
+            "--verbose".into(),
+            "--model".into(),
+            entry.id.clone(),
+            "--effort".into(),
+            "low".into(),
+            "--no-session-persistence".into(),
+            "--system-prompt-file".into(),
+            system_file.to_string_lossy().into_owned(),
+            "--tools".into(),
+            tools.clone(),
+        ];
+        if !dirs.is_empty() {
+            args.push("--allowedTools".into());
+            args.push(tools);
+            for d in dirs {
+                args.push("--add-dir".into());
+                args.push(d.clone());
+            }
+        }
+        let mut cmd = self.claude_command(&cfg, &account, &cwd, args)?;
+        // routee's own folder is never trusted, but say it outright.
+        if self.is_trusted(&cwd) {
+            cmd.args(claude::UNTRUSTED_FLAGS);
+        }
+        cmd.kill_on_drop(true);
+        Ok((cmd, account.id.clone()))
+    }
+
+    /// Counts tokens and cost spent outside a session (the phone's warm assistant) against an
+    /// account, so they count toward its usage and the spend cap.
+    pub fn record_spend(&self, account_id: &str, tokens: u64, cost_usd: f64) {
+        self.with_state(|s| s.accounts.entry(account_id.to_string()).or_default().record(tokens, cost_usd));
     }
 
     // ---------- routee's own agent loop ----------
@@ -2498,6 +2667,33 @@ fn with_model(d: &Decision, m: &ModelEntry) -> Decision {
     d.provider = m.provider.clone();
     d.free = m.free;
     d
+}
+
+/// A file deleted when this goes out of scope, so a timed-out call leaves nothing behind.
+struct TempFile(std::path::PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Runs a command with `input` on stdin and returns its stdout; a failed exit is an error that
+/// carries the last line of stderr.
+async fn run_with_stdin(mut cmd: tokio::process::Command, input: &str) -> anyhow::Result<String> {
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input.as_bytes()).await?;
+        drop(stdin);
+    }
+    let out = child.wait_with_output().await?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let last = err.lines().rev().find(|l| !l.trim().is_empty()).or_else(|| stdout.lines().rev().find(|l| !l.trim().is_empty())).unwrap_or("");
+        anyhow::bail!("exited with an error: {}", clip(last.trim(), 200));
+    }
+    Ok(stdout)
 }
 
 /// Listens on localhost for routee's MCP server processes.
