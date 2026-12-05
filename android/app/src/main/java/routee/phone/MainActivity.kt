@@ -12,7 +12,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import uniffi.routee_phone.relayHost
 
-/** Home: the link to routee, "call routee", routee as a contact, permissions, forgetting the PC. */
+/**
+ * Home: the link to routee, its sessions and approvals, the assistant chat, "call routee",
+ * routee as a contact, permissions, forgetting the PC.
+ */
 class MainActivity : ComponentActivity() {
     private lateinit var screen: Screen
     private val refresh = { render() }
@@ -44,6 +47,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Phone.watch(refresh)
+        Phone.subscribe(true)
         // Starting from the foreground always works; the service is a no-op if it's running.
         if (SecureStore(this).load() != null) LinkService.start(this)
         contactAdded = RouteeContact.isAdded(this)
@@ -52,6 +56,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         Phone.unwatch(refresh)
+        Phone.subscribe(false)
         confirmingForget = false
         super.onStop()
     }
@@ -78,7 +83,10 @@ class MainActivity : ComponentActivity() {
         val saved = SecureStore(this).load()
         // Phone state changes for many reasons; rebuild only when something shown here changed,
         // so a press isn't lost to a rebuild.
-        val key = listOf(saved?.pcName, Phone.link != null, Phone.status, Phone.callState, confirmingForget, contactAdded, missingPermissions())
+        val key = listOf(
+            saved?.pcName, Phone.link != null, Phone.status, Phone.callState, confirmingForget, contactAdded, missingPermissions(),
+            Phone.sessions.count { it.busy }, Phone.sessions.size, Phone.pending.size,
+        )
         if (!force && key == shownFor) return
         shownFor = key
         screen.body.removeAllViews()
@@ -139,6 +147,7 @@ class MainActivity : ComponentActivity() {
             box.button("pair again", Look.PRIMARY, topDp = 14) { startActivity(Intent(this, ScanActivity::class.java)) }
         }
 
+        if (Phone.link != null) remote()
         contact()
 
         // The call button sits above the status bar, where a thumb reaches it.
@@ -158,6 +167,21 @@ class MainActivity : ComponentActivity() {
             append(line)
             append(if (relay != null) " · via ${relayHost(relay)}" else " · ${saved.pcName}:${saved.credentials.port}")
         }
+    }
+
+    /** Sessions and approvals on the PC, and the assistant by text. */
+    private fun remote() {
+        val box = screen.box("routee")
+        val waiting = Phone.pending.size
+        if (waiting > 0) box.tone = Tui.ACCENT
+        val kv = box.kv()
+        val busy = Phone.sessions.count { it.busy }
+        kv.row("sessions", "${Phone.sessions.size}" + if (busy > 0) " · $busy running" else "", if (busy > 0) Tui.ACCENT else Tui.FG)
+        kv.row("approvals", if (waiting > 0) "$waiting waiting" else "none", if (waiting > 0) Tui.ACCENT else Tui.DIM)
+        box.button(if (waiting > 0) "answer approvals" else "sessions", if (waiting > 0) Look.PRIMARY else Look.PLAIN, topDp = 12) {
+            startActivity(Intent(this, SessionsActivity::class.java))
+        }
+        box.button("chat with the assistant", Look.PLAIN) { startActivity(Intent(this, ChatActivity::class.java)) }
     }
 
     private fun contact() {
@@ -211,6 +235,7 @@ class MainActivity : ComponentActivity() {
             "routee rings this phone when a session needs you and you're away from the PC.",
             "A spoken yes to an approval only counts while this phone is unlocked.",
             "Standing rules (always allow) are only made at the PC, never from a call.",
+            "Outside a call, one tap approves while this phone is unlocked, and only once.",
         ).forEachIndexed { i, t ->
             box.line(spans { add("· ", Tui.DIM); add(t, Tui.DIM) }, size = 13f, topDp = if (i == 0) 0 else 4)
         }

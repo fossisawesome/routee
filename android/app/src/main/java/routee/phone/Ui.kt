@@ -457,3 +457,52 @@ internal fun View.enter() {
     translationY = context.dp(8).toFloat()
     animate().alpha(1f).translationY(0f).setDuration(220).setInterpolator(Tui.easeOut).start()
 }
+
+// ---------- input ----------
+
+/**
+ * A text field in the panel colour with a 1dp border, like the desktop's prompt box. Square,
+ * monospace, no underline. [minLines] grows it for prompts.
+ */
+internal fun ViewGroup.input(hint: String, minLines: Int = 1, topDp: Int = 10): android.widget.EditText =
+    android.widget.EditText(context).apply {
+        this.hint = hint
+        setHintTextColor(Tui.DIM)
+        setTextColor(Tui.FG)
+        textSize = 14f
+        typeface = Tui.mono
+        setMinLines(minLines)
+        maxLines = 8
+        gravity = Gravity.TOP or Gravity.START
+        inputType = android.text.InputType.TYPE_CLASS_TEXT or
+            android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        setPadding(context.dp(10), context.dp(8), context.dp(10), context.dp(8))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 0f
+            setColor(Tui.PANEL)
+            setStroke(max(1, context.dp(1)), Tui.BORDER)
+        }
+    }.also {
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = context.dp(topDp)
+        addView(it, lp)
+    }
+
+/** A row you tap: the whole width, the pressed colour on touch, like a list row on the desktop. */
+internal fun ViewGroup.row(topDp: Int = 0, onClick: () -> Unit): LinearLayout = LinearLayout(context).apply {
+    orientation = LinearLayout.VERTICAL
+    setPadding(context.dp(4), context.dp(8), context.dp(4), context.dp(8))
+    isClickable = true
+    isFocusable = true
+    background = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply { setColor(Tui.HL) })
+        addState(intArrayOf(), GradientDrawable().apply { setColor(android.graphics.Color.TRANSPARENT) })
+    }
+    setOnClickListener { onClick() }
+}.also {
+    val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    lp.topMargin = context.dp(topDp)
+    addView(it, lp)
+}

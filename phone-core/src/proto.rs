@@ -55,6 +55,49 @@ pub enum ShowKind {
     Notice,
 }
 
+/// One session, for the app's sessions list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionItem {
+    pub id: String,
+    pub title: String,
+    /// The folder's last part, for showing.
+    pub folder: String,
+    pub cwd: String,
+    pub busy: bool,
+    /// Untrusted folders run read-only in plan mode.
+    pub trusted: bool,
+    /// Unix seconds.
+    pub updated: i64,
+    /// The assistant's own workspace, where jobs run.
+    pub job: bool,
+}
+
+/// One approval waiting, for the app's approvals list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingItem {
+    pub request_id: String,
+    pub session_id: String,
+    pub session_title: String,
+    pub tool_name: String,
+    /// Code's one-line summary.
+    pub summary: String,
+    /// The exact input.
+    pub detail: String,
+    /// When not empty, routee takes a yes only after [`Msg::Seen`].
+    pub flags: Vec<Flag>,
+}
+
+/// One entry of a session's transcript, made for a small screen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryItem {
+    /// Its place in the session, so appends can't repeat or skip.
+    pub n: u64,
+    /// "you", "reply", "tool", "result", "notice" or "done".
+    pub kind: String,
+    pub text: String,
+    pub error: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Msg {
@@ -97,6 +140,43 @@ pub enum Msg {
     ApprovalResolved { request_id: String },
     /// routee → phone: something to show (full reply, a diff, the session list…).
     Show { call_id: String, kind: ShowKind, title: String, body: String },
+
+    // ---- remote control, outside calls (docs/phone.md, "Remote control") ----
+    /// phone → routee: the app is open (`on`) and wants [`Msg::Sessions`] and [`Msg::Pending`]
+    /// as they change, or is going to the background.
+    Subscribe { on: bool },
+    /// routee → phone: every session, newest first, and the folders a new one can start in.
+    Sessions { items: Vec<SessionItem>, folders: Vec<String> },
+    /// routee → phone: every approval waiting.
+    Pending { items: Vec<PendingItem> },
+    /// phone → routee: send this session's transcript, then its new entries; None stops.
+    Watch { session_id: Option<String> },
+    /// routee → phone: entries of the watched session. `reset` replaces what's shown; otherwise
+    /// they're added at the end.
+    Transcript { session_id: String, entries: Vec<EntryItem>, reset: bool },
+    /// phone → routee: start a turn. `mode` is plan, default, accept-edits or auto. Needs the
+    /// phone unlocked.
+    SendPrompt { req: u64, session_id: String, text: String, mode: String },
+    /// phone → routee: stop a session's running turn.
+    StopTurn { req: u64, session_id: String },
+    /// phone → routee: start a session in one of the offered folders. Needs the phone unlocked.
+    NewSession { req: u64, folder: String },
+    /// phone → routee: answer an approval with a tap. Approving needs the phone unlocked (and
+    /// [`Msg::Seen`] first for a flagged one), is only ever once, and is refused for untrusted
+    /// folders. Denying always works.
+    Decide { req: u64, request_id: String, allow: bool },
+    /// phone → routee: a typed message for the assistant.
+    Chat { req: u64, text: String },
+    /// routee → phone: what the assistant says in the text chat.
+    ChatReply { text: String },
+    /// routee → phone: how request `req` went. `session_id` is the session it made or used.
+    Done { req: u64, ok: bool, message: String, session_id: Option<String> },
+}
+
+/// Whether a control message that didn't parse is still well-formed: JSON with a type tag. A
+/// newer phone may send messages this routee doesn't know; those are skipped, not fatal.
+pub fn is_unknown_kind(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|v| v.get("t").is_some_and(|t| t.is_string()))
 }
 
 #[cfg(test)]
@@ -110,5 +190,16 @@ mod tests {
         assert_eq!(j, r#"{"t":"lock_state","unlocked":true}"#);
         assert_eq!(serde_json::from_str::<Msg>(&j).unwrap(), m);
         assert!(serde_json::from_str::<Msg>(r#"{"t":"rm_rf"}"#).is_err());
+    }
+
+    #[test]
+    fn unknown_kinds_are_told_apart_from_garbage() {
+        assert!(is_unknown_kind(br#"{"t":"from_the_future","x":1}"#));
+        assert!(!is_unknown_kind(b"not json"));
+        assert!(!is_unknown_kind(br#"{"x":1}"#));
+        let m = Msg::Watch { session_id: None };
+        assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"t":"watch","session_id":null}"#);
+        let m = Msg::Subscribe { on: true };
+        assert_eq!(serde_json::from_str::<Msg>(r#"{"t":"subscribe","on":true}"#).unwrap(), m);
     }
 }

@@ -290,6 +290,43 @@ impl Engine {
         Ok(s)
     }
 
+    /// The assistant's own workspace (docs/phone.md, "Jobs"): a folder routee trusts where jobs
+    /// from a call or the phone app run. Not a setting, so it can't become a way to widen trust.
+    pub fn assistant_dir() -> std::path::PathBuf {
+        if std::env::var_os("ROUTEE_HOME").is_some() {
+            return routee_home().join("workspace");
+        }
+        dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from(".")).join("routee-assistant")
+    }
+
+    pub fn is_assistant_dir(cwd: &str) -> bool {
+        !cwd.trim().is_empty() && codex::same_dir(cwd, &Self::assistant_dir().to_string_lossy())
+    }
+
+    /// The session jobs go to: the newest one in the workspace, or a new one. Makes the folder
+    /// and trusts it the first time.
+    pub fn assistant_session(&self) -> anyhow::Result<Session> {
+        let dir = Self::assistant_dir();
+        std::fs::create_dir_all(&dir)?;
+        let cwd = dir.to_string_lossy().into_owned();
+        if !self.is_trusted(&cwd) {
+            let mut stored = Err(String::new());
+            self.update_cfg(|c| stored = trust::trust(c, &cwd))?;
+            stored.map_err(|e| anyhow::anyhow!(e))?;
+            self.emit(UiEvent::Trust);
+        }
+        let newest = store::list().into_iter().filter(|s| !s.chat && Self::is_assistant_dir(&s.cwd)).max_by_key(|s| s.updated);
+        match newest {
+            Some(s) => self.session(&s.id),
+            None => {
+                let s = self.new_session(cwd)?;
+                self.edit(&s.id, |s| s.title = "assistant jobs".into());
+                self.persist(&s.id);
+                self.session(&s.id)
+            }
+        }
+    }
+
     fn is_chat(&self, session_id: &str) -> bool {
         self.session(session_id).map(|s| s.chat).unwrap_or(false)
     }
@@ -515,7 +552,16 @@ impl Engine {
         // An untrusted folder only gets read and plan: nothing in it runs and nothing changes.
         // A chat has its own mode and is never trusted: it has no tools, and nothing may run.
         let trusted = !session.chat && self.is_trusted(&session.cwd);
-        let mode = if session.chat { "chat".to_string() } else if trusted { mode } else { "plan".to_string() };
+        // The assistant's workspace asks for everything but reading, whatever mode was asked for.
+        let mode = if session.chat {
+            "chat".to_string()
+        } else if !trusted {
+            "plan".to_string()
+        } else if Self::is_assistant_dir(&session.cwd) && mode != "plan" {
+            "manual".to_string()
+        } else {
+            mode
+        };
         self.running
             .lock()
             .unwrap()
@@ -523,7 +569,7 @@ impl Engine {
         self.emit(UiEvent::Busy { session_id: session_id.clone(), busy: true });
 
         let first_turn = !session.entries.iter().any(|e| matches!(e, Entry::User { .. }));
-        if first_turn {
+        if first_turn && !Self::is_assistant_dir(&session.cwd) {
             let shown = match raw_prompt.split_once("\nRequest:\n") {
                 Some((_, req)) if raw_prompt.starts_with("[routee design]") => format!("design · {req}"),
                 _ => raw_prompt.trim_start_matches('!').to_string(),
@@ -673,6 +719,12 @@ impl Engine {
                 let what = if matches!(runner, Runner::Codex) { "Codex" } else { "the opencode CLI" };
                 self.notice(session_id, "dim", format!("skipped {}: {what} can't chat without tools", entry.alias));
                 skipped_for_chat = true;
+                continue;
+            }
+            // The opencode CLI can't ask before it acts; manual mode there is only a request in the
+            // prompt. The assistant's workspace promises that everything but reading asks.
+            if matches!(runner, Runner::OpencodeCli) && self.session(session_id).is_ok_and(|s| Self::is_assistant_dir(&s.cwd)) {
+                self.notice(session_id, "dim", format!("skipped {}: the opencode CLI can't ask before it acts, and jobs here ask for everything but reading", entry.alias));
                 continue;
             }
             if matches!(runner, Runner::OpencodeCli | Runner::Codex) && !self.turn_rules(session_id).1 {

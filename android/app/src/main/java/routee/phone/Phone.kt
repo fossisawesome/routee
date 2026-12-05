@@ -7,10 +7,13 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import uniffi.routee_phone.EntryInfo
 import uniffi.routee_phone.Link
 import uniffi.routee_phone.LinkListener
 import uniffi.routee_phone.Message
+import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.RingInfo
+import uniffi.routee_phone.SessionInfo
 import uniffi.routee_phone.visibleText
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
@@ -26,6 +29,9 @@ import java.util.concurrent.CopyOnWriteArraySet
  * - [Message.Seen] is only sent from the "I've looked" button, and only while unlocked.
  * - [Message.Spoken] is sent when playback has really ended or was cut off, not when audio was
  *   queued: an answer only counts if it starts after its prompt finished.
+ * - Remote control (sessions, prompts, approval taps, the text chat) re-sends the lock state
+ *   before every request, so routee judges it on how the phone is now. routee checks every
+ *   rule itself; the app's checks only keep buttons honest.
  */
 object Phone : LinkListener {
     private const val TAG = "routee"
@@ -65,6 +71,30 @@ object Phone : LinkListener {
     var shown: Shown? = null
         private set
 
+    // ----- remote control (main thread only) -----
+    var sessions: List<SessionInfo> = emptyList()
+        private set
+    var folders: List<String> = emptyList()
+        private set
+    var pending: List<PendingInfo> = emptyList()
+        private set
+    /** Flagged approvals whose details were shown while unlocked ([looked]). */
+    val pendingSeen = HashSet<String>()
+    /** The session whose transcript is shown, and its entries. */
+    var watching: String? = null
+        private set
+    val transcript = ArrayList<EntryInfo>()
+    /** The text chat: (from you, text). */
+    val chat = ArrayDeque<Pair<Boolean, String>>()
+    /** routee's answer to the latest request, for the screen that made it. */
+    var lastDone: Message.Done? = null
+        private set
+    /** Screens showing remote state; routee pushes changes while there is one. */
+    private var subscribers = 0
+    private var nextReq = 1UL
+    /** A new session asked for from this request: open it when routee says it's made. */
+    var openWhenMade: ULong? = null
+
     private val watchers = CopyOnWriteArraySet<() -> Unit>()
     private var audio: CallAudio? = null
     private var tts: TextToSpeech? = null
@@ -95,6 +125,11 @@ object Phone : LinkListener {
         link = l
         setStatus("connected")
         reportLock()
+        // A reconnect: ask for the lists and the open transcript again.
+        main.post {
+            if (subscribers > 0) send(Message.Subscribe(true))
+            watching?.let { send(Message.Watch(it)) }
+        }
     }
 
     /**
@@ -182,9 +217,33 @@ object Phone : LinkListener {
             }
             is Message.ApprovalResolved -> approvals.remove(m.requestId)
             is Message.Show -> shown = Shown(m.kind, m.title, m.body)
+            is Message.Sessions -> {
+                sessions = m.items
+                folders = m.folders
+            }
+            is Message.Pending -> {
+                pending = m.items.map { it.copy(detail = visibleText(it.detail, "lookalike" in it.flags)) }
+                pendingSeen.retainAll(pending.map { it.requestId }.toSet())
+            }
+            is Message.Transcript -> if (m.sessionId == watching) {
+                if (m.reset) transcript.clear()
+                val last = transcript.lastOrNull()?.n
+                transcript.addAll(m.entries.filter { last == null || it.n > last })
+                while (transcript.size > 300) transcript.removeAt(0)
+            }
+            is Message.ChatReply -> addChat(false, m.text)
+            is Message.Done -> {
+                lastDone = m
+                if (m.req == openWhenMade) {
+                    openWhenMade = null
+                    if (m.ok) m.sessionId?.let { opened?.invoke(it) }
+                }
+                if (!m.ok && m.req == chatReq) addChat(false, m.message)
+            }
             // Sent by the phone, never received.
             is Message.Dial, is Message.Answer, is Message.LockState, is Message.Seen, is Message.Spoken,
-            is Message.Ping, is Message.Pong -> {}
+            is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
+            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat -> {}
         }
         changed()
     }
@@ -282,6 +341,67 @@ object Phone : LinkListener {
         a.seen = true
         send(Message.Seen(requestId))
         changed()
+    }
+
+    // ----- remote control -----
+
+    /** Set by the sessions screen: opens a session routee just made for this phone. */
+    var opened: ((String) -> Unit)? = null
+    private var chatReq = 0UL
+
+    /** A remote screen opened (true) or closed (false). */
+    fun subscribe(on: Boolean) {
+        val before = subscribers
+        subscribers = maxOf(0, subscribers + if (on) 1 else -1)
+        if ((before == 0) != (subscribers == 0)) send(Message.Subscribe(subscribers > 0))
+    }
+
+    /** Shows a session's transcript (null closes it). */
+    fun watchSession(id: String?) {
+        if (id == watching) return
+        watching = id
+        transcript.clear()
+        send(Message.Watch(id))
+        changed()
+    }
+
+    private fun request(make: (ULong) -> Message): ULong {
+        val req = nextReq++
+        reportLock()
+        lastDone = null
+        send(make(req))
+        return req
+    }
+
+    fun sendPrompt(sessionId: String, text: String, mode: String): ULong =
+        request { Message.SendPrompt(it, sessionId, text, mode) }
+
+    fun stopTurn(sessionId: String): ULong = request { Message.StopTurn(it, sessionId) }
+
+    fun newSession(folder: String) {
+        openWhenMade = request { Message.NewSession(it, folder) }
+    }
+
+    fun decide(requestId: String, allow: Boolean): ULong = request { Message.Decide(it, requestId, allow) }
+
+    /** The full detail of a flagged approval was on screen while unlocked. */
+    fun lookedAt(requestId: String) {
+        if (!isUnlocked() || requestId in pendingSeen) return
+        pendingSeen.add(requestId)
+        reportLock()
+        send(Message.Seen(requestId))
+        changed()
+    }
+
+    fun sendChat(text: String) {
+        addChat(true, text)
+        chatReq = request { Message.Chat(it, text) }
+        changed()
+    }
+
+    private fun addChat(you: Boolean, text: String) {
+        chat.addLast(you to text)
+        while (chat.size > 100) chat.removeFirst()
     }
 
     // ----- the phone's own voice (routee's "phone" voice setting) -----

@@ -21,7 +21,7 @@ use routee_phone_core::audio::{Decoder, Encoder};
 use routee_phone_core::client::{self, Pairing};
 use routee_phone_core::frame::{read_frame, write_frame, Frame};
 use routee_phone_core::relay::{self, BoxIo};
-use routee_phone_core::proto::{Msg, RingItem, RingReason, ShowKind};
+use routee_phone_core::proto::{self, Msg, RingItem, RingReason, ShowKind};
 use routee_phone_core::{Identity, PairingOffer, Secret};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -197,6 +197,42 @@ pub struct RingInfo {
     pub title: String,
 }
 
+/// `proto::SessionItem`: one session in the app's list.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SessionInfo {
+    pub id: String,
+    pub title: String,
+    pub folder: String,
+    pub cwd: String,
+    pub busy: bool,
+    pub trusted: bool,
+    pub updated: i64,
+    /// The assistant's own workspace, where jobs run.
+    pub job: bool,
+}
+
+/// `proto::PendingItem`: one approval waiting. `flags` as in [`Message::Approval`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PendingInfo {
+    pub request_id: String,
+    pub session_id: String,
+    pub session_title: String,
+    pub tool_name: String,
+    pub summary: String,
+    pub detail: String,
+    pub flags: Vec<String>,
+}
+
+/// `proto::EntryItem`: one transcript entry. `kind`: "you", "reply", "tool", "result",
+/// "notice" or "done".
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EntryInfo {
+    pub n: u64,
+    pub kind: String,
+    pub text: String,
+    pub error: bool,
+}
+
 /// `proto::Msg`, for Kotlin. Enum-valued fields travel as their protocol names.
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum Message {
@@ -218,6 +254,19 @@ pub enum Message {
     ApprovalResolved { request_id: String },
     /// `kind`: "reply", "diff", "sessions" or "notice".
     Show { call_id: String, kind: String, title: String, body: String },
+    Subscribe { on: bool },
+    Sessions { items: Vec<SessionInfo>, folders: Vec<String> },
+    Pending { items: Vec<PendingInfo> },
+    Watch { session_id: Option<String> },
+    Transcript { session_id: String, entries: Vec<EntryInfo>, reset: bool },
+    /// `mode`: "plan", "default", "accept-edits" or "auto".
+    SendPrompt { req: u64, session_id: String, text: String, mode: String },
+    StopTurn { req: u64, session_id: String },
+    NewSession { req: u64, folder: String },
+    Decide { req: u64, request_id: String, allow: bool },
+    Chat { req: u64, text: String },
+    ChatReply { text: String },
+    Done { req: u64, ok: bool, message: String, session_id: Option<String> },
 }
 
 fn name_of<T: serde::Serialize>(v: &T) -> String {
@@ -252,6 +301,41 @@ impl From<Msg> for Message {
             Msg::Seen { request_id } => Message::Seen { request_id },
             Msg::ApprovalResolved { request_id } => Message::ApprovalResolved { request_id },
             Msg::Show { call_id, kind, title, body } => Message::Show { call_id, kind: name_of(&kind), title, body },
+            Msg::Subscribe { on } => Message::Subscribe { on },
+            Msg::Sessions { items, folders } => Message::Sessions {
+                items: items
+                    .into_iter()
+                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job })
+                    .collect(),
+                folders,
+            },
+            Msg::Pending { items } => Message::Pending {
+                items: items
+                    .into_iter()
+                    .map(|i| PendingInfo {
+                        request_id: i.request_id,
+                        session_id: i.session_id,
+                        session_title: i.session_title,
+                        tool_name: i.tool_name,
+                        summary: i.summary,
+                        detail: i.detail,
+                        flags: i.flags.iter().map(name_of).collect(),
+                    })
+                    .collect(),
+            },
+            Msg::Watch { session_id } => Message::Watch { session_id },
+            Msg::Transcript { session_id, entries, reset } => Message::Transcript {
+                session_id,
+                entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+                reset,
+            },
+            Msg::SendPrompt { req, session_id, text, mode } => Message::SendPrompt { req, session_id, text, mode },
+            Msg::StopTurn { req, session_id } => Message::StopTurn { req, session_id },
+            Msg::NewSession { req, folder } => Message::NewSession { req, folder },
+            Msg::Decide { req, request_id, allow } => Message::Decide { req, request_id, allow },
+            Msg::Chat { req, text } => Message::Chat { req, text },
+            Msg::ChatReply { text } => Message::ChatReply { text },
+            Msg::Done { req, ok, message, session_id } => Message::Done { req, ok, message, session_id },
         }
     }
 }
@@ -290,6 +374,43 @@ impl TryFrom<Message> for Msg {
             Message::Seen { request_id } => Msg::Seen { request_id },
             Message::ApprovalResolved { request_id } => Msg::ApprovalResolved { request_id },
             Message::Show { call_id, kind, title, body } => Msg::Show { call_id, kind: parse_name::<ShowKind>(&kind, "show kind")?, title, body },
+            Message::Subscribe { on } => Msg::Subscribe { on },
+            Message::Sessions { items, folders } => Msg::Sessions {
+                items: items
+                    .into_iter()
+                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job })
+                    .collect(),
+                folders,
+            },
+            Message::Pending { items } => Msg::Pending {
+                items: items
+                    .into_iter()
+                    .map(|i| {
+                        Ok(proto::PendingItem {
+                            flags: i.flags.iter().map(|f| parse_name::<Flag>(f, "flag")).collect::<Result<_, _>>()?,
+                            request_id: i.request_id,
+                            session_id: i.session_id,
+                            session_title: i.session_title,
+                            tool_name: i.tool_name,
+                            summary: i.summary,
+                            detail: i.detail,
+                        })
+                    })
+                    .collect::<Result<_, PhoneError>>()?,
+            },
+            Message::Watch { session_id } => Msg::Watch { session_id },
+            Message::Transcript { session_id, entries, reset } => Msg::Transcript {
+                session_id,
+                entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+                reset,
+            },
+            Message::SendPrompt { req, session_id, text, mode } => Msg::SendPrompt { req, session_id, text, mode },
+            Message::StopTurn { req, session_id } => Msg::StopTurn { req, session_id },
+            Message::NewSession { req, folder } => Msg::NewSession { req, folder },
+            Message::Decide { req, request_id, allow } => Msg::Decide { req, request_id, allow },
+            Message::Chat { req, text } => Msg::Chat { req, text },
+            Message::ChatReply { text } => Msg::ChatReply { text },
+            Message::Done { req, ok, message, session_id } => Msg::Done { req, ok, message, session_id },
         })
     }
 }

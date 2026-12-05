@@ -134,7 +134,7 @@ fn a_revoked_or_unknown_phone_is_denied_and_offline_is_offline() {
 #[test]
 fn every_message_survives_the_trip_through_kotlin_types() {
     use routee_phone_core::approval::Flag;
-    use routee_phone_core::proto::{RingItem, RingReason, ShowKind};
+    use routee_phone_core::proto::{EntryItem, PendingItem, RingItem, RingReason, SessionItem, ShowKind};
     let all = vec![
         Msg::Ping { n: 1 },
         Msg::Pong { n: 2 },
@@ -152,6 +152,32 @@ fn every_message_survives_the_trip_through_kotlin_types() {
         Msg::Seen { request_id: "r".into() },
         Msg::ApprovalResolved { request_id: "r".into() },
         Msg::Show { call_id: "c".into(), kind: ShowKind::Diff, title: "t".into(), body: "b".into() },
+        Msg::Subscribe { on: true },
+        Msg::Sessions {
+            items: vec![SessionItem { id: "s".into(), title: "t".into(), folder: "f".into(), cwd: "C:/f".into(), busy: true, trusted: false, updated: 9, job: true }],
+            folders: vec!["C:/f".into()],
+        },
+        Msg::Pending {
+            items: vec![PendingItem {
+                request_id: "r".into(),
+                session_id: "s".into(),
+                session_title: "t".into(),
+                tool_name: "Bash".into(),
+                summary: "run".into(),
+                detail: "{}".into(),
+                flags: vec![Flag::Lookalike],
+            }],
+        },
+        Msg::Watch { session_id: Some("s".into()) },
+        Msg::Watch { session_id: None },
+        Msg::Transcript { session_id: "s".into(), entries: vec![EntryItem { n: 4, kind: "reply".into(), text: "ok".into(), error: false }], reset: true },
+        Msg::SendPrompt { req: 1, session_id: "s".into(), text: "go".into(), mode: "plan".into() },
+        Msg::StopTurn { req: 2, session_id: "s".into() },
+        Msg::NewSession { req: 3, folder: "C:/f".into() },
+        Msg::Decide { req: 4, request_id: "r".into(), allow: false },
+        Msg::Chat { req: 5, text: "hi".into() },
+        Msg::ChatReply { text: "hello".into() },
+        Msg::Done { req: 5, ok: true, message: "Sent.".into(), session_id: None },
     ];
     for m in all {
         let k = Message::from(m.clone());

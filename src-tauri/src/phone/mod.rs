@@ -22,6 +22,7 @@ pub mod call;
 pub mod idle;
 pub mod models;
 pub mod net;
+pub mod remote;
 pub mod ring;
 pub mod speech;
 pub mod talk;
@@ -78,6 +79,10 @@ struct Conn {
     seen: HashSet<String>,
     /// The call in progress on this phone, if any.
     call: Option<Call>,
+    /// The app is open and wants the sessions and approvals lists as they change.
+    subscribed: bool,
+    /// The session whose transcript the app shows, and how many of its entries it has.
+    watching: Option<(String, usize)>,
 }
 
 impl Conn {
@@ -171,6 +176,10 @@ pub struct Phone {
     callbacks: Mutex<HashSet<String>>,
     /// The last call (or the one in progress), for the desktop transcript.
     last_call: Mutex<Option<CallView>>,
+    /// A push of the lists to subscribed apps is scheduled.
+    lists_due: std::sync::atomic::AtomicBool,
+    /// A push of new transcript entries to watching apps is scheduled.
+    entries_due: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -261,6 +270,8 @@ impl Phone {
             downloads: Mutex::new(Downloads::default()),
             callbacks: Mutex::new(HashSet::new()),
             last_call: Mutex::new(None),
+            lists_due: Default::default(),
+            entries_due: Default::default(),
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         engine.set_event_tap(tx);
@@ -512,7 +523,7 @@ impl Phone {
             let mut rt = self.rt.lock().unwrap();
             rt.next_gen += 1;
             let gen = rt.next_gen;
-            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None };
+            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, subscribed: false, watching: None };
             // The same phone reconnecting replaces its old link.
             if let Some(old) = rt.conns.insert(device_id.clone(), conn) {
                 old.kill.notify_one();
@@ -559,7 +570,10 @@ impl Phone {
                             }
                             self.on_msg(&device_id, m);
                         }
-                        Err(_) => break, // a phone sending malformed messages is dropped
+                        // A newer app's message this routee doesn't know is skipped; a phone
+                        // sending malformed messages is dropped.
+                        Err(_) if routee_phone_core::proto::is_unknown_kind(&b) => {}
+                        Err(_) => break,
                     },
                     Ok(Frame::Audio { seq, opus }) => self.on_audio(&device_id, &mut ear, &heard_tx, seq, &opus),
                     Err(_) => break,
@@ -743,6 +757,31 @@ impl Phone {
             }
             Msg::Answer { call_id } => self.on_answer(device_id, &call_id),
             Msg::Dial { call_id } => self.on_dial(device_id, &call_id),
+            Msg::Subscribe { on } => {
+                if let Some(c) = self.rt.lock().unwrap().conns.get_mut(device_id) {
+                    c.subscribed = on;
+                    if !on {
+                        c.watching = None;
+                    }
+                }
+                if on {
+                    self.push_lists(Some(device_id));
+                }
+            }
+            Msg::Watch { session_id } => self.watch(device_id, session_id),
+            m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Decide { .. }) => {
+                let reply = {
+                    let rt = self.rt.lock().unwrap();
+                    let Some(c) = rt.conns.get(device_id) else { return };
+                    let (unlocked, seen) = (c.unlocked, c.seen.clone());
+                    drop(rt);
+                    let mut desk = RemoteDesk { engine: &self.engine, phone: self };
+                    remote::handle(&m, &remote::Phone { unlocked, seen: &seen }, &mut desk)
+                };
+                if let Some(r) = reply {
+                    self.send(device_id, r);
+                }
+            }
             // routee → phone messages coming from a phone are ignored.
             _ => {}
         }
@@ -752,7 +791,7 @@ impl Phone {
     fn with_call<R>(&self, device_id: &str, f: impl FnOnce(&mut Call, &PhoneState, &mut Vec<Msg>) -> R) -> Option<R> {
         let mut out = vec![];
         let mut new_lines: Vec<call::CallLine> = vec![];
-        let mut call_id = String::new();
+        let call_id;
         let r = {
             let mut rt = self.rt.lock().unwrap();
             let c = rt.conns.get_mut(device_id)?;
@@ -1089,6 +1128,11 @@ impl Phone {
         if !self.engine.cfg().phone.enabled {
             return;
         }
+        match &ev {
+            UiEvent::Sessions | UiEvent::Busy { .. } | UiEvent::Trust | UiEvent::PermissionResolved { .. } => self.push_lists_soon(),
+            UiEvent::Entry { .. } => self.push_entries_soon(),
+            _ => {}
+        }
         let now = Instant::now();
         match ev {
             UiEvent::Permission { request_id, session_id, tool_name, input } => {
@@ -1099,6 +1143,7 @@ impl Phone {
                 for id in self.calls() {
                     self.with_call(&id, |call, _, out| call.add_approval(info.clone(), out));
                 }
+                self.push_lists_soon();
             }
             UiEvent::PermissionResolved { request_id } => {
                 self.ringer.lock().unwrap().remove(&request_id);
@@ -1172,6 +1217,87 @@ impl Phone {
                 self.ringer.lock().unwrap().add(format!("clarify:{session_id}"), ring_item(RingReason::Clarify, &session_id, &title), None, now);
             }
             _ => {}
+        }
+    }
+
+    /// Sends the sessions and approvals lists to one app, or to every subscribed one.
+    fn push_lists(&self, only: Option<&str>) {
+        let desk = RemoteDesk { engine: &self.engine, phone: self };
+        let sessions = Msg::Sessions { items: remote::Desk::sessions(&desk), folders: remote::Desk::folders(&desk) };
+        let pending = Msg::Pending { items: remote::Desk::pending(&desk) };
+        for (id, c) in self.rt.lock().unwrap().conns.iter_mut() {
+            if c.subscribed && only.is_none_or(|o| o == id) {
+                c.post(sessions.clone());
+                c.post(pending.clone());
+            }
+        }
+    }
+
+    /// Lists change in bursts (a turn starting changes several things): push once, shortly.
+    fn push_lists_soon(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.lists_due.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.clone();
+        spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            me.lists_due.store(false, Ordering::SeqCst);
+            me.push_lists(None);
+        });
+    }
+
+    fn push_entries_soon(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.entries_due.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.clone();
+        spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            me.entries_due.store(false, Ordering::SeqCst);
+            me.push_entries();
+        });
+    }
+
+    /// New entries of the watched sessions, to the apps watching them.
+    fn push_entries(&self) {
+        let watching: Vec<(String, String, usize)> = self
+            .rt
+            .lock()
+            .unwrap()
+            .conns
+            .iter()
+            .filter_map(|(id, c)| c.watching.clone().map(|(s, n)| (id.clone(), s, n)))
+            .collect();
+        for (device, sid, from) in watching {
+            let Ok(s) = self.engine.session(&sid) else { continue };
+            if s.entries.len() <= from {
+                continue;
+            }
+            let entries = remote::entries_from(&s.entries, from);
+            if let Some(c) = self.rt.lock().unwrap().conns.get_mut(&device) {
+                if c.watching.as_ref().is_some_and(|(w, _)| w == &sid) {
+                    c.watching = Some((sid.clone(), s.entries.len()));
+                    if !entries.is_empty() {
+                        c.post(Msg::Transcript { session_id: sid.clone(), entries, reset: false });
+                    }
+                }
+            }
+        }
+    }
+
+    /// The app opened a session (or closed it, with None): send its recent entries.
+    fn watch(&self, device_id: &str, session_id: Option<String>) {
+        let found = session_id.and_then(|sid| self.engine.session(&sid).ok().filter(|s| !s.chat));
+        let mut rt = self.rt.lock().unwrap();
+        let Some(c) = rt.conns.get_mut(device_id) else { return };
+        match found {
+            Some(s) => {
+                c.watching = Some((s.id.clone(), s.entries.len()));
+                c.post(Msg::Transcript { session_id: s.id.clone(), entries: remote::entries_from(&s.entries, 0), reset: true });
+            }
+            None => c.watching = None,
         }
     }
 
@@ -1477,6 +1603,78 @@ fn touches_protected(tool: &str, input: &serde_json::Value) -> bool {
     })
 }
 
+/// routee's side of [`remote::Desk`].
+struct RemoteDesk<'a> {
+    engine: &'a Arc<Engine>,
+    phone: &'a Phone,
+}
+
+impl remote::Desk for RemoteDesk<'_> {
+    fn sessions(&self) -> Vec<routee_phone_core::proto::SessionItem> {
+        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat).collect();
+        list.sort_by(|a, b| b.updated.cmp(&a.updated));
+        list.into_iter()
+            .take(60)
+            .map(|s| routee_phone_core::proto::SessionItem {
+                busy: self.engine.is_busy(&s.id),
+                trusted: self.engine.is_trusted(&s.cwd),
+                folder: talk::folder_of(&s.cwd),
+                job: Engine::is_assistant_dir(&s.cwd),
+                id: s.id,
+                title: s.title,
+                cwd: s.cwd,
+                updated: s.updated,
+            })
+            .collect()
+    }
+
+    fn folders(&self) -> Vec<String> {
+        talk::Talk::folders(&EngineTalk(self.engine))
+    }
+
+    fn pending(&self) -> Vec<routee_phone_core::proto::PendingItem> {
+        self.phone
+            .ringer
+            .lock()
+            .unwrap()
+            .approvals()
+            .into_iter()
+            .filter_map(|(ring, info)| {
+                // Still waiting in the engine (the ringer may lag a moment).
+                let session_id = self.engine.pending_session(&info.request_id)?;
+                let text = approval_text(&info.tool_name, &info.input);
+                Some(routee_phone_core::proto::PendingItem {
+                    request_id: info.request_id,
+                    session_title: self.engine.session(&session_id).map(|s| s.title).unwrap_or(ring.title),
+                    session_id,
+                    tool_name: info.tool_name,
+                    summary: text.spoken.clone(),
+                    detail: text.detail.clone(),
+                    flags: text.flags.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn new_session(&mut self, cwd: &str) -> Result<String, String> {
+        self.engine.new_session(cwd.to_string()).map(|s| s.id).map_err(|e| e.to_string())
+    }
+
+    fn send(&mut self, session_id: &str, text: &str, mode: &str) -> Result<(), String> {
+        // The mode is already the engine's; EngineTalk maps only "default".
+        talk::Talk::send(&mut EngineTalk(self.engine), session_id, text, mode)
+    }
+
+    fn stop(&mut self, session_id: &str) {
+        talk::Talk::stop(&mut EngineTalk(self.engine), session_id)
+    }
+
+    fn decide(&mut self, request_id: &str, allow: bool) -> Resolved {
+        let info = ApprovalInfo { request_id: request_id.into(), tool_name: String::new(), input: serde_json::Value::Null };
+        resolve_from_phone(self.engine, &info, allow)
+    }
+}
+
 /// How long a call waits on a turn before routee says it'll call back.
 const LONG_TURN: Duration = Duration::from_secs(45);
 
@@ -1522,7 +1720,7 @@ impl talk::Talk for EngineTalk<'_> {
         // As the session view sends it: a failure that stops the turn starting is reported as
         // an error notice, which the call then says.
         spawn(async move {
-            if let Err(er) = engine.clone().send(sid.clone(), prompt, mode, None).await {
+            if let Err(er) = engine.clone().send(sid.clone(), prompt, talk::engine_mode(&mode).to_string(), None).await {
                 engine.emit(UiEvent::Entry { session_id: sid, entry: Entry::Notice { level: "err".into(), text: er.to_string() } });
             }
         });
@@ -1544,6 +1742,11 @@ impl talk::Talk for EngineTalk<'_> {
 
     fn remember(&mut self, words: &str) {
         memory::add_note(words);
+    }
+
+    fn workspace(&mut self) -> Result<talk::SessionRef, String> {
+        let s = self.0.assistant_session().map_err(|e| e.to_string())?;
+        Ok(talk::SessionRef { id: s.id, title: s.title, cwd: s.cwd })
     }
 }
 
