@@ -4,6 +4,7 @@
 //! - `approve`: used with `--permission-prompt-tool` so manual mode can ask the user.
 //! - `opencode_task`: hands a side task to a free opencode model.
 //! - `design_*`: read and edit the project's routee design canvas (see `design.rs`).
+//! - `memory_*`: read and edit the notes kept between sessions (see `memory.rs`).
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -15,11 +16,20 @@ pub const APPROVE_TOOL: &str = "mcp__routee__approve";
 
 /// The design tools, for routee's own agent loop (which calls them directly, not over MCP).
 pub fn design_tool_defs() -> Vec<crate::llm::ToolDef> {
+    tool_defs_with_prefix("design_")
+}
+
+/// The memory tools, for routee's own agent loop.
+pub fn memory_tool_defs() -> Vec<crate::llm::ToolDef> {
+    tool_defs_with_prefix(crate::memory::TOOL_PREFIX)
+}
+
+fn tool_defs_with_prefix(prefix: &str) -> Vec<crate::llm::ToolDef> {
     tools()
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with("design_")))
+        .filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with(prefix)))
         .map(|t| crate::llm::ToolDef {
             name: t["name"].as_str().unwrap_or_default().to_string(),
             description: t["description"].as_str().unwrap_or_default().to_string(),
@@ -54,6 +64,40 @@ fn tools() -> Value {
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]}
                 },
                 "required": ["prompt"]
+            }
+        },
+        {
+            "name": "memory_read",
+            "description": "Read routee's memory: notes kept between sessions. scope \"global\" holds what applies across projects, \"project\" what applies to this folder. Both already load at session start; read again after another session may have changed them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"scope": {"type": "string", "enum": ["global", "project"]}},
+                "required": ["scope"]
+            }
+        },
+        {
+            "name": "memory_edit",
+            "description": "Change one note in memory: replace `old` (which must occur exactly once) with `new`; an empty `new` deletes it. To add a note, edit a nearby line to include it, or use memory_write.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": {"type": "string", "enum": ["global", "project"]},
+                    "old": {"type": "string"},
+                    "new": {"type": "string"}
+                },
+                "required": ["scope", "old", "new"]
+            }
+        },
+        {
+            "name": "memory_write",
+            "description": "Replace the whole memory file (markdown, 8000 characters at most). Read it first so nothing is lost; keep it short and drop notes that are stale.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": {"type": "string", "enum": ["global", "project"]},
+                    "content": {"type": "string"}
+                },
+                "required": ["scope", "content"]
             }
         },
         {
@@ -214,6 +258,8 @@ mod tests {
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"approve") && names.contains(&"opencode_task"));
         assert_eq!(names.iter().filter(|n| n.starts_with("design_")).count(), 7);
+        assert_eq!(names.iter().filter(|n| n.starts_with("memory_")).count(), 3);
+        assert_eq!(memory_tool_defs().len(), 3);
     }
 
     #[test]

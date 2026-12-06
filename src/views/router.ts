@@ -159,6 +159,10 @@ export class RouterView {
       h("div", { class: "dim", style: { marginTop: "6px" } }, "safety filter"),
       toggle("retry on the next model when a turn is declined", (x) => x.safety.fallback_on_refusal, (x, v) => (x.safety.fallback_on_refusal = v)),
       toggle("allow that retry to go to opencode", (x) => x.safety.allow_opencode_downgrade, (x, v) => (x.safety.allow_opencode_downgrade = v)),
+      h("div", { class: "dim", style: { marginTop: "6px" } }, "spend caps · US$, 0 = no limit"),
+      h("div", { class: "kv" },
+        ...field("cap-turn", "most per Claude turn", c.safety.max_turn_usd, (x, v) => (x.safety.max_turn_usd = Math.max(0, Number(v) || 0)), { type: "number", width: "120px" }),
+        ...field("cap-day", "most per day", c.safety.max_day_usd, (x, v) => (x.safety.max_day_usd = Math.max(0, Number(v) || 0)), { type: "number", width: "120px" })),
       h("div", { class: "dim", style: { marginTop: "6px" } }, "opencode"),
       toggle("opencode on", (x) => x.opencode.enabled, (x, v) => (x.opencode.enabled = v)),
       toggle("Claude may hand side tasks to opencode subagents", (x) => x.opencode.allow_subagent, (x, v) => (x.opencode.allow_subagent = v)),
@@ -253,7 +257,7 @@ export class RouterView {
             const head = id.includes("/") ? id.split("/")[0] : "claude";
             const provider = ["claude", "opencode", "codex"].includes(head) || c.providers.some((p) => p.id === head) ? head : "opencode";
             const free = provider === "opencode" && /free|pickle/.test(id);
-            save((l) => l.push({ id, alias: id.split("/").pop()!.split("-")[0], provider, level: "mid", free, enabled: true, pinned: false, level_by: "", level_note: "", unlisted: false }));
+            save((l) => l.push({ id, alias: id.split("/").pop()!.split("-")[0], provider, level: "mid", free, enabled: true, pinned: false, level_by: "", level_note: "", unlisted: false, efforts: [] }));
           },
         }, "+ add")),
       h("div", { class: "dim" },

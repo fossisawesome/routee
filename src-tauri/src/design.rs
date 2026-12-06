@@ -440,9 +440,9 @@ mod tests {
     #[test]
     fn brief_round_trips_the_request() {
         let cwd = tmp();
-        let b = agent_brief(&cwd, None, "!opus add an empty state").unwrap();
+        let b = agent_brief(&cwd, None, "/opus add an empty state").unwrap();
         let (head, req, tail) = split_brief(&b).unwrap();
-        assert_eq!(req, "!opus add an empty state");
+        assert_eq!(req, "/opus add an empty state");
         assert_eq!(format!("{head}{req}{tail}"), b);
         assert!(split_brief("plain prompt").is_none());
     }

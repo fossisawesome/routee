@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agent_tools;
+mod checkpoint;
 mod claude;
 mod codex;
 mod config;
@@ -11,6 +12,7 @@ mod engine;
 mod guard;
 mod llm;
 mod mcp;
+mod memory;
 mod net;
 pub mod mcp_server;
 mod opencode;
@@ -19,6 +21,7 @@ mod phone;
 mod proc_util;
 mod ranking;
 mod router;
+mod seal;
 mod skills;
 mod store;
 mod themes;
@@ -59,6 +62,8 @@ fn save_config(e: Eng, cfg: Config) -> Res<()> {
     })
     .map_err(err)?;
     e.emit(UiEvent::Accounts);
+    // Other windows pick the change up too.
+    e.emit(UiEvent::Config { summary: String::new() });
     Ok(())
 }
 
@@ -90,8 +95,14 @@ async fn check_tools(e: Eng<'_>) -> Res<ToolStatus> {
 // ---------- sessions ----------
 
 #[tauri::command]
-fn list_sessions() -> Vec<store::SessionSummary> {
-    store::list()
+fn list_sessions(e: Eng) -> Vec<store::SessionSummary> {
+    let mut list = store::list();
+    for s in &mut list {
+        if let Some(live) = e.live_status(&s.id) {
+            s.status = live.into();
+        }
+    }
+    list
 }
 
 #[tauri::command]
@@ -100,13 +111,13 @@ fn get_session(e: Eng, id: String) -> Res<store::Session> {
 }
 
 #[tauri::command]
-fn new_session(e: Eng, cwd: String) -> Res<store::Session> {
-    e.new_session(cwd).map_err(err)
+fn new_session(e: Eng, cwd: Option<String>) -> Res<store::Session> {
+    e.new_session(cwd.unwrap_or_default()).map_err(err)
 }
 
 #[tauri::command]
-fn new_chat(e: Eng) -> Res<store::Session> {
-    e.new_chat().map_err(err)
+fn set_session_cwd(e: Eng, id: String, cwd: String) -> Res<store::Session> {
+    e.set_session_cwd(&id, cwd).map_err(err)
 }
 
 #[tauri::command]
@@ -115,31 +126,82 @@ fn delete_session(e: Eng, id: String) -> Res<()> {
 }
 
 #[tauri::command]
+async fn rewind_session(e: Eng<'_>, id: String, entry: usize) -> Res<String> {
+    e.inner().clone().rewind(&id, entry).await.map_err(err)
+}
+
+#[tauri::command]
 fn is_busy(e: Eng, id: String) -> bool {
     e.is_busy(&id)
 }
 
+/// Runs the prompt, or queues it when the session is busy. Returns true when it was queued.
+/// `model` and `effort` are the model and effort pickers; `attachments` are absolute file paths.
 #[tauri::command]
-fn send_prompt(e: Eng, session_id: String, prompt: String, mode: String, model: Option<String>) -> Res<()> {
-    if e.is_busy(&session_id) {
-        return Err("this session is already running".into());
-    }
-    let engine = e.inner().clone();
-    tauri::async_runtime::spawn(async move {
-        let sid = session_id.clone();
-        if let Err(er) = engine.clone().send(session_id, prompt, mode, model).await {
-            engine.emit(UiEvent::Entry {
-                session_id: sid,
-                entry: store::Entry::Notice { level: "err".into(), text: er.to_string() },
-            });
-        }
-    });
-    Ok(())
+fn send_prompt(
+    e: Eng,
+    session_id: String,
+    prompt: String,
+    mode: String,
+    model: Option<String>,
+    effort: Option<String>,
+    attachments: Option<Vec<String>>,
+) -> Res<bool> {
+    let effort = match effort.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => Some(router::Effort::parse(s).ok_or_else(|| format!("unknown effort '{s}'"))?),
+        None => None,
+    };
+    let opts = engine::SendOpts { pin: model, effort, attachments: attachments.unwrap_or_default() };
+    Ok(e.submit(session_id, prompt, mode, opts))
 }
 
 #[tauri::command]
 async fn stop_turn(e: Eng<'_>, session_id: String) -> Res<()> {
     e.stop(&session_id).await;
+    Ok(())
+}
+
+/// The prompts waiting behind a session's running turn.
+#[tauri::command]
+fn queued_prompts(e: Eng, session_id: String) -> Vec<String> {
+    e.queued(&session_id)
+}
+
+/// Takes one waiting prompt off the queue without running it.
+#[tauri::command]
+fn unqueue_prompt(e: Eng, session_id: String, index: usize) -> bool {
+    e.unqueue(&session_id, index)
+}
+
+/// Prompts taken off a session's queue without running (a stop, an error, a question), for its
+/// prompt box. Taking them clears them, so only one window gets them.
+#[tauri::command]
+fn take_returned(e: Eng, session_id: String) -> Vec<String> {
+    e.take_returned(&session_id)
+}
+
+/// The slash commands Claude Code offered on its last run, for the `/` menu.
+#[tauri::command]
+fn claude_commands() -> Vec<String> {
+    Engine::claude_commands()
+}
+
+/// Opens another routee window. Every window shares one engine, so they all stay in step.
+/// Async on purpose: building a window from a sync command deadlocks on Windows (WebView2).
+#[tauri::command]
+async fn new_window(app: tauri::AppHandle) -> Res<()> {
+    open_window(&app).map_err(err)
+}
+
+fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let n = app.webview_windows().len();
+    let label = (n..).map(|i| format!("main-{i}")).find(|l| app.get_webview_window(l).is_none()).unwrap_or_default();
+    tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()))
+        .title("routee")
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(720.0, 480.0)
+        .background_color(tauri::window::Color(0x0d, 0x0f, 0x12, 0xff))
+        .build()?;
     Ok(())
 }
 
@@ -777,6 +839,18 @@ fn phone_relay_leave(e: Eng, p: Ph) -> Res<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // One routee per user: launching it again opens another window of the running one, so
+        // every window shares the engine (sessions, turns, approvals) instead of two engines
+        // writing the same files without seeing each other. Must be the first plugin.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // Built off the event handler's thread, which would deadlock on Windows.
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = open_window(&app) {
+                    eprintln!("routee: couldn't open another window: {e}");
+                }
+            });
+        }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let engine = Engine::new(app.handle().clone());
@@ -792,6 +866,23 @@ pub fn run() {
             let e4 = engine.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                // Codex's model list on every start, so new Codex models show up without waiting
+                // for the next ranking.
+                if let Some(r) = e4.sync_codex_models().await {
+                    if !(r.added.is_empty() && r.turned_off.is_empty() && r.back.is_empty()) {
+                        let mut parts = vec![];
+                        if !r.added.is_empty() {
+                            parts.push(format!("Codex models added: {}", r.added.join(", ")));
+                        }
+                        if !r.turned_off.is_empty() {
+                            parts.push(format!("turned off: {}", r.turned_off.join(", ")));
+                        }
+                        if !r.back.is_empty() {
+                            parts.push(format!("back: {}", r.back.join(", ")));
+                        }
+                        e4.emit(UiEvent::Config { summary: parts.join(" · ") });
+                    }
+                }
                 loop {
                     e4.rank_if_due().await;
                     tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
@@ -823,17 +914,23 @@ pub fn run() {
             phone_relay_leave,
             phone_download_models,
             phone_remove_model,
+            rewind_session,
             get_config,
             save_config,
             check_tools,
             list_sessions,
             get_session,
             new_session,
-            new_chat,
+            set_session_cwd,
             delete_session,
             is_busy,
             send_prompt,
             stop_turn,
+            queued_prompts,
+            unqueue_prompt,
+            claude_commands,
+            take_returned,
+            new_window,
             respond_permission,
             route_preview,
             get_judge_prompt,

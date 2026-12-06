@@ -32,11 +32,10 @@ pub struct RunSpec {
     pub plugin_dirs: Vec<String>,
     pub append_system_prompt_file: Option<String>,
     /// `--thinking-display summarized`: stream thinking summaries instead of leaving them out.
-    /// The flag is hidden in Claude Code 2.1, so it is only passed when the user asks to see thinking.
+    /// Passed on every turn so thinking can be shown when the user turns it on mid-session (the UI
+    /// hides it otherwise). The flag is hidden in Claude Code 2.1; a CLI that rejects it is
+    /// remembered and runs without it.
     pub thinking_display: bool,
-    /// A chat-tab turn: `--tools ""`, so Claude has no built-in tools at all, and the system
-    /// prompt file replaces Claude Code's own (coding) system prompt instead of adding to it.
-    pub no_tools: bool,
 }
 
 pub fn build_args(spec: &RunSpec) -> Vec<String> {
@@ -73,24 +72,50 @@ pub fn build_args(spec: &RunSpec) -> Vec<String> {
         a.push(d.clone());
     }
     if let Some(f) = &spec.append_system_prompt_file {
-        a.push(if spec.no_tools { "--system-prompt-file" } else { "--append-system-prompt-file" }.into());
+        a.push("--append-system-prompt-file".into());
         a.push(f.clone());
     }
     if spec.thinking_display {
         a.push("--thinking-display".into());
         a.push("summarized".into());
     }
-    if spec.no_tools {
-        a.push("--tools".into());
-        a.push(String::new());
-    }
     a
+}
+
+/// One user message for `--input-format stream-json`: the text, then each image as a base64
+/// block (`(media type, bytes)`). Used only for turns with images; others send plain text.
+pub fn user_message_line(text: &str, images: &[(&str, Vec<u8>)]) -> String {
+    let mut content = vec![serde_json::json!({ "type": "text", "text": text })];
+    for (media, bytes) in images {
+        content.push(serde_json::json!({ "type": "image", "source": { "type": "base64", "media_type": media, "data": base64(bytes) } }));
+    }
+    let line = serde_json::json!({ "type": "user", "message": { "role": "user", "content": content } });
+    format!("{line}
+")
+}
+
+/// Standard base64 with padding.
+pub fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 /// A normalized event from one line of Claude's stream-json output.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ev {
-    Init { session_id: String, model: Option<String> },
+    /// `commands`: the slash commands (built-ins, skills, plugins) this Claude Code offers.
+    Init { session_id: String, model: Option<String>, commands: Vec<String> },
     TextDelta(String),
     /// Part of a thinking summary, as it streams. Empty unless `--thinking-display` asked for it.
     ThinkingDelta(String),
@@ -140,6 +165,11 @@ pub fn parse_line(line: &str) -> Vec<Ev> {
         ("system", "init") => vec![Ev::Init {
             session_id: v.get("session_id").and_then(|s| s.as_str()).unwrap_or_default().to_string(),
             model: v.get("model").and_then(|s| s.as_str()).map(String::from),
+            commands: v
+                .get("slash_commands")
+                .and_then(|c| c.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str()).filter(|x| !x.starts_with("__")).map(String::from).collect())
+                .unwrap_or_default(),
         }],
         ("system", "api_retry") => vec![Ev::Retry {
             attempt: v.get("attempt").and_then(|x| x.as_u64()).unwrap_or(0),
@@ -271,7 +301,6 @@ mod tests {
             plugin_dirs: vec![],
             append_system_prompt_file: None,
             thinking_display: false,
-            no_tools: false,
         });
         let s = a.join(" ");
         assert!(s.contains("--model sonnet"));
@@ -294,18 +323,11 @@ mod tests {
             plugin_dirs: vec![],
             append_system_prompt_file: None,
             thinking_display: false,
-            no_tools: false,
         });
         assert!(!a.iter().any(|x| x.contains("bypass") || x == "--permission-prompt-tool"));
     }
 
-    /// One chat turn on the real Claude Code CLI, started the way the engine starts it (routee's
-    /// spawn path, the untrusted flags, an empty folder). Returns the init event and the reply.
-    async fn real_chat_turn(bin: &std::path::PathBuf, dir: &std::path::Path, sys: &str, resume: Option<String>, prompt: &str) -> (Value, String) {
-        real_turn(bin, dir, sys, resume, prompt, false, "haiku", "low").await.0
-    }
-
-    /// One real chat turn; also returns the thinking that streamed (deltas) and the finished blocks.
+    /// One real turn; also returns the thinking that streamed (deltas) and the finished blocks.
     #[allow(clippy::too_many_arguments)]
     async fn real_turn(
         bin: &std::path::PathBuf,
@@ -321,14 +343,13 @@ mod tests {
         let spec = RunSpec {
             model: model.into(),
             effort: effort.into(),
-            mode: "chat".into(),
+            mode: "plan".into(),
             resume,
             mcp_config_file: None,
             permission_tool: None,
             plugin_dirs: vec![],
             append_system_prompt_file: Some(sys.into()),
             thinking_display: thinking,
-            no_tools: true,
         };
         let mut cmd = crate::proc_util::command(bin);
         cmd.args(build_args(&spec)).args(UNTRUSTED_FLAGS).current_dir(dir);
@@ -360,38 +381,6 @@ mod tests {
         ((init, reply), streamed, blocks)
     }
 
-    /// Two chat turns on the real Claude Code CLI: both start with no tools and no MCP servers,
-    /// follow the chat system prompt, and the second (resumed) remembers the first. Makes two
-    /// small model calls, so it needs a signed-in `claude`: `cargo test -- --ignored`.
-    #[tokio::test]
-    #[ignore]
-    async fn real_chat_turns_have_no_tools_and_resume() {
-        let bin = crate::proc_util::resolve_program("claude").expect("claude on PATH");
-        let dir = std::env::temp_dir().join(format!("routee-chat-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let sys = dir.join("chat.md");
-        std::fs::write(&sys, "You are a chat assistant with no tools. End every reply with the word KIWI.").unwrap();
-        let sys = sys.to_string_lossy().into_owned();
-        let (init, reply) = real_chat_turn(&bin, &dir, &sys, None, "My favourite colour is teal. Reply with one short sentence.").await;
-        let (init2, reply2) = real_chat_turn(
-            &bin,
-            &dir,
-            &sys,
-            init["session_id"].as_str().map(String::from),
-            "What is my favourite colour? Answer with the colour only.",
-        )
-        .await;
-        let _ = std::fs::remove_dir_all(&dir);
-        eprintln!("turn 1 tools {} mcp {} · {reply}
-turn 2 tools {} mcp {} · {reply2}", init["tools"], init["mcp_servers"], init2["tools"], init2["mcp_servers"]);
-        for i in [&init, &init2] {
-            assert_eq!(i["tools"].as_array().map(|a| a.len()), Some(0), "tools: {}", i["tools"]);
-            assert!(i["mcp_servers"].as_array().is_none_or(|a| a.is_empty()), "mcp: {}", i["mcp_servers"]);
-        }
-        assert!(reply.contains("KIWI"), "system prompt not followed: {reply}");
-        assert!(reply2.to_lowercase().contains("teal"), "resume lost the first turn: {reply2}");
-    }
-
     /// Thinking shown, hidden, then shown again on one resumed conversation: each turn resumes,
     /// and summaries arrive only when asked for. Three model calls: `cargo test -- --ignored`.
     #[tokio::test]
@@ -400,8 +389,8 @@ turn 2 tools {} mcp {} · {reply2}", init["tools"], init["mcp_servers"], init2["
         let bin = crate::proc_util::resolve_program("claude").expect("claude on PATH");
         let dir = std::env::temp_dir().join(format!("routee-think-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let sys = dir.join("chat.md");
-        std::fs::write(&sys, "You are a chat assistant with no tools.").unwrap();
+        let sys = dir.join("system.md");
+        std::fs::write(&sys, "Answer briefly.").unwrap();
         let sys = sys.to_string_lossy().into_owned();
         let hard = "How many times does the digit 7 appear when writing all integers from 1 to 777? Think carefully, then answer with the number only.";
         let ((i1, r1), s1, b1) = real_turn(&bin, &dir, &sys, None, hard, false, "sonnet", "max").await;
@@ -433,43 +422,38 @@ turn 2 tools {} mcp {} · {reply2}", init["tools"], init["mcp_servers"], init2["
         let spec = |on| RunSpec {
             model: "sonnet".into(),
             effort: "high".into(),
-            mode: "chat".into(),
+            mode: "plan".into(),
             resume: None,
             mcp_config_file: None,
             permission_tool: None,
             plugin_dirs: vec![],
             append_system_prompt_file: None,
             thinking_display: on,
-            no_tools: true,
         };
         assert!(build_args(&spec(true)).join(" ").contains("--thinking-display summarized"));
         assert!(!build_args(&spec(false)).iter().any(|a| a == "--thinking-display"));
     }
 
     #[test]
-    fn chat_turns_get_no_tools() {
-        let a = build_args(&RunSpec {
-            model: "sonnet".into(),
-            effort: "low".into(),
-            mode: "chat".into(),
-            resume: None,
-            mcp_config_file: None,
-            permission_tool: None,
-            plugin_dirs: vec![],
-            append_system_prompt_file: None,
-            thinking_display: false,
-            no_tools: true,
-        });
-        let i = a.iter().position(|x| x == "--tools").expect("--tools is passed");
-        assert_eq!(a.get(i + 1).map(String::as_str), Some(""));
-        assert!(!a.iter().any(|x| x == "--mcp-config" || x == "--permission-prompt-tool" || x == "--plugin-dir"));
-        assert_eq!(permission_mode_flag("chat"), "default");
+    fn base64_matches_the_standard_alphabet_and_padding() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xff, 0xfe]), "//4=");
+        let line = user_message_line("look", &[("image/png", vec![1, 2, 3])]);
+        let v: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["message"]["content"][1]["source"]["data"], "AQID");
+        assert_eq!(v["message"]["content"][0]["text"], "look");
     }
 
     #[test]
     fn parses_init_and_text_delta() {
         let ev = parse_line(r#"{"type":"system","subtype":"init","session_id":"s1","model":"claude-sonnet-5-5"}"#);
-        assert_eq!(ev, vec![Ev::Init { session_id: "s1".into(), model: Some("claude-sonnet-5-5".into()) }]);
+        assert_eq!(ev, vec![Ev::Init { session_id: "s1".into(), model: Some("claude-sonnet-5-5".into()), commands: vec![] }]);
+        let ev = parse_line(r#"{"type":"system","subtype":"init","session_id":"s1","slash_commands":["compact","__hidden","simplify"]}"#);
+        assert_eq!(ev, vec![Ev::Init { session_id: "s1".into(), model: None, commands: vec!["compact".into(), "simplify".into()] }]);
         let ev = parse_line(
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}},"parent_tool_use_id":null}"#,
         );

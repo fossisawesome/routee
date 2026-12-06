@@ -309,7 +309,7 @@ export class PhoneView {
       h("div", { class: "kv", style: { marginTop: "8px" } },
         ...this.select("phone-stt", "speech to text", cfg.stt_model, [
           ["auto", `auto · ${sp.auto_stt} on this PC`],
-          ["parakeet", sized("parakeet-tdt-0.6b-v2-int8", "Parakeet · most accurate")],
+          ["parakeet", sized("parakeet-tdt-0.6b-ultra-int8", "Parakeet Ultra · 25 languages")],
           ["base.en", sized("whisper-base.en", "Whisper base.en · smallest")],
           ["small.en", sized("whisper-small.en", "Whisper small.en")],
         ], (p, v) => (p.stt_model = v)),

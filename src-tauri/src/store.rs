@@ -21,7 +21,7 @@ pub enum Entry {
     Route { decision: crate::router::Decision, account: Option<String> },
     Assistant { text: String, provider: String },
     /// What the model showed of its thinking (a summary for Claude). Kept for the user only:
-    /// never part of the digest handed to other models.
+    /// never part of the handoff given to other models.
     Thinking { text: String, provider: String },
     ToolUse { id: String, name: String, input: serde_json::Value, subagent: bool },
     ToolResult { tool_use_id: String, content: String, is_error: bool },
@@ -63,9 +63,24 @@ pub struct Session {
     /// The Codex account whose CODEX_HOME holds `codex_thread`; a thread can't move between homes.
     #[serde(default)]
     pub codex_account: Option<String>,
-    /// A plain chat from the chat tab: no project, no tools, no approvals.
+    /// The opencode server's session id for this conversation, so the next opencode turn continues
+    /// it instead of being handed a summary. It belongs to the folder it started in.
+    #[serde(default)]
+    pub opencode_session: Option<String>,
+    /// Set on sessions from the removed chat tab. They are kept on disk but never listed.
     #[serde(default)]
     pub chat: bool,
+    /// Snapshots of the folder taken before each prompt (see `checkpoint.rs`), for rewinding.
+    #[serde(default)]
+    pub checkpoints: Vec<Checkpoint>,
+}
+
+/// The folder as it was before the prompt at `entry` (an index into `entries`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub entry: usize,
+    pub commit: String,
+    pub ts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +91,11 @@ pub struct SessionSummary {
     pub updated: i64,
     pub open_tasks: usize,
     pub chat: bool,
+    /// How the session stands, for the icon beside its name: "running", "waiting" (for an
+    /// approval), "error" (the last turn failed), "question" (the router asked one), or "".
+    /// The engine fills in "running" and "waiting"; the rest comes from the transcript.
+    #[serde(default)]
+    pub status: String,
 }
 
 pub fn now() -> i64 {
@@ -111,18 +131,31 @@ impl Session {
             codex_thread: None,
             codex_sandbox: None,
             codex_account: None,
+            opencode_session: None,
             chat: false,
+            checkpoints: vec![],
         }
     }
 
-    /// Digest of entries `from..to` only: what happened since a runner last saw the session.
-    pub fn digest_range(&self, from: usize, to: usize, max_chars: usize) -> String {
-        let to = to.min(self.entries.len());
-        if from >= to {
-            return String::new();
+    /// Points the session at `cwd`. A Claude or Codex thread belongs to the folder it started in,
+    /// and checkpoints point at the old folder's files, so changing folders starts the runners
+    /// fresh and lets them read the conversation again.
+    pub fn set_folder(&mut self, cwd: String) {
+        if self.cwd == cwd {
+            return;
         }
-        let part = Session { entries: self.entries[from..to].to_vec(), ..Session::new(String::new()) };
-        part.digest(max_chars)
+        self.cwd = cwd;
+        self.claude_session_id = None;
+        self.claude_account = None;
+        self.codex_thread = None;
+        self.codex_sandbox = None;
+        self.codex_account = None;
+        self.opencode_session = None;
+        self.checkpoints.clear();
+        for n in self.seen.values_mut() {
+            *n = 0;
+        }
+        self.updated = now();
     }
 
     pub fn summary(&self) -> SessionSummary {
@@ -133,6 +166,20 @@ impl Session {
             updated: self.updated,
             open_tasks: self.open_tasks().len(),
             chat: self.chat,
+            status: self.last_status().into(),
+        }
+    }
+
+    /// "error" when the last turn ended in an error, "question" when it ended asking one, else "".
+    pub fn last_status(&self) -> &'static str {
+        let since = self.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(0);
+        let tail = &self.entries[since..];
+        match tail.iter().rev().find(|e| !matches!(e, Entry::TurnDone { .. })) {
+            Some(Entry::Clarify { .. }) => "question",
+            Some(Entry::Notice { level, .. }) if level == "err" => "error",
+            _ if tail.iter().any(|e| matches!(e, Entry::Notice { level, .. } if level == "err"))
+                && !tail.iter().any(|e| matches!(e, Entry::TurnDone { .. })) => "error",
+            _ => "",
         }
     }
 
@@ -146,39 +193,100 @@ impl Session {
         self.tasks.iter().filter(|t| t.status != "completed").collect()
     }
 
-    /// A compact text digest of the conversation, used to seed a fresh session after failover
-    /// or to give an opencode run the context it lacks.
-    pub fn digest(&self, max_chars: usize) -> String {
-        let mut lines: Vec<String> = vec![];
-        for e in &self.entries {
-            match e {
-                Entry::User { text, .. } => lines.push(format!("USER: {}", clip(text, 1200))),
-                Entry::Assistant { text, .. } => lines.push(format!("ASSISTANT: {}", clip(text, 1500))),
-                Entry::ToolUse { name, input, .. } => {
-                    lines.push(format!("TOOL {name}: {}", clip(&input.to_string(), 300)))
-                }
-                Entry::ToolResult { content, is_error, .. } => {
-                    let tag = if *is_error { "TOOL ERROR" } else { "TOOL RESULT" };
-                    lines.push(format!("{tag}: {}", clip(content, 300)))
-                }
-                Entry::Subagent { model, output, .. } => {
-                    lines.push(format!("SUBAGENT {model}: {}", clip(output, 600)))
-                }
-                _ => {}
+    /// What another model needs to carry on from entries `from..to`: the task list, files changed,
+    /// the requests and decisions behind them, open questions and the last result. Written for a
+    /// model that didn't do the work, so it states outcomes, not the dialogue.
+    pub fn handoff_range(&self, from: usize, to: usize, max_chars: usize) -> String {
+        let to = to.min(self.entries.len());
+        if from >= to {
+            return String::new();
+        }
+        let part: &[Entry] = &self.entries[from..to];
+        let mut sections: Vec<String> = vec![];
+
+        let tasks = self.tasks_text();
+        if !tasks.is_empty() {
+            sections.push(format!("Task list:
+{tasks}"));
+        }
+
+        let files = files_touched(part);
+        if !files.is_empty() {
+            let extra = files.len().saturating_sub(40);
+            let mut list = files.into_iter().take(40).map(|f| format!("- {f}")).collect::<Vec<_>>().join("
+");
+            if extra > 0 {
+                list.push_str(&format!("
+- … and {extra} more"));
+            }
+            sections.push(format!("Files changed:
+{list}"));
+        }
+
+        let requests: Vec<String> = part
+            .iter()
+            .filter_map(|e| match e {
+                Entry::User { text, .. } => Some(format!("- {}", clip(&one_line(text), 300))),
+                _ => None,
+            })
+            .collect();
+        if !requests.is_empty() {
+            let skip = requests.len().saturating_sub(6);
+            sections.push(format!("Requests:
+{}", requests[skip..].join("
+")));
+        }
+
+        let assistant: Vec<&str> = part
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Assistant { text, .. } => Some(text.as_str()),
+                Entry::Subagent { output, ok: true, .. } => Some(output.as_str()),
+                _ => None,
+            })
+            .collect();
+        let decisions = pick_lines(&assistant, is_decision, 8);
+        if !decisions.is_empty() {
+            sections.push(format!("Decisions:
+{}", bullets(&decisions)));
+        }
+
+        let mut open = pick_lines(&assistant, |l| l.ends_with('?'), 5);
+        for e in part {
+            if let Entry::Clarify { questions, .. } = e {
+                open.extend(questions.iter().map(|q| clip(&one_line(q), 240)));
             }
         }
-        // Keep the most recent lines that fit.
-        let mut out: Vec<String> = vec![];
-        let mut used = 0;
-        for l in lines.into_iter().rev() {
-            if used + l.len() > max_chars {
-                break;
-            }
-            used += l.len() + 1;
-            out.push(l);
+        // A later error that nothing recovered from is also something the next model must know.
+        if let Some(Entry::ToolResult { content, is_error: true, .. }) = part.iter().rev().find(|e| matches!(e, Entry::ToolResult { .. })) {
+            open.push(format!("last tool call failed: {}", clip(&one_line(content), 200)));
         }
-        out.reverse();
-        out.join("\n")
+        if !open.is_empty() {
+            open.dedup();
+            sections.push(format!("Open questions and loose ends:
+{}", bullets(&open)));
+        }
+
+        if let Some(last) = assistant.last() {
+            sections.push(format!("Last result:
+{}", clip(last.trim(), 1200)));
+        }
+
+        // Past the limit the earliest sections lose: the last result and open items matter most,
+        // so trim from the front of the list rather than cutting mid-section.
+        let mut out = sections;
+        while out.len() > 1 && out.iter().map(|s| s.len() + 2).sum::<usize>() > max_chars {
+            out.remove(0);
+        }
+        out.join("
+
+")
+    }
+
+    /// The handoff for everything before the latest request, for a runner that has seen none of it.
+    pub fn handoff_before_request(&self, max_chars: usize) -> String {
+        let upto = self.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(0);
+        self.handoff_range(0, upto, max_chars)
     }
 
     pub fn tasks_text(&self) -> String {
@@ -197,6 +305,70 @@ impl Session {
     }
 }
 
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn bullets(items: &[String]) -> String {
+    items.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("
+")
+}
+
+/// Sentences that state a choice rather than describe work.
+fn is_decision(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    ["decided", "i chose", "chose to", "going with", "will use ", "instead of", "rather than", "the approach", "trade-off", "because "]
+        .iter()
+        .any(|k| l.contains(k))
+}
+
+/// Up to `max` distinct short lines (newest first kept, shown oldest first) that pass `keep`.
+fn pick_lines(texts: &[&str], keep: impl Fn(&str) -> bool, max: usize) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for t in texts.iter().rev() {
+        for l in t.lines().rev() {
+            let l = l.trim().trim_start_matches(['-', '*', '•', ' ']).trim();
+            if (12..=400).contains(&l.len()) && !l.starts_with("```") && keep(l) {
+                let l = clip(l, 240);
+                if !out.contains(&l) {
+                    out.push(l);
+                }
+            }
+            if out.len() >= max {
+                break;
+            }
+        }
+        if out.len() >= max {
+            break;
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// Files that edit-style tool calls wrote to, in first-touched order, without repeats.
+pub fn files_touched(entries: &[Entry]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for e in entries {
+        let Entry::ToolUse { name, input, .. } = e else { continue };
+        let n = name.to_ascii_lowercase();
+        if !(n.contains("edit") || n.contains("write") || n.contains("patch") || n == "create" || n == "str_replace") {
+            continue;
+        }
+        for key in ["file_path", "filePath", "path", "notebook_path"] {
+            if let Some(v) = input.get(key).and_then(|v| v.as_str()) {
+                for f in v.split(", ").map(str::trim).filter(|f| !f.is_empty()) {
+                    if !out.iter().any(|o| o == f) {
+                        out.push(f.to_string());
+                    }
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
 pub fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
@@ -209,15 +381,41 @@ pub fn clip(s: &str, n: usize) -> String {
 
 pub fn save(s: &Session) -> anyhow::Result<()> {
     std::fs::create_dir_all(sessions_dir())?;
+    owner_only(&sessions_dir(), 0o700);
     let tmp = session_path(&s.id).with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(s)?)?;
+    let text = crate::seal::redact(&serde_json::to_string(s)?);
+    let bytes = match crate::seal::key() {
+        Some(k) => crate::seal::seal(&k, text.as_bytes()).ok_or_else(|| anyhow::anyhow!("could not seal the transcript"))?,
+        None => text.into_bytes(),
+    };
+    std::fs::write(&tmp, bytes)?;
+    owner_only(&tmp, 0o600);
     std::fs::rename(tmp, session_path(&s.id))?;
     Ok(())
 }
 
+/// Reads a session file, sealed or plain (older files are plain until they're saved again).
+fn read_session(bytes: &[u8]) -> anyhow::Result<Session> {
+    if crate::seal::is_sealed(bytes) {
+        let key = crate::seal::key().ok_or_else(|| anyhow::anyhow!("this session is sealed and the keychain key can't be read"))?;
+        let plain = crate::seal::open(&key, bytes).ok_or_else(|| anyhow::anyhow!("this session can't be opened: wrong key, or the file was changed"))?;
+        Ok(serde_json::from_slice(&plain)?)
+    } else {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+}
+
+#[cfg(unix)]
+fn owner_only(p: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
+}
+
+#[cfg(not(unix))]
+fn owner_only(_: &std::path::Path, _: u32) {}
+
 pub fn load(id: &str) -> anyhow::Result<Session> {
-    let bytes = std::fs::read(session_path(id))?;
-    Ok(serde_json::from_slice(&bytes)?)
+    read_session(&std::fs::read(session_path(id))?)
 }
 
 pub fn delete(id: &str) -> anyhow::Result<()> {
@@ -234,14 +432,20 @@ pub fn list() -> Vec<SessionSummary> {
                 continue;
             }
             if let Ok(bytes) = std::fs::read(&p) {
-                if let Ok(s) = serde_json::from_slice::<Session>(&bytes) {
-                    out.push(s.summary());
+                if let Ok(s) = read_session(&bytes) {
+                    if !s.chat {
+                        out.push(s.summary());
+                    }
                 }
             }
         }
     }
     out.sort_by(|a, b| b.updated.cmp(&a.updated));
     out
+}
+
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 /// Runtime usage per account, kept apart from config so editing config never loses it.
@@ -253,6 +457,9 @@ pub struct AccountState {
     pub window_start: i64,
     pub window_tokens: u64,
     pub window_cost: f64,
+    /// Cost since local midnight, for the daily spend cap. `day` is the date it counts (`YYYY-MM-DD`).
+    pub day: String,
+    pub day_cost: f64,
     pub week_start: i64,
     pub week_tokens: u64,
     pub last_used: i64,
@@ -281,9 +488,19 @@ impl AccountState {
         }
     }
 
+    /// Cost recorded today (local time); zero if the last record was on an earlier day.
+    pub fn cost_today(&self) -> f64 {
+        if self.day == today() { self.day_cost } else { 0.0 }
+    }
+
     pub fn record(&mut self, tokens: u64, cost: f64) {
         let t = now();
         self.roll(t);
+        if self.day != today() {
+            self.day = today();
+            self.day_cost = 0.0;
+        }
+        self.day_cost += cost;
         self.window_tokens += tokens;
         self.window_cost += cost;
         self.week_tokens += tokens;
@@ -292,6 +509,13 @@ impl AccountState {
 
     pub fn is_limited(&self, t: i64) -> bool {
         matches!(self.limited_until, Some(u) if u > t)
+    }
+}
+
+impl RuntimeState {
+    /// What every account has spent today, in US dollars.
+    pub fn spent_today(&self) -> f64 {
+        self.accounts.values().map(|a| a.cost_today()).sum()
     }
 }
 
@@ -313,6 +537,9 @@ pub struct RuntimeState {
     /// Before several Codex accounts: the one account's state. Moved into `codex_accounts`.
     #[serde(default, skip_serializing)]
     pub codex: Option<AccountState>,
+    /// opencode's usage limit, kept like an account's. While it's limited, routee doesn't call opencode.
+    #[serde(default)]
+    pub opencode: AccountState,
 }
 
 fn state_path() -> PathBuf {
@@ -344,48 +571,80 @@ pub fn save_state(s: &RuntimeState) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn digest_leaves_out_thinking() {
-        let mut s = Session::new(String::new());
-        s.entries.push(Entry::User { text: "q".into(), ts: 0 });
+    fn sample() -> Session {
+        let mut s = Session::new("C:/p".into());
+        s.tasks = vec![Task { content: "wire the server".into(), status: "in_progress".into() }];
+        s.entries.push(Entry::User { text: "add a retry to the fetch".into(), ts: 0 });
         s.entries.push(Entry::Thinking { text: "secret musing".into(), provider: "m".into() });
-        s.entries.push(Entry::Assistant { text: "a".into(), provider: "m".into() });
-        let d = s.digest(10_000);
-        assert!(d.contains("USER: q") && d.contains("ASSISTANT: a"));
-        assert!(!d.contains("musing"));
+        s.entries.push(Entry::ToolUse { id: "1".into(), name: "Edit".into(), input: serde_json::json!({"file_path": "src/net.rs"}), subagent: false });
+        s.entries.push(Entry::ToolUse { id: "2".into(), name: "Edit".into(), input: serde_json::json!({"file_path": "src/net.rs"}), subagent: false });
+        s.entries.push(Entry::ToolUse { id: "3".into(), name: "Read".into(), input: serde_json::json!({"file_path": "src/other.rs"}), subagent: false });
+        s.entries.push(Entry::Assistant {
+            text: "I chose exponential backoff instead of a fixed delay.
+Should the cap be 30s?
+Done, retries are in.".into(),
+            provider: "m".into(),
+        });
+        s.entries.push(Entry::User { text: "now the next thing".into(), ts: 1 });
+        s
     }
 
     #[test]
-    fn old_codex_state_moves_to_the_default_account() {
-        let mut s: RuntimeState = serde_json::from_str(r#"{"codex":{"limited_until":1900000000,"last_error":"limit"}}"#).unwrap();
-        migrate_state(&mut s);
-        assert_eq!(s.codex_accounts["default"].limited_until, Some(1_900_000_000));
-        let out = serde_json::to_string(&s).unwrap();
-        assert!(!out.contains("\"codex\":"), "the old field isn't written back");
+    fn handoff_is_semantic_not_a_transcript() {
+        let s = sample();
+        let h = s.handoff_before_request(10_000);
+        assert!(h.contains("[~] wire the server"), "{h}");
+        assert!(h.contains("- src/net.rs"), "{h}");
+        assert_eq!(h.matches("src/net.rs").count(), 1, "files are listed once: {h}");
+        assert!(!h.contains("other.rs"), "reads aren't changes: {h}");
+        assert!(h.contains("exponential backoff instead of a fixed delay"), "{h}");
+        assert!(h.contains("Should the cap be 30s?"), "{h}");
+        assert!(h.contains("Last result:"), "{h}");
+        assert!(!h.contains("secret musing"), "thinking stays private: {h}");
+        assert!(!h.contains("now the next thing"), "the current request is sent separately: {h}");
+        assert!(!h.contains("ASSISTANT:") && !h.contains("USER:"), "{h}");
     }
 
     #[test]
-    fn work_since_last_request_sees_tools_and_replies_only() {
-        let mut s = Session::new(".".into());
-        s.entries.push(Entry::User { text: "a".into(), ts: 0 });
-        s.entries.push(Entry::Assistant { text: "done".into(), provider: "x".into() });
-        s.entries.push(Entry::User { text: "b".into(), ts: 0 });
-        s.entries.push(Entry::Notice { level: "warn".into(), text: "limit".into() });
-        assert!(!s.work_since_last_request());
-        s.entries.push(Entry::ToolUse { id: "1".into(), name: "Bash".into(), input: serde_json::json!({}), subagent: false });
-        assert!(s.work_since_last_request());
+    fn handoff_range_covers_only_what_was_missed() {
+        let s = sample();
+        assert_eq!(s.handoff_range(7, 7, 10_000), "");
+        let h = s.handoff_range(6, 7, 10_000);
+        assert!(h.contains("now the next thing") && !h.contains("src/net.rs"), "{h}");
     }
 
     #[test]
-    fn digest_keeps_most_recent_lines() {
-        let mut s = Session::new(".".into());
-        for i in 0..50 {
-            s.entries.push(Entry::User { text: format!("message number {i}"), ts: 0 });
-        }
-        let d = s.digest(200);
-        assert!(d.contains("message number 49"));
-        assert!(!d.contains("message number 0\n"));
-        assert!(d.len() <= 200);
+    fn handoff_keeps_the_end_when_it_must_shrink() {
+        let h = sample().handoff_before_request(300);
+        assert!(h.contains("Last result:"), "{h}");
+        assert!(h.len() <= 300 || !h.contains("Task list"), "{h}");
+    }
+
+    #[test]
+    fn changing_folder_starts_the_runners_fresh_but_keeps_the_conversation() {
+        let mut s = Session::new("C:/old".into());
+        s.claude_session_id = Some("thread".into());
+        s.claude_account = Some("a".into());
+        s.codex_thread = Some("t".into());
+        s.codex_sandbox = Some("workspace-write".into());
+        s.codex_account = Some("default".into());
+        s.checkpoints.push(Checkpoint { entry: 0, commit: "deadbeef".into(), ts: 0 });
+        s.seen.insert("claude".into(), 12);
+        s.entries.push(Entry::User { text: "keep me".into(), ts: 0 });
+        let updated = s.updated;
+        s.set_folder("C:/new".into());
+        assert_eq!(s.cwd, "C:/new");
+        assert_eq!(s.entries.len(), 1);
+        assert!(s.claude_session_id.is_none() && s.claude_account.is_none());
+        assert!(s.codex_thread.is_none() && s.codex_sandbox.is_none() && s.codex_account.is_none());
+        assert!(s.checkpoints.is_empty());
+        // Runners have "seen" nothing, so the next turn hands them the whole conversation.
+        assert_eq!(s.seen["claude"], 0);
+        assert!(s.updated >= updated);
+        // Pointing at the same folder changes nothing.
+        s.seen.insert("claude".into(), 3);
+        s.set_folder("C:/new".into());
+        assert_eq!(s.seen["claude"], 3);
     }
 
     #[test]
@@ -401,5 +660,21 @@ mod tests {
         assert!(a.is_limited(50));
         a.roll(101);
         assert!(!a.is_limited(101));
+    }
+
+    #[test]
+    fn the_day_cost_adds_up_and_resets_on_a_new_day() {
+        let mut a = AccountState::default();
+        a.record(10, 0.25);
+        a.record(10, 0.5);
+        assert!((a.cost_today() - 0.75).abs() < 1e-9);
+        a.day = "2000-01-01".into();
+        assert_eq!(a.cost_today(), 0.0);
+        a.record(1, 0.1);
+        assert!((a.cost_today() - 0.1).abs() < 1e-9);
+        let mut st = RuntimeState::default();
+        st.accounts.insert("a".into(), a.clone());
+        st.accounts.insert("b".into(), a);
+        assert!((st.spent_today() - 0.2).abs() < 1e-9);
     }
 }

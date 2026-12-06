@@ -43,8 +43,9 @@ pub struct Config {
     /// Project folders the user trusts (canonical paths; each covers its subfolders). Only
     /// routee's trust commands change this; see `trust.rs`.
     pub trusted_folders: Vec<String>,
-    /// Show the models' thinking in sessions and chats, where the runner gives it out (Claude
-    /// Code and Anthropic APIs: summaries; OpenAI-compatible APIs: reasoning text).
+    /// Show the models' thinking in sessions, where the runner gives it out (Claude
+    /// Code and Anthropic APIs: summaries; OpenAI-compatible APIs: reasoning text). Thinking is
+    /// always recorded; this only decides whether the UI shows it.
     pub show_thinking: bool,
     /// The phone companion app (docs/phone.md). Only the phone commands change this.
     pub phone: PhoneConfig,
@@ -282,7 +283,6 @@ pub struct FailoverPolicy {
     /// Switch before the next turn once the estimated window usage passes this percentage (0 = off).
     pub switch_early_pct: u8,
     pub carry_context: bool,
-    pub resume_tasks: bool,
     pub opencode_fallback: bool,
     /// "priority" (config order), "round-robin" or "least-used".
     pub order: String,
@@ -301,7 +301,6 @@ impl Default for FailoverPolicy {
             auto_switch: true,
             switch_early_pct: 95,
             carry_context: true,
-            resume_tasks: true,
             opencode_fallback: true,
             order: "priority".into(),
             cooldown_minutes: 60,
@@ -513,11 +512,20 @@ pub struct SafetyConfig {
     pub allow_opencode_downgrade: bool,
     /// Case-insensitive regexes that mark a turn as refused.
     pub refusal_patterns: Vec<String>,
+    /// Most one Claude turn may spend, in US dollars (0 = no limit). Passed to Claude Code as
+    /// `--max-budget-usd`, so it stops the turn itself.
+    pub max_turn_usd: f64,
+    /// Most routee may spend in a day across every account, in US dollars (0 = no limit). A new
+    /// turn is refused once the day's reported cost reaches it. Only providers that report a
+    /// cost count (Claude does; routee's API loop and opencode report none yet).
+    pub max_day_usd: f64,
 }
 
 impl Default for SafetyConfig {
     fn default() -> Self {
         Self {
+            max_turn_usd: 0.0,
+            max_day_usd: 0.0,
             fallback_on_refusal: true,
             allow_opencode_downgrade: true,
             refusal_patterns: vec![

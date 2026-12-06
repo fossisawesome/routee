@@ -20,12 +20,13 @@ export function install() {
   // decisions read routee.routes, and the session view opens routee.session.
   // logRoute appends, so the newest decision is last.
   localStorage.setItem("routee.routes", JSON.stringify([...f.routes].sort((x, y) => x.ts - y.ts)));
-  const first = f.sessions.find((s) => !s.chat);
+  const first = f.sessions[0];
   if (first) localStorage.setItem("routee.session", first.id);
   else localStorage.removeItem("routee.session");
-  localStorage.removeItem("routee.chat");
 
   mockIPC((cmd, args) => handle(f, mode, cmd, (args ?? {}) as Record<string, any>), { shouldMockEvents: true });
+  // For poking the UI from the console or a test script: __routeeEmit({ type: "busy", ... }).
+  (window as any).__routeeEmit = (e: unknown) => emit(EVENT, e);
   document.addEventListener("DOMContentLoaded", () => toggle(mode, f));
   if (document.readyState !== "loading") toggle(mode, f);
 }
@@ -58,22 +59,34 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
     case "save_judge_prompt": f.judgePrompt = a.text || "default judge prompt"; return null;
 
     // ---------- sessions ----------
-    case "list_sessions": return sessions.map(summary);
+    // The demo shows every session status icon once.
+    case "list_sessions": return sessions.map(summary).map((s, i) => (mode === "demo" ? { ...s, status: ["", "running", "waiting", "question", "error"][i] ?? "" } : s));
     case "get_session": {
       const s = find(a.id);
       if (!s) throw `no session ${a.id}`;
       return clone(s);
     }
-    case "new_session":
-    case "new_chat": {
+    case "new_session": {
       const t = Math.floor(Date.now() / 1000);
-      const s: Session = { id: `new${t}`, title: cmd === "new_chat" ? "new chat" : "new session", cwd: a.cwd ?? "", created: t, updated: t, claude_session_id: null, claude_account: null, entries: [], tasks: [], context_tokens: 0, chat: cmd === "new_chat" };
+      const s: Session = { id: `new${t}`, title: "new session", cwd: a.cwd ?? "", created: t, updated: t, claude_session_id: null, claude_account: null, entries: [], tasks: [], context_tokens: 0 };
       sessions.unshift(s);
+      return clone(s);
+    }
+    case "set_session_cwd": {
+      const s = find(a.id);
+      if (!s) throw `no session ${a.id}`;
+      s.cwd = a.cwd;
+      s.updated = Math.floor(Date.now() / 1000);
       return clone(s);
     }
     case "delete_session": f.sessions = sessions.filter((s) => s.id !== a.id); return null;
     case "is_busy": return false;
-    case "send_prompt":
+    case "send_prompt": return false;
+    case "queued_prompts": return [];
+    case "unqueue_prompt": return false;
+    case "take_returned": return [];
+    case "claude_commands": return ["compact", "context", "simplify", "code-review", "init"];
+    case "new_window": return null;
     case "stop_turn":
     case "respond_permission":
       return null;

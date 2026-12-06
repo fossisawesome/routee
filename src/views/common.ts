@@ -42,12 +42,27 @@ export function thinkingEl(text: string) {
     h("div", { class: "thinking-body" }, text.trim()));
 }
 
-/** Thinking as it streams in, shown open; replaced by `thinkingEl` when the block is done. */
+/** Thinking as it streams in: open, but foldable like a finished block. Replaced by
+ * `thinkingEl` when the block is done (folded, or open if the user left this one open). */
 export function liveThinkingEl() {
-  return h("div", { class: "msg-thinking live" }, span("dim", "◇ thinking…"), h("div", { class: "thinking-body" }));
+  const el: HTMLDetailsElement = h("details", { class: "msg-thinking live", open: true },
+    h("summary", {
+      // Only the user's own clicks count (the toggle event also fires for the initial open).
+      onclick: () => setTimeout(() => (el.dataset.touched = el.open ? "open" : "closed")),
+    }, span("dim", "◇ thinking…")),
+    h("div", { class: "thinking-body" }));
+  return el;
 }
 
-/** The composer button that turns thinking on and off (saved in config, for sessions and chats alike). */
+/** Swaps a live thinking block for the finished one, keeping it open if the user opened it. */
+export function finishThinking(live: HTMLElement, text: string) {
+  if (!text.trim()) return live.remove();
+  const done = thinkingEl(text);
+  if (live.dataset.touched === "open") done.setAttribute("open", "");
+  live.replaceWith(done);
+}
+
+/** The composer button that turns thinking on and off (saved in config). */
 export function thinkingButton() {
   const b = h("button", {
     class: "mode-btn",

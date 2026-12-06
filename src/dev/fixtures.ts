@@ -56,7 +56,7 @@ const BUILTIN: Theme[] = [
 ];
 
 function model(id: string, alias: string, provider: string, level: ModelEntry["level"], extra: Partial<ModelEntry> = {}): ModelEntry {
-  return { id, alias, provider, level, free: false, enabled: true, pinned: false, level_by: "judge", level_note: "", unlisted: false, ...extra };
+  return { id, alias, provider, level, free: false, enabled: true, pinned: false, level_by: "judge", level_note: "", unlisted: false, efforts: [], ...extra };
 }
 
 const DEMO_CATALOG: ModelEntry[] = [
@@ -77,7 +77,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     default_cwd: "C:/Users/sam/projects/shop-api",
     theme: "ember",
     accounts: [],
-    failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, resume_tasks: true, opencode_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
+    failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, opencode_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
     router: {
       enabled: true, judge_enabled: true, judge_model: "opencode/qwen-free", judge_timeout_ms: 8000, skip_short_chars: 24,
       bias: 0.5, prefer_free: true, learn_from_overrides: true, ask_when_unclear: true, unclear_threshold: 0.7,
@@ -91,7 +91,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     skills: { disabled: [], autoload: ["review"] },
     compact: { enabled: true, threshold_tokens: 140000 },
     optimize: { enabled: false, compress_prompts: true, terse_replies: false },
-    safety: { fallback_on_refusal: true, allow_opencode_downgrade: false, refusal_patterns: [] },
+    safety: { fallback_on_refusal: true, allow_opencode_downgrade: false, refusal_patterns: [], max_turn_usd: 0, max_day_usd: 0 },
     limit_patterns: [],
     providers: [
       provider("anthropic", "anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY"),
@@ -140,13 +140,13 @@ function skill(name: string, description: string, source = "routee"): Skill {
 }
 
 function summary(s: Session): SessionSummary {
-  return { id: s.id, title: s.title, cwd: s.cwd, updated: s.updated, open_tasks: s.tasks.filter((t) => t.status !== "completed").length, chat: s.chat };
+  return { id: s.id, title: s.title, cwd: s.cwd, updated: s.updated, open_tasks: s.tasks.filter((t) => t.status !== "completed").length, status: "" };
 }
 
 function session(id: string, title: string, cwd: string, updated: number, entries: Entry[], extra: Partial<Session> = {}): Session {
   return {
     id, title, cwd, created: updated - 3600, updated, claude_session_id: null, claude_account: null,
-    entries, tasks: [], context_tokens: 31000, chat: false, ...extra,
+    entries, tasks: [], context_tokens: 31000, ...extra,
   };
 }
 
@@ -168,7 +168,7 @@ function phone(over: Partial<PhoneStatus> = {}): PhoneStatus {
     speech: {
       state: "ready", problem: null, auto_stt: "parakeet", downloading: false, download_error: null,
       models: [
-        { id: "parakeet-tdt-0.6b-v2-int8", label: "Parakeet TDT 0.6B v2 (int8)", bytes: 661_288_526, installed: true, needed: true, done: null },
+        { id: "parakeet-tdt-0.6b-ultra-int8", label: "Parakeet TDT 0.6B Ultra (int8)", bytes: 670_576_835, installed: true, needed: true, done: null },
         { id: "piper-lessac-medium-int8", label: "Piper Lessac", bytes: 63_500_000, installed: true, needed: true, done: null },
       ],
     },
@@ -226,7 +226,7 @@ function demo(): Fixture {
     session("c1", "naming ideas for the CLI", "", t - DAY, [
       { kind: "user", text: "naming ideas for a CLI that routes prompts", ts: t - DAY },
       { kind: "assistant", text: "routee, switchboard, relay, dispatch.", provider: "claude" },
-    ], { chat: true }),
+    ]),
   ];
   const cfg = baseConfig(DEMO_CATALOG);
   return {
@@ -384,7 +384,7 @@ function worst(): Fixture {
   sessions.push(session("wc1", "Paramètres de confidentialité et de sécurité: reformuler l'écran", "", t - 400 * DAY, [
     { kind: "user", text: "Paramètres de confidentialité et de sécurité", ts: t - 400 * DAY },
     { kind: "assistant", text: "Ok.", provider: "anthropic" },
-  ], { chat: true }));
+  ]));
 
   const limitedUntil = t + 4 * 3600 + 59 * 60;
   return {
@@ -434,7 +434,7 @@ function worst(): Fixture {
         state: "failed", problem: "onnxruntime: LoadLibraryExW failed for C:/Users/Łukasz Żółkiewski-Brzęczyszczykiewicz/.routee/phone/models/kokoro-int8-en/model.onnx (error 126: The specified module could not be found.)",
         auto_stt: "parakeet", downloading: true, download_error: null,
         models: [
-          { id: "parakeet-tdt-0.6b-v2-int8", label: "Parakeet TDT 0.6B v2 (int8)", bytes: 661_288_526, installed: false, needed: true, done: 1_284_000 },
+          { id: "parakeet-tdt-0.6b-ultra-int8", label: "Parakeet TDT 0.6B Ultra (int8)", bytes: 670_576_835, installed: false, needed: true, done: 1_284_000 },
           { id: "kokoro-int8-en", label: "Kokoro int8 (en)", bytes: 99_999, installed: true, needed: true, done: null },
           { id: "whisper-base.en", label: "Whisper base.en", bytes: 148_000_000, installed: true, needed: false, done: null },
         ],
@@ -551,7 +551,7 @@ function huge(): Fixture {
     tasks: Array.from({ length: 200 }, (_, i) => ({ content: `task ${i + 1}`, status: i < 50 ? "completed" : "pending" })),
     context_tokens: 198_000,
   })];
-  for (let i = 1; i < 500; i++) d.sessions.push(session(`h${i}`, `session ${i}`, "C:/Users/sam/projects/shop-api", t - i * 3600, [], { chat: i % 5 === 0 }));
+  for (let i = 1; i < 500; i++) d.sessions.push(session(`h${i}`, `session ${i}`, "C:/Users/sam/projects/shop-api", t - i * 3600, []));
   d.skills = Array.from({ length: 120 }, (_, i) => skill(`skill-${i + 1}`, "Does one thing well."));
   d.phone = phone({ devices: Array.from({ length: 30 }, (_, i) => ({ id: `d${i}`, name: `Phone ${i + 1}`, paired_at: t - i * DAY, last_seen: t - i * 3600, connected: i < 3, unlocked: false })) });
   d.design.canvas = {

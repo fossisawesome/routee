@@ -5,7 +5,6 @@ import { bar, box, clear, h, kfmt, span, toast } from "./dom";
 import { MODES, store } from "./state";
 import { applyTheme } from "./theme";
 import { AccountsView } from "./views/accounts";
-import { ChatView } from "./views/chat";
 import { DesignView } from "./views/design";
 import { ExtensionsView } from "./views/extensions";
 import { PhoneView } from "./views/phone";
@@ -13,7 +12,7 @@ import { logRoute, RouterView } from "./views/router";
 import { SessionView } from "./views/session";
 import { ThemesView } from "./views/themes";
 
-type ViewId = "session" | "accounts" | "router" | "extensions" | "design" | "themes" | "chat" | "phone";
+type ViewId = "session" | "accounts" | "router" | "extensions" | "design" | "themes" | "phone";
 const TABS: { id: ViewId; label: string; key: string }[] = [
   { id: "session", label: "session", key: "1" },
   { id: "accounts", label: "accounts", key: "2" },
@@ -21,8 +20,7 @@ const TABS: { id: ViewId; label: string; key: string }[] = [
   { id: "extensions", label: "mcp & skills", key: "4" },
   { id: "design", label: "design", key: "5" },
   { id: "themes", label: "themes", key: "6" },
-  { id: "chat", label: "chat", key: "7" },
-  { id: "phone", label: "phone", key: "8" },
+  { id: "phone", label: "phone", key: "7" },
 ];
 
 let active: ViewId = "session";
@@ -34,9 +32,7 @@ const status = h("footer", { class: "statusbar" });
 const lastPrompt = new Map<string, string>();
 
 const session = new SessionView((v) => show(v as ViewId));
-const chat = new ChatView();
 const views = {
-  chat,
   session,
   accounts: new AccountsView(),
   router: new RouterView(),
@@ -53,7 +49,6 @@ function show(id: ViewId) {
   views[id].show();
   renderTabs();
   if (id === "session") session.focus();
-  if (id === "chat") chat.focus();
 }
 
 function renderTabs() {
@@ -130,6 +125,7 @@ function showPermission() {
         allowBtn,
         h("button", { class: "btn primary", onclick: () => answer(true, true) }, `always allow ${p.tool_name}  a`),
         h("button", { class: "btn danger", onclick: () => answer(false) }, "deny  n"),
+        h("button", { class: "btn", title: "Deny and stop the whole turn", onclick: () => { answer(false); api.stopTurn(p.session_id); } }, "deny & stop  esc"),
         span("spacer"), queue.length > 1 ? span("dim", `${queue.length - 1} more waiting`) : null)));
   overlay.addEventListener("keydown", (e) => {
     e.stopPropagation();
@@ -138,6 +134,8 @@ function showPermission() {
     // Answering refocuses the prompt; without this the key would be typed into it.
     e.preventDefault();
     answer(pick[0], pick[1]);
+    // Esc means stop, as everywhere else: deny this, and end the turn rather than let it carry on.
+    if (e.key === "Escape") api.stopTurn(p.session_id);
   });
   document.body.appendChild(overlay);
   allowBtn.focus();
@@ -152,7 +150,6 @@ function closePermission(id: string) {
   }
   showPermission();
   if (!overlay && active === "session") session.focus();
-  if (!overlay && active === "chat") chat.focus();
 }
 
 // ---------- command palette ----------
@@ -162,7 +159,7 @@ function openPalette() {
   const cmds: { label: string; hint: string; run: () => void }[] = [
     ...TABS.map((t) => ({ label: `go to ${t.label}`, hint: `^${t.key}`, run: () => show(t.id) })),
     { label: "new session", hint: "^n", run: () => { show("session"); session.newSession(); } },
-    { label: "new chat", hint: "", run: async () => { show("chat"); await chat.newChat(); } },
+    { label: "new window", hint: "^⇧n", run: () => api.newWindow().catch((e) => toast(String(e), "err")) },
     ...MODES.map((m) => ({ label: `mode: ${m.label}`, hint: "⇧tab", run: () => store.setMode(m.id) })),
     ...store.themes.map((t) => ({ label: `theme: ${t.name}`, hint: "", run: async () => { applyTheme(t); await api.setTheme(t.name); store.config.theme = t.name; renderChrome(); } })),
     { label: "toggle router", hint: "", run: () => store.saveConfig((c) => (c.router.enabled = !c.router.enabled)) },
@@ -205,9 +202,11 @@ function onEvent(e: UiEvent) {
     case "permission":
       queue.push(e);
       showPermission();
+      session.refreshSoon();
       return;
     case "permission_resolved":
       if (queue.some((q) => q.request_id === e.request_id)) closePermission(e.request_id);
+      session.refreshSoon();
       return;
     case "accounts":
       store.refreshAccounts();
@@ -228,7 +227,9 @@ function onEvent(e: UiEvent) {
       api.getConfig().then((c) => {
         store.config = c;
         store.notify();
-        if (active === "router") views.router.render();
+        // Only engine changes (a re-rank) re-render: a save from the router tab itself would
+        // otherwise rebuild the form under the cursor.
+        if (active === "router" && e.summary) views.router.render();
         if (e.summary) toast(`catalog · ${e.summary}`, "ok");
       });
       return;
@@ -236,7 +237,6 @@ function onEvent(e: UiEvent) {
   if (e.type === "entry" && e.entry.kind === "user") lastPrompt.set(e.session_id, e.entry.text);
   if (e.type === "entry" && e.entry.kind === "route") logRoute(e.entry.decision, lastPrompt.get(e.session_id) ?? "");
   session.onEvent(e);
-  chat.onEvent(e);
   if (e.type === "busy" && e.session_id === session.current?.id) views.design.setBusy(e.busy);
   if (e.type === "busy" && !e.busy) views.design.onEvent();
   if (e.type === "busy") renderChrome();
@@ -246,12 +246,12 @@ document.addEventListener("keydown", (e) => {
   if (overlay) return;
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
+  if (mod && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); api.newWindow().catch((er) => toast(String(er), "err")); return; }
   if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); show("session"); session.newSession(); return; }
   const tab = TABS.find((t) => t.key === e.key);
   if (mod && tab) { e.preventDefault(); show(tab.id); return; }
   if (e.key === "Escape") {
-    if (active === "chat") chat.stop();
-    else if (active !== "session") show("session");
+    if (active !== "session") show("session");
     else session.stop();
   }
   if (e.key === "Tab" && e.shiftKey && active === "session") { e.preventDefault(); store.cycleMode(); }
@@ -278,6 +278,19 @@ async function boot() {
   renderChrome();
   show("session");
   await subscribe(onEvent);
+  // Prompts handed back from a queue while this window was in the background come back on focus.
+  window.addEventListener("focus", () => {
+    if (active === "session") session.takeReturned();
+  });
+  // Files dropped on the window attach to the next prompt of the view that's showing.
+  // (Not in the browser dev mock, which has no real window.)
+  if ((window as any).__TAURI_INTERNALS__?.metadata?.currentWindow) {
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    await getCurrentWebview().onDragDropEvent((ev) => {
+      if (ev.payload.type !== "drop" || !ev.payload.paths.length) return;
+      if (active === "session") session.attach(ev.payload.paths);
+    }).catch((e) => console.warn("routee: no drag and drop:", e));
+  }
 }
 
 boot().catch((e) => toast(String(e), "err"));

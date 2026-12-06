@@ -6,6 +6,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # New advisories appear without a commit, so the audit job also runs weekly.
+    - cron: "17 5 * * 1"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -120,3 +123,40 @@ jobs:
         with:
           name: android-lint-report
           path: android/app/build/reports/lint-results-debug.html
+
+  audit:
+    # Dependency auditing and a software bill of materials (docs: security spec, "Releases").
+    # Vulnerabilities in any lockfile fail the job; "unmaintained" notices only warn.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: cargo install cargo-audit cargo-cyclonedx --locked
+      - name: cargo audit
+        run: |
+          for crate in src-tauri phone-core phone-android relay-proto relay; do
+            echo "::group::$crate"
+            (cd "$crate" && cargo audit)
+            echo "::endgroup::"
+          done
+      - run: npm ci
+      - name: npm audit
+        run: npm audit --audit-level=high
+      - name: Software bill of materials
+        run: |
+          mkdir -p sbom
+          for crate in src-tauri phone-core phone-android relay-proto relay; do
+            (cd "$crate" && cargo cyclonedx --format json --override-filename "../sbom/$crate")
+          done
+          npm sbom --sbom-format cyclonedx > sbom/npm.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom/

@@ -83,7 +83,24 @@ struct Conn {
     subscribed: bool,
     /// The session whose transcript the app shows, and how many of its entries it has.
     watching: Option<(String, usize)>,
+    /// The text chat with the assistant: a call without audio ([`Lane::Text`]).
+    chat: Option<Call>,
+    /// When the chat was last used; an idle one is closed (and its warm Claude with it).
+    chat_used: Instant,
 }
+
+/// Where a conversation runs: the voice call, or the app's text chat. Both use [`Call`]; the
+/// text lane turns speech into [`Msg::ChatReply`] and counts it as heard at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+    Voice,
+    Text,
+}
+
+/// A text chat with nothing said for this long is closed.
+const CHAT_IDLE: Duration = Duration::from_secs(10 * 60);
+/// Longest chat message, in characters.
+const CHAT_CHARS: usize = 4_000;
 
 impl Conn {
     /// Sends a message. Speech goes through routee's voice when it has one; stopping cuts it.
@@ -523,7 +540,7 @@ impl Phone {
             let mut rt = self.rt.lock().unwrap();
             rt.next_gen += 1;
             let gen = rt.next_gen;
-            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, subscribed: false, watching: None };
+            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, subscribed: false, watching: None, chat: None, chat_used: Instant::now() };
             // The same phone reconnecting replaces its old link.
             if let Some(old) = rt.conns.insert(device_id.clone(), conn) {
                 old.kill.notify_one();
@@ -769,6 +786,7 @@ impl Phone {
                 }
             }
             Msg::Watch { session_id } => self.watch(device_id, session_id),
+            Msg::Chat { req, text } => self.on_chat(device_id, req, text),
             m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Decide { .. }) => {
                 let reply = {
                     let rt = self.rt.lock().unwrap();
@@ -789,6 +807,38 @@ impl Phone {
 
     /// Runs `f` on this phone's call, then sends what it produced. None when there's no call.
     fn with_call<R>(&self, device_id: &str, f: impl FnOnce(&mut Call, &PhoneState, &mut Vec<Msg>) -> R) -> Option<R> {
+        self.with_lane(device_id, Lane::Voice, f)
+    }
+
+    /// Runs `f` on the text chat, and sends what it said as chat replies. Each counts as heard
+    /// at once (nothing plays), so an answer typed after a read-back is taken.
+    fn with_chat<R>(&self, device_id: &str, f: impl FnOnce(&mut Call, &PhoneState, &mut Vec<Msg>) -> R) -> Option<R> {
+        let mut out = vec![];
+        let mut rt = self.rt.lock().unwrap();
+        let c = rt.conns.get_mut(device_id)?;
+        let unlocked = c.unlocked;
+        let seen = c.seen.clone();
+        let call = c.chat.as_mut()?;
+        let r = f(call, &PhoneState { unlocked, seen: &seen }, &mut out);
+        let (replies, said) = chat_replies(&out);
+        let mut bye = false;
+        for id in said {
+            bye |= call.spoken(id, Instant::now());
+        }
+        c.chat_used = Instant::now();
+        if bye {
+            c.chat = None;
+        }
+        for text in replies {
+            c.post(Msg::ChatReply { text });
+        }
+        Some(r)
+    }
+
+    fn with_lane<R>(&self, device_id: &str, lane: Lane, f: impl FnOnce(&mut Call, &PhoneState, &mut Vec<Msg>) -> R) -> Option<R> {
+        if lane == Lane::Text {
+            return self.with_chat(device_id, f);
+        }
         let mut out = vec![];
         let mut new_lines: Vec<call::CallLine> = vec![];
         let call_id;
@@ -880,11 +930,40 @@ impl Phone {
     /// the rest goes to the voice assistant when there is one. The model is asked off the lock
     /// and off the transcriber, so a "yes" or a "stop" said meanwhile is never held up.
     pub fn on_utterance(self: &Arc<Self>, device_id: &str, u: Utterance) {
+        self.converse(device_id, Lane::Voice, u)
+    }
+
+    /// A typed message for the assistant. The chat starts on the first one, with its own warm
+    /// assistant, and goes through the same rules as a call: read-backs, the phone unlocked to
+    /// send, approvals never here (they're in the app's list).
+    fn on_chat(self: &Arc<Self>, device_id: &str, req: u64, text: String) {
+        let text = text.trim().to_string();
+        if text.is_empty() || text.chars().count() > CHAT_CHARS {
+            self.send(device_id, Msg::Done { req, ok: false, message: "That message is empty or too long.".into(), session_id: None });
+            return;
+        }
+        let fresh = self.rt.lock().unwrap().conns.get(device_id).is_some_and(|c| c.chat.is_none());
+        if fresh {
+            // Started outside the lock: spawning the process takes a moment.
+            let brain = self.start_brain();
+            if let Some(c) = self.rt.lock().unwrap().conns.get_mut(device_id) {
+                if c.chat.is_none() {
+                    let mut call = Call::new(&format!("chat-{}", uuid::Uuid::new_v4()));
+                    call.brain = brain;
+                    c.chat = Some(call);
+                }
+                c.chat_used = Instant::now();
+            }
+        }
+        self.converse(device_id, Lane::Text, Utterance { text, confidence: 1.0, started: Instant::now() });
+    }
+
+    fn converse(self: &Arc<Self>, device_id: &str, lane: Lane, u: Utterance) {
         let engine = self.engine.clone();
         let model = assistant::conversation_model(&engine, &engine.cfg());
         let waiting = self.ringer.lock().unwrap().approvals().len();
         let asked = self
-            .with_call(device_id, |call, phone, out| {
+            .with_lane(device_id, lane, |call, phone, out| {
                 if call.heard(&u, phone, &mut |info, allow| resolve_from_phone(&engine, info, allow), out) {
                     return None;
                 }
@@ -926,7 +1005,7 @@ impl Phone {
             let answer = tokio::select! {
                 a = &mut ask => a,
                 _ = tokio::time::sleep(assistant::FILLER_AFTER) => {
-                    me.with_call(&dev, |call, _, out| if call.id == call_id { call.still_thinking(ticket, out) });
+                    me.with_lane(&dev, lane, |call, _, out| if call.id == call_id { call.still_thinking(ticket, out) });
                     ask.await
                 }
             };
@@ -935,7 +1014,7 @@ impl Phone {
                 eprintln!("phone assistant ({label}): {e}; the code rules decide instead");
             }
             let engine = me.engine.clone();
-            me.with_call(&dev, |call, phone, out| {
+            me.with_lane(&dev, lane, |call, phone, out| {
                 if call.id == call_id {
                     // A warm assistant that died is replaced by one-off questions.
                     if call.brain.as_ref().is_some_and(|b| !b.alive()) {
@@ -1085,6 +1164,137 @@ impl Phone {
         });
     }
 
+    /// Says how a turn went on the calls and chats that are waiting for it. For a turn that ran
+    /// on Claude, each call or chat that has a warm assistant gets the reply through it: one
+    /// Claude process per call, already running, so there's no start-up to wait for, and it
+    /// remembers what it said. Everything else (another provider's turn, a call with no warm
+    /// assistant) goes the old way, through a separate one-off question, so a reply never
+    /// reaches a provider its turn didn't already use.
+    async fn say_reply(self: &Arc<Self>, session_id: &str, reply: &TurnReply, following: Vec<(String, Lane)>) {
+        let claude_turn = reply.model.as_deref().is_some_and(|m| Engine::model_entry(&self.engine.cfg(), m).provider == "claude");
+        let mut cold: Vec<(String, Lane)> = vec![];
+        let mut warm = vec![];
+        for (id, lane) in following {
+            let brain = if claude_turn { self.with_lane(&id, lane, |call, _, _| call.brain.clone().filter(|b| b.alive())).flatten() } else { None };
+            match brain {
+                Some(b) => warm.push((id, lane, b)),
+                None => cold.push((id, lane)),
+            }
+        }
+        let mut tasks = vec![];
+        for (id, lane, brain) in warm {
+            let (me, sid, reply) = (self.clone(), session_id.to_string(), reply.clone());
+            tasks.push(spawn(async move { me.say_via_brain(&id, lane, &sid, &reply, &brain).await }));
+        }
+        if !cold.is_empty() {
+            self.say_reply_cold(session_id, reply, cold).await;
+        }
+        for t in tasks {
+            let _ = t.await;
+        }
+    }
+
+    /// One call's or chat's summary of a reply, written by that call's own warm assistant. On a
+    /// call it's spoken a sentence at a time as it is written (at most three sentences, about
+    /// 300 characters, and dropped if the caller talks over it); a chat gets it whole. An answer
+    /// that comes back as JSON (not the plain speech asked for), or no answer in time, becomes
+    /// code's summary instead.
+    async fn say_via_brain(self: &Arc<Self>, device_id: &str, lane: Lane, session_id: &str, reply: &TurnReply, brain: &Arc<Brain>) {
+        let input = brain.summary_input(&self.session_title(session_id), &reply.full);
+        let mut said: Vec<String> = vec![];
+        let asked = if lane == Lane::Voice {
+            let since = self.with_lane(device_id, lane, |c, _, _| c.heard_count()).unwrap_or(0);
+            let mut active = true;
+            let mut chars = 0usize;
+            let (me, dev, sid) = (self.clone(), device_id.to_string(), session_id.to_string());
+            let mut on_sentence = |s: String| -> bool {
+                // Plain speech was asked for. JSON means it answered as it does for a turn.
+                if said.is_empty() && s.trim_start().starts_with('{') {
+                    return false;
+                }
+                let Some(text) = assistant::speakable(&s) else { return true };
+                if said.len() >= 3 || chars > 300 {
+                    return false;
+                }
+                chars += text.len();
+                said.push(text.clone());
+                active = active && me.with_lane(&dev, lane, |c, _, out| c.reply_part(&sid, since, &text, true, out)).unwrap_or(false);
+                active
+            };
+            brain.ask_stream(&input, assistant::REPLY_TIMEOUT, &mut on_sentence).await
+        } else {
+            brain.ask(&input, assistant::REPLY_TIMEOUT).await
+        };
+        if let Err(e) = &asked {
+            eprintln!("phone reply summary (warm): {e}{}", if said.is_empty() { "; code made it instead" } else { "" });
+        }
+        let whole = match (&asked, lane) {
+            (Ok(text), Lane::Text) if !text.trim_start().starts_with('{') => assistant::speakable(text),
+            _ => None,
+        };
+        self.with_lane(device_id, lane, |call, _, out| match lane {
+            Lane::Voice if !said.is_empty() => call.reply_end(session_id),
+            Lane::Text if whole.is_some() => call.reply_ready(session_id, whole.as_deref().unwrap_or_default(), out),
+            _ => call.reply_ready(session_id, &reply.spoken, out),
+        });
+    }
+
+    /// The old way of saying how a turn went. On a call, the
+    /// summary is spoken a sentence at a time as the model writes it, so the first sentence is
+    /// heard about as soon as it exists instead of after the whole summary. It's the same text
+    /// that would have been spoken at once, with the same limits (three sentences, about 300
+    /// characters). If the caller talks over it, the rest is dropped. A chat gets the whole
+    /// summary in one message, and so does everything when no model writes the summary.
+    async fn say_reply_cold(self: &Arc<Self>, session_id: &str, reply: &TurnReply, following: Vec<(String, Lane)>) {
+        let model = reply.model.as_deref().and_then(|m| assistant::reply_model(&self.engine, &self.engine.cfg(), m));
+        let voice: Vec<String> = following.iter().filter(|(_, l)| *l == Lane::Voice).map(|(d, _)| d.clone()).collect();
+        let has_text = following.iter().any(|(_, l)| *l == Lane::Text);
+        let mut said: Vec<String> = vec![];
+        if let (Some(model), false) = (model.clone(), voice.is_empty()) {
+            let since: Vec<u64> = voice.iter().map(|d| self.with_lane(d, Lane::Voice, |c, _, _| c.heard_count()).unwrap_or(0)).collect();
+            let mut active = vec![true; voice.len()];
+            let mut chars = 0usize;
+            let me = self.clone();
+            let sid = session_id.to_string();
+            let mut on_sentence = |s: String| -> bool {
+                let Some(text) = assistant::speakable(&s) else { return true };
+                if said.len() >= 3 || chars > 300 {
+                    return false;
+                }
+                chars += text.len();
+                said.push(text.clone());
+                for (i, d) in voice.iter().enumerate() {
+                    if active[i] {
+                        active[i] = me.with_lane(d, Lane::Voice, |c, _, out| c.reply_part(&sid, since[i], &text, false, out)).unwrap_or(false);
+                    }
+                }
+                // Carry on while someone is still listening, or a chat needs the whole text.
+                has_text || active.iter().any(|a| *a)
+            };
+            let asked = self.engine.ask_stream(&model, assistant::REPLY_SYSTEM, &assistant::reply_input(&reply.full), assistant::REPLY_TIMEOUT, &mut on_sentence).await;
+            if let Err(e) = asked {
+                eprintln!("phone reply summary ({model}): {e}{}", if said.is_empty() { "; code made it instead" } else { "" });
+            }
+        } else if model.is_some() {
+            // Only chats: they get one message, like before.
+            let spoken = speak_reply(&self.engine, reply).await;
+            for (id, lane) in &following {
+                self.with_lane(id, *lane, |call, _, out| call.reply_ready(session_id, &spoken, out));
+            }
+            return;
+        }
+        // Nothing was streamed (no model, or it failed before a sentence): code's summary.
+        let fallback = if said.is_empty() { Some(reply.spoken.clone()) } else { None };
+        let whole = if said.is_empty() { reply.spoken.clone() } else { said.join(" ") };
+        for (id, lane) in following {
+            self.with_lane(&id, lane, |call, _, out| match (lane, &fallback) {
+                (Lane::Voice, None) => call.reply_end(session_id),
+                (Lane::Voice, Some(f)) => call.reply_ready(session_id, f, out),
+                (Lane::Text, _) => call.reply_ready(session_id, &whole, out),
+            });
+        }
+    }
+
     fn on_dial(self: &Arc<Self>, device_id: &str, call_id: &str) {
         let approvals = self.ringer.lock().unwrap().approvals();
         let sessions: Vec<String> = crate::store::list()
@@ -1159,21 +1369,16 @@ impl Phone {
             UiEvent::Busy { session_id, busy: false } => {
                 let flags = self.turns.lock().unwrap().remove(&session_id).unwrap_or_default();
                 let chat = self.engine.session(&session_id).map(|s| s.chat).unwrap_or(false);
-                // A call that sent this turn hears how it went, instead of a ring.
-                let following: Vec<String> = self.calls().into_iter().filter(|id| self.call_waits_on(id, &session_id)).collect();
+                // A call or chat that sent this turn hears how it went, instead of a ring.
+                let following = self.following(&session_id);
                 if !following.is_empty() {
                     let reply = turn_reply(&self.engine, &session_id);
-                    for id in &following {
-                        self.with_call(id, |call, _, out| call.turn_ended(&session_id, &reply.full, out));
+                    for (id, lane) in &following {
+                        self.with_lane(id, *lane, |call, _, out| call.turn_ended(&session_id, &reply.full, out));
                     }
                     self.callbacks.lock().unwrap().remove(&session_id);
                     let me = self.clone();
-                    spawn(async move {
-                        let spoken = speak_reply(&me.engine, &reply).await;
-                        for id in following {
-                            me.with_call(&id, |call, _, out| call.reply_ready(&session_id, &spoken, out));
-                        }
-                    });
+                    spawn(async move { me.say_reply(&session_id, &reply, following).await });
                     return;
                 }
                 let promised = self.callbacks.lock().unwrap().remove(&session_id);
@@ -1206,8 +1411,8 @@ impl Phone {
                     drop(turns);
                     self.ringer.lock().unwrap().mark_failed(&session_id, now, Duration::from_secs(10));
                     // A prompt from a call that never started (busy, refused…): say why.
-                    for id in self.calls().into_iter().filter(|id| self.call_waits_on(id, &session_id)) {
-                        self.with_call(&id, |call, _, out| call.turn_done(&session_id, &format!("That failed: {}", clip_words(&text, 30)), "", out));
+                    for (id, lane) in self.following(&session_id) {
+                        self.with_lane(&id, lane, |call, _, out| call.turn_done(&session_id, &format!("That failed: {}", clip_words(&text, 30)), "", out));
                     }
                 }
             }
@@ -1301,8 +1506,19 @@ impl Phone {
         }
     }
 
-    fn call_waits_on(&self, device_id: &str, session_id: &str) -> bool {
-        self.rt.lock().unwrap().conns.get(device_id).and_then(|c| c.call.as_ref()).is_some_and(|k| k.waiting_on(session_id))
+    /// The calls and chats waiting on a turn of `session_id`.
+    fn following(&self, session_id: &str) -> Vec<(String, Lane)> {
+        let rt = self.rt.lock().unwrap();
+        let mut out = vec![];
+        for (id, c) in rt.conns.iter() {
+            if c.call.as_ref().is_some_and(|k| k.waiting_on(session_id)) {
+                out.push((id.clone(), Lane::Voice));
+            }
+            if c.chat.as_ref().is_some_and(|k| k.waiting_on(session_id)) {
+                out.push((id.clone(), Lane::Text));
+            }
+        }
+        out
     }
 
     /// Phones with a call in progress.
@@ -1319,7 +1535,16 @@ impl Phone {
         if !cfg.enabled || self.rt.lock().unwrap().conns.is_empty() {
             return; // no phone to ring: don't use up the items' rings
         }
-        let idle = idle::idle();
+        // An idle chat closes, and its warm Claude with it.
+        for c in self.rt.lock().unwrap().conns.values_mut() {
+            if c.chat.is_some() && c.chat_used.elapsed() > CHAT_IDLE {
+                c.chat = None;
+            }
+        }
+        // A locked screen is away at once: raise the idle time to the away limit, so the ringer's
+        // own rules (unanswered timer, "seen" input) carry on unchanged.
+        let away_idle = Policy::from_config(&cfg).away_idle;
+        let idle = if idle::locked() { Some(idle::idle().map_or(away_idle, |d| d.max(away_idle))) } else { idle::idle() };
         let minute = {
             use chrono::Timelike;
             let t = chrono::Local::now();
@@ -1603,6 +1828,28 @@ fn touches_protected(tool: &str, input: &serde_json::Value) -> bool {
     })
 }
 
+/// What the text chat shows for what a [`Call`] produced, and the `Speak` ids it counts as
+/// heard. Speech becomes a reply. A prompt or job read back is shown whole when the read-back
+/// line doesn't carry it ("…on your screen. Go?"); a turn's reply and session lists are shown
+/// clipped. Approvals and the rest stay out.
+fn chat_replies(out: &[Msg]) -> (Vec<String>, Vec<u64>) {
+    let (mut replies, mut said) = (vec![], vec![]);
+    for m in out {
+        match m {
+            Msg::Speak { id, text, .. } => {
+                said.push(*id);
+                replies.push(text.clone());
+            }
+            Msg::Show { kind: ShowKind::Notice, body, .. } if body.chars().count() > 280 => replies.push(body.clone()),
+            Msg::Show { kind: ShowKind::Reply | ShowKind::Sessions, title, body, .. } if !body.trim().is_empty() => {
+                replies.push(format!("{title}:\n{}", crate::store::clip(body, CHAT_CHARS)));
+            }
+            _ => {}
+        }
+    }
+    (replies, said)
+}
+
 /// routee's side of [`remote::Desk`].
 struct RemoteDesk<'a> {
     engine: &'a Arc<Engine>,
@@ -1720,7 +1967,7 @@ impl talk::Talk for EngineTalk<'_> {
         // As the session view sends it: a failure that stops the turn starting is reported as
         // an error notice, which the call then says.
         spawn(async move {
-            if let Err(er) = engine.clone().send(sid.clone(), prompt, talk::engine_mode(&mode).to_string(), None).await {
+            if let Err(er) = engine.clone().send(sid.clone(), prompt, talk::engine_mode(&mode).to_string(), crate::engine::SendOpts::default()).await {
                 engine.emit(UiEvent::Entry { session_id: sid, entry: Entry::Notice { level: "err".into(), text: er.to_string() } });
             }
         });
@@ -1836,6 +2083,23 @@ fn summary(items: &[(RingItem, Option<ApprovalInfo>)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chat_shows_a_long_read_back_whole_and_leaves_approvals_out() {
+        let job = "x".repeat(300);
+        let mut call = Call::new("chat");
+        let mut out = vec![];
+        call.show(ShowKind::Notice, "run this job?", &job, &mut out);
+        call.say("A job for my workspace, as on your screen. Go?", &mut out);
+        out.push(Msg::Approval { call_id: "chat".into(), request_id: "r".into(), tool_name: "Bash".into(), spoken: "s".into(), detail: "d".into(), flags: vec![] });
+        let (replies, said) = chat_replies(&out);
+        assert_eq!(replies, [job.clone(), "A job for my workspace, as on your screen. Go?".to_string()]);
+        assert_eq!(said, [1]);
+        // A short one is in the read-back line already.
+        let mut out = vec![];
+        call.show(ShowKind::Notice, "send this?", "run the tests", &mut out);
+        assert!(chat_replies(&out).0.is_empty());
+    }
     use serde_json::json;
 
     #[test]

@@ -111,6 +111,17 @@ object Phone : LinkListener {
     fun unwatch(w: () -> Unit) = watchers.remove(w)
     private fun changed() = main.post { watchers.forEach { it() } }
 
+    /** Where the call's sound can go now (empty with no call, or before Telecom says). */
+    val audioRoutes: List<CallService.RouteeConnection.Route> get() = connection?.routes.orEmpty()
+
+    /** Telecom reported a new list of routes, or a new current one. */
+    fun audioRoutesChanged() = changed()
+
+    /** The caller picked a place for the sound: earpiece, speaker, a headset or Bluetooth. */
+    fun chooseAudioRoute(route: CallService.RouteeConnection.Route) {
+        connection?.choose(route)
+    }
+
     fun setStatus(s: String) {
         main.post {
             status = s
@@ -185,6 +196,8 @@ object Phone : LinkListener {
         main.post {
             link = null
             status = "routee is offline ($reason)"
+            // routee forgets what was looked at when the link ends: look again after reconnecting.
+            pendingSeen.clear()
             if (callState != CallState.NONE) endCall("routee went offline", tellRoutee = false)
             changed()
             LinkService.linkEnded()
@@ -411,6 +424,13 @@ object Phone : LinkListener {
             ttsReady = status == TextToSpeech.SUCCESS
         }.also { engine ->
             tts = engine
+            // The phone's own voice is call audio too: it goes where the caller chose.
+            engine.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String) {}
                 override fun onDone(utteranceId: String) {

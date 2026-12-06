@@ -7,8 +7,10 @@
 //! Kept to the millisecond: the ringer compares the last input with when an item appeared.
 //!
 //! When it can't be read this returns `None`, and the caller counts you as away, so the
-//! "unanswered for N minutes" timer alone decides. Locking the screen isn't detected on its
-//! own; a locked PC counts as away once its idle time passes the limit.
+//! "unanswered for N minutes" timer alone decides.
+//!
+//! A locked screen counts as away at once, where it can be seen (`locked`): Windows only. On
+//! macOS and Linux a locked PC counts as away once its idle time passes the limit.
 
 use std::time::Duration;
 
@@ -24,6 +26,27 @@ pub fn idle() -> Option<Duration> {
     // SAFETY: no arguments; reads the system tick count.
     let now = unsafe { GetTickCount() };
     Some(Duration::from_millis(u64::from(now.wrapping_sub(info.dwTime))))
+}
+
+/// Whether the screen is locked. While it is, the input desktop belongs to the secure desktop
+/// (the lock screen, or a UAC prompt) and a normal process can't open it for switching.
+#[cfg(windows)]
+pub fn locked() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_SWITCHDESKTOP};
+    // SAFETY: plain calls; the handle is closed right away if one was returned.
+    unsafe {
+        let desk = OpenInputDesktop(0, 0, DESKTOP_SWITCHDESKTOP);
+        if desk.is_null() {
+            return true;
+        }
+        CloseDesktop(desk);
+    }
+    false
+}
+
+#[cfg(not(windows))]
+pub fn locked() -> bool {
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -47,6 +70,11 @@ pub fn idle() -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reading_the_lock_state_does_not_crash() {
+        let _ = super::locked();
+    }
+
     #[test]
     #[cfg(windows)]
     fn reads_idle_time_on_windows() {

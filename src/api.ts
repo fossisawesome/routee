@@ -47,6 +47,8 @@ export interface ModelEntry {
   level_note: string;
   /** Left opencode Zen's free list, so routee turned it off. */
   unlisted: boolean;
+  /** The effort levels this model offers (empty: not known, a guess by provider is used). */
+  efforts: string[];
 }
 
 export interface RankReport {
@@ -115,8 +117,8 @@ export interface Session {
   entries: Entry[];
   tasks: Task[];
   context_tokens: number;
-  /** A plain chat from the chat tab: no project, no tools. */
-  chat: boolean;
+  /** Snapshots of the folder taken before each prompt, for rewinding. `entry` indexes `entries`. */
+  checkpoints?: { entry: number; commit: string; ts: number }[];
 }
 
 export interface SessionSummary {
@@ -125,7 +127,8 @@ export interface SessionSummary {
   cwd: string;
   updated: number;
   open_tasks: number;
-  chat: boolean;
+  /** "running", "waiting" (for an approval), "error", "question", or "". */
+  status: string;
 }
 
 export interface Account {
@@ -174,7 +177,6 @@ export interface Config {
     auto_switch: boolean;
     switch_early_pct: number;
     carry_context: boolean;
-    resume_tasks: boolean;
     opencode_fallback: boolean;
     order: string;
     cooldown_minutes: number;
@@ -208,11 +210,11 @@ export interface Config {
   skills: { disabled: string[]; autoload: string[] };
   compact: { enabled: boolean; threshold_tokens: number };
   optimize: { enabled: boolean; compress_prompts: boolean; terse_replies: boolean };
-  safety: { fallback_on_refusal: boolean; allow_opencode_downgrade: boolean; refusal_patterns: string[] };
+  safety: { fallback_on_refusal: boolean; allow_opencode_downgrade: boolean; refusal_patterns: string[]; max_turn_usd: number; max_day_usd: number };
   limit_patterns: string[];
   providers: ApiProvider[];
   agent: { max_steps: number; bash_timeout_secs: number; max_tool_output: number; context_window: number };
-  /** Show the models' thinking in sessions and chats, where the runner gives it out. */
+  /** Show the models' thinking in sessions, where the runner gives it out. */
   show_thinking: boolean;
   /** Phone calls. Changed only through `api.phone.save`. */
   phone: PhoneConfig;
@@ -425,6 +427,8 @@ export type UiEvent =
   | { type: "thinking_delta"; session_id: string; text: string }
   | { type: "tasks"; session_id: string; tasks: Task[] }
   | { type: "busy"; session_id: string; busy: boolean }
+  /** `returned`: how many prompts were taken off the queue unrun; `takeReturned` gets them. */
+  | { type: "queue"; session_id: string; items: string[]; returned: number }
   | { type: "permission"; request_id: string; session_id: string; tool_name: string; input: any }
   | { type: "permission_resolved"; request_id: string }
   | { type: "sessions" }
@@ -457,13 +461,24 @@ export const api = {
 
   listSessions: () => invoke<SessionSummary[]>("list_sessions"),
   getSession: (id: string) => invoke<Session>("get_session", { id }),
-  newSession: (cwd: string) => invoke<Session>("new_session", { cwd }),
+  newSession: (cwd?: string) => invoke<Session>("new_session", { cwd: cwd ?? null }),
+  /** Attaches a project folder to a session, or moves it to another one. */
+  setSessionCwd: (id: string, cwd: string) => invoke<Session>("set_session_cwd", { id, cwd }),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
+  rewindSession: (id: string, entry: number) => invoke<string>("rewind_session", { id, entry }),
   isBusy: (id: string) => invoke<boolean>("is_busy", { id }),
-  /** `model` pins a catalog model (the chat tab's picker); leave it out to let the router pick. */
-  sendPrompt: (sessionId: string, prompt: string, mode: Mode, model?: string) =>
-    invoke<void>("send_prompt", { sessionId, prompt, mode, model: model ?? null }),
-  newChat: () => invoke<Session>("new_chat"),
+  /** Runs the prompt, or queues it behind a running turn (resolves true when queued).
+   * `model` and `effort` pin the pickers; leave them out to let the router pick. */
+  sendPrompt: (sessionId: string, prompt: string, mode: Mode, opts: { model?: string; effort?: Effort; attachments?: string[] } = {}) =>
+    invoke<boolean>("send_prompt", { sessionId, prompt, mode, model: opts.model ?? null, effort: opts.effort ?? null, attachments: opts.attachments ?? [] }),
+  queuedPrompts: (sessionId: string) => invoke<string[]>("queued_prompts", { sessionId }),
+  unqueuePrompt: (sessionId: string, index: number) => invoke<boolean>("unqueue_prompt", { sessionId, index }),
+  /** Prompts handed back from the queue (after a stop, an error or a question); taking clears them. */
+  takeReturned: (sessionId: string) => invoke<string[]>("take_returned", { sessionId }),
+  /** The slash commands Claude Code offered on its last run. */
+  claudeCommands: () => invoke<string[]>("claude_commands"),
+  /** Opens another window on the same running routee. */
+  newWindow: () => invoke<void>("new_window"),
   stopTurn: (sessionId: string) => invoke<void>("stop_turn", { sessionId }),
   respondPermission: (requestId: string, allow: boolean, always: boolean, message?: string) =>
     invoke<void>("respond_permission", { requestId, allow, always, message }),

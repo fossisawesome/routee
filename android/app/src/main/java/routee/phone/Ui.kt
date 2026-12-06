@@ -142,9 +142,11 @@ internal class Screen(private val activity: Activity, section: String) {
         WindowCompat.setDecorFitsSystemWindows(activity.window, false)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            // Edge to edge, adjustResize does nothing: lift the bottom over the keyboard here.
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             root.setPadding(bars.left, 0, bars.right, 0)
             titlebar.setPadding(ctx.dp(20), bars.top + ctx.dp(10), ctx.dp(20), ctx.dp(10))
-            status.setPadding(ctx.dp(20), ctx.dp(6), ctx.dp(20), ctx.dp(6) + bars.bottom)
+            status.setPadding(ctx.dp(20), ctx.dp(6), ctx.dp(20), ctx.dp(6) + max(bars.bottom, ime.bottom))
             insets
         }
         activity.setContentView(root)

@@ -49,7 +49,6 @@ export class AccountsView {
         box("failover policy", null,
           toggle("switch automatically when a limit is hit", (c) => c.failover.auto_switch, (c, v) => (c.failover.auto_switch = v)),
           toggle("carry session context to the next account", (c) => c.failover.carry_context, (c, v) => (c.failover.carry_context = v)),
-          toggle("resume open tasks on the new account", (c) => c.failover.resume_tasks, (c, v) => (c.failover.resume_tasks = v)),
           toggle("continue on other models when every account is limited", (c) => c.failover.opencode_fallback, (c, v) => (c.failover.opencode_fallback = v)),
           toggle("if nothing else can take the turn, wait for a limit to reset and carry on", (c) => c.failover.wait_for_reset, (c, v) => (c.failover.wait_for_reset = v)),
           h("div", { class: "kv", style: { marginTop: "8px" } },

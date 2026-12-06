@@ -69,7 +69,7 @@ function preview(t: Theme) {
       h("div", null, c(t.ok, "● "), "Edit ", c(t.dim, "tests/checkout.rs "), c(t.ok, "+8 "), c(t.err, "−2")),
       c(t.warn, "⚠ acct-1 at 95% · will switch to acct-2 on next limit"),
       h("div", null, "The test races the payment mock. I replaced the fixed sleep with a wait on the mock's ready signal.")),
-    h("div", { style: { margin: "0 16px 16px", border: `1px solid ${t.accent}`, padding: "8px 10px", color: t.dim } }, "> ask, /command, !opus"),
+    h("div", { style: { margin: "0 16px 16px", border: `1px solid ${t.accent}`, padding: "8px 10px", color: t.dim } }, "> ask, /command, /opus"),
     h("div", { class: "row", style: { padding: "6px 14px", background: t.panel, borderTop: `1px solid ${t.border}`, color: t.dim } },
       h("span", null, "⏵⏵ accept edits"), h("span", null, "ctx 31k"), h("span", null, "acct-1")));
 }

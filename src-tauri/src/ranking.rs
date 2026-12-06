@@ -136,7 +136,101 @@ fn model_name(e: &ModelEntry) -> &str {
 
 /// Entries whose level comes from ranking (the judge or the metadata fallback).
 pub fn is_ranked(e: &ModelEntry) -> bool {
-    !e.pinned && claude_level(&e.id).is_none() && !(e.provider == "codex" && e.id == "codex/default")
+    // Codex's default model (`codex/default`, or the listed model Codex marks as its default) is
+    // its flagship: a fixed tier, like Claude's.
+    !e.pinned && claude_level(&e.id).is_none() && !(e.provider == "codex" && (e.id == "codex/default" || e.level_by == "codex"))
+}
+
+/// A starting level for a listed Codex model that isn't Codex's default, until the judge ranks it.
+fn codex_estimate(id: &str) -> (Level, String) {
+    let id = id.to_ascii_lowercase();
+    if ["mini", "nano", "lite", "spark", "small"].iter().any(|w| id.contains(w)) {
+        (Level::Mid, "name marks a smaller, faster Codex model".into())
+    } else {
+        (Level::Strong, "a Codex model; the judge ranks it".into())
+    }
+}
+
+/// The override name for a listed Codex model: its own id (`/gpt-x-codex`), or `codex-<id>` when
+/// that's taken or means something else.
+fn codex_alias(id: &str, taken: &[String]) -> String {
+    let base = id.to_ascii_lowercase();
+    let free = |a: &str| !RESERVED.contains(&a) && !taken.iter().any(|t| t.eq_ignore_ascii_case(a));
+    [base.clone(), format!("codex-{base}")]
+        .into_iter()
+        .chain((2..).map(|i| format!("codex-{base}{i}")))
+        .find(|a| free(a))
+        .unwrap()
+}
+
+/// Brings the Codex part of the catalog in line with the models Codex lists (never called with an
+/// empty list). Codex's default model is frontier and fixed; the others start from a name estimate
+/// and are ranked like any model. Models that leave the list are turned off, and `codex/default`
+/// steps aside once the real models are there. New entries go where `codex/default` sits, so
+/// Codex keeps its place in the catalog order.
+pub fn sync_codex(catalog: &mut Vec<ModelEntry>, models: &[crate::codex::CodexModel]) -> SyncReport {
+    let mut r = SyncReport::default();
+    for e in catalog.iter_mut().filter(|e| e.provider == "codex" && e.id != "codex/default") {
+        let listed = models.iter().any(|m| format!("codex/{}", m.id) == e.id);
+        if !listed && !e.unlisted {
+            e.unlisted = true;
+            if e.enabled {
+                e.enabled = false;
+                r.turned_off.push(e.alias.clone());
+            }
+        } else if listed && e.unlisted {
+            e.unlisted = false;
+            e.enabled = true;
+            r.back.push(e.alias.clone());
+        }
+    }
+    let mut at = catalog.iter().position(|e| e.id == "codex/default").unwrap_or(0);
+    // The default first, so it leads the Codex entries.
+    let mut ordered: Vec<&crate::codex::CodexModel> = models.iter().collect();
+    ordered.sort_by_key(|m| !m.is_default);
+    for m in ordered {
+        let id = format!("codex/{}", m.id);
+        if let Some(e) = catalog.iter_mut().find(|e| e.id == id) {
+            e.efforts = m.efforts.clone();
+            if !e.pinned {
+                if m.is_default {
+                    e.level = Level::Frontier;
+                    e.level_by = "codex".into();
+                    e.level_note = "Codex's default model is its flagship".into();
+                } else if e.level_by == "codex" {
+                    // No longer the default: ranking takes it from here.
+                    let (_, note) = codex_estimate(&m.id);
+                    e.level_by = "metadata".into();
+                    e.level_note = note;
+                }
+            }
+            continue;
+        }
+        let taken: Vec<String> = catalog.iter().map(|e| e.alias.clone()).collect();
+        let alias = codex_alias(&m.id, &taken);
+        let (level, level_by, level_note) = if m.is_default {
+            (Level::Frontier, "codex".to_string(), "Codex's default model is its flagship".to_string())
+        } else {
+            let (l, note) = codex_estimate(&m.id);
+            (l, "metadata".to_string(), note)
+        };
+        r.added.push(alias.clone());
+        let entry = ModelEntry { id, alias, provider: "codex".into(), level, free: false, enabled: true, level_by, level_note, efforts: m.efforts.clone(), ..Default::default() };
+        at = at.min(catalog.len());
+        catalog.insert(at, entry);
+        at += 1;
+    }
+    if let Some(d) = catalog.iter_mut().find(|e| e.id == "codex/default") {
+        if !d.pinned && !d.unlisted {
+            d.unlisted = true;
+            d.level_note = "replaced by the models Codex lists".into();
+            if d.enabled {
+                d.enabled = false;
+                r.turned_off.push(d.alias.clone());
+            }
+        }
+    }
+    r
 }
 
 /// A cautious estimate from metadata alone, for when the judge can't run. Never frontier.
@@ -171,7 +265,7 @@ fn param_billions(id: &str) -> Option<u32> {
         .find_map(|t| t.strip_suffix('b').and_then(|n| n.parse::<u32>().ok()))
 }
 
-/// Words that mean something else as `!overrides`.
+/// Words that mean something else as `/overrides`.
 const RESERVED: &[&str] = &["go", "free", "light", "mid", "strong", "frontier", "low", "medium", "med", "high", "xhigh", "max"];
 
 /// A short, unique override name for a new model: "nemotron-3.5-lightning-free" → "lightning"
@@ -228,6 +322,13 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
         }
     }
 
+    // Each opencode model's effort levels come from Zen's metadata.
+    for e in catalog.iter_mut().filter(|e| e.provider == "opencode") {
+        if let Some(z) = zen.iter().find(|z| z.id == model_name(e)) {
+            e.efforts = z.efforts.clone();
+        }
+    }
+
     // New free models join, enabled, with a metadata estimate until the judge ranks them.
     for m in &free {
         let id = format!("opencode/{}", m.id);
@@ -247,6 +348,7 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
             enabled: true,
             level_by: "metadata".into(),
             level_note: why,
+            efforts: m.efforts.clone(),
             ..Default::default()
         });
     }
@@ -379,6 +481,41 @@ mod tests {
 
     fn today() -> chrono::NaiveDate {
         chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap()
+    }
+
+    #[test]
+    fn codex_models_replace_the_default_entry_and_keep_its_place() {
+        use crate::codex::CodexModel;
+        let mut cat = default_catalog();
+        let models = vec![
+            CodexModel { id: "gpt-x-mini".into(), name: "mini".into(), is_default: false, efforts: vec![] },
+            CodexModel { id: "gpt-x-codex".into(), name: "codex".into(), is_default: true, efforts: vec!["low".into(), "high".into()] },
+        ];
+        let r = sync_codex(&mut cat, &models);
+        assert_eq!(r.added, vec!["gpt-x-codex", "gpt-x-mini"]);
+        assert_eq!(cat[0].id, "codex/gpt-x-codex", "the default leads, where codex/default was");
+        assert_eq!((cat[0].level, cat[0].level_by.as_str()), (Level::Frontier, "codex"));
+        assert!(!is_ranked(&cat[0]), "the flagship tier is fixed");
+        assert_eq!(cat[1].level, Level::Mid);
+        assert!(is_ranked(&cat[1]));
+        let d = cat.iter().find(|e| e.id == "codex/default").unwrap();
+        assert!(!d.enabled && d.unlisted);
+        assert_eq!(r.turned_off, vec!["codex"]);
+
+        // A model that leaves the list is turned off; the default moving hands the old one to ranking.
+        let r = sync_codex(&mut cat, &[CodexModel { id: "gpt-x-mini".into(), name: "mini".into(), is_default: true, efforts: vec!["low".into(), "high".into()] }]);
+        assert_eq!(r.turned_off, vec!["gpt-x-codex"]);
+        let mini = cat.iter().find(|e| e.id == "codex/gpt-x-mini").unwrap();
+        assert_eq!(mini.level, Level::Frontier);
+        let old = cat.iter().find(|e| e.id == "codex/gpt-x-codex").unwrap();
+        assert!(!old.enabled);
+    }
+
+    #[test]
+    fn codex_aliases_avoid_reserved_and_taken_names() {
+        assert_eq!(codex_alias("GPT-Y", &[]), "gpt-y");
+        assert_eq!(codex_alias("max", &[]), "codex-max");
+        assert_eq!(codex_alias("gpt-y", &["gpt-y".into()]), "codex-gpt-y");
     }
 
     #[test]

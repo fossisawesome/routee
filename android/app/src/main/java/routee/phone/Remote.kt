@@ -264,7 +264,7 @@ class SessionActivity : ComponentActivity() {
         stopButton.isEnabled = busy
         sendButton.isEnabled = s != null && !busy && Phone.link != null
         screen.status.text = doneLine() ?: (s?.let { "${it.folder} · ${if (it.busy) "running" else "idle"}" } ?: "")
-        if (force || grew) screen.scroll.post { screen.scroll.fullScroll(View.FOCUS_DOWN) }
+        if (force || grew) screen.scroll.post { screen.scroll.scrollTo(0, screen.body.height) }
     }
 
     private fun entry(box: Box, e: EntryInfo) {
@@ -305,6 +305,8 @@ class ChatActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Phone.watch(refresh)
+        // A job or prompt sent from here may ask for approval: show those here too.
+        Phone.subscribe(true)
         render(force = true)
     }
 
@@ -315,13 +317,20 @@ class ChatActivity : ComponentActivity() {
 
     override fun onStop() {
         Phone.unwatch(refresh)
+        Phone.subscribe(false)
         super.onStop()
     }
 
+    private var shownFor: List<Any?>? = null
+
     private fun render(force: Boolean = false) {
-        if (!force && Phone.chat.size == shownCount) return
+        val key = listOf(Phone.chat.size, Phone.pending, Phone.pendingSeen.toList(), Phone.link != null)
+        if (!force && key == shownFor) return
+        val grew = Phone.chat.size != shownCount
+        shownFor = key
         shownCount = Phone.chat.size
         screen.body.removeAllViews()
+        Phone.pending.forEach { approvalCard(screen.body, it) }
         val box = screen.box("chat")
         if (Phone.chat.isEmpty()) {
             box.line("Ask a question, start work in a session, or give routee a job to run on the PC.", Tui.DIM, size = 13f)
@@ -333,7 +342,7 @@ class ChatActivity : ComponentActivity() {
                 box.line(text, Tui.FG, size = 13f, topDp = 4)
             }
         }
-        screen.status.text = if (Phone.link != null) "● connected" else "○ routee isn't connected"
-        screen.scroll.post { screen.scroll.fullScroll(View.FOCUS_DOWN) }
+        screen.status.text = doneLine() ?: if (Phone.link != null) "● connected" else "○ routee isn't connected"
+        if (force || grew) screen.scroll.post { screen.scroll.scrollTo(0, screen.body.height) }
     }
 }

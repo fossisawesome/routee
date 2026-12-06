@@ -24,6 +24,10 @@ pub enum CodexEv {
     Text(String),
     /// Streamed agent text (app-server only).
     Delta(String),
+    /// Streamed reasoning summary (app-server only).
+    ThinkingDelta(String),
+    /// A finished reasoning item's summary.
+    Thinking(String),
     CommandStart { id: String, command: String },
     CommandDone { id: String, command: String, output: String, exit_code: Option<i64>, failed: bool },
     /// A file change was proposed or started; kept so an approval request can show it.
@@ -300,6 +304,10 @@ fn app_events(method: &str, p: &Value) -> Vec<CodexEv> {
             let d = str_at(p, "/delta");
             if d.is_empty() { vec![] } else { vec![CodexEv::Delta(d.into())] }
         }
+        "item/reasoning/summaryTextDelta" => {
+            let d = str_at(p, "/delta");
+            if d.is_empty() { vec![] } else { vec![CodexEv::ThinkingDelta(d.into())] }
+        }
         "item/started" | "item/completed" => match p.get("item") {
             Some(item) => app_item_events(item, method == "item/completed"),
             None => vec![],
@@ -386,6 +394,18 @@ fn app_item_events(item: &Value, done: bool) -> Vec<CodexEv> {
             vec![CodexEv::Item { id, kind, detail }]
         }
         "webSearch" if done => vec![CodexEv::Item { id, kind: "WebSearch".into(), detail: str_at(item, "/query").into() }],
+        "reasoning" if done => {
+            // The summary is a list of parts (strings, or objects with `text` in some versions).
+            let parts: Vec<String> = item
+                .get("summary")
+                .and_then(|s| s.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from).or_else(|| x.get("text").and_then(|t| t.as_str()).map(String::from))).collect())
+                .unwrap_or_default();
+            let t = parts.join("
+
+");
+            if t.trim().is_empty() { vec![] } else { vec![CodexEv::Thinking(t)] }
+        }
         "agentMessage" | "userMessage" | "reasoning" | "plan" | "contextCompaction" | "enteredReviewMode" | "exitedReviewMode" | "" => vec![],
         other if done => {
             let detail = ["/tool", "/query", "/path", "/text"].iter().map(|p| str_at(item, p)).find(|s| !s.is_empty()).unwrap_or_default().to_string();
@@ -622,6 +642,81 @@ pub struct AccountInfo {
     pub app_server: bool,
 }
 
+/// A model Codex offers, from app-server's `model/list`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodexModel {
+    /// The id Codex takes as `model` (e.g. what `codex --model` accepts).
+    pub id: String,
+    pub name: String,
+    /// Codex's own default: its flagship.
+    pub is_default: bool,
+    /// The reasoning efforts it supports (`low` … `xhigh`); empty when the list doesn't say.
+    pub efforts: Vec<String>,
+}
+
+/// Reads a `model/list` result. The list sits under `data` (or `models`/`items` in other
+/// versions); each entry names its model in `model` or `id`. Hidden entries are left out.
+pub fn parse_models(v: &Value) -> Vec<CodexModel> {
+    let list = ["/data", "/models", "/items"].iter().find_map(|p| v.pointer(p).and_then(|x| x.as_array())).cloned().unwrap_or_default();
+    let mut out: Vec<CodexModel> = vec![];
+    for m in list {
+        if m.get("hidden").and_then(|h| h.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let id = [str_at(&m, "/model"), str_at(&m, "/id")].into_iter().find(|s| !s.is_empty()).unwrap_or_default().trim().to_string();
+        if id.is_empty() || out.iter().any(|o| o.id == id) {
+            continue;
+        }
+        let name = [str_at(&m, "/displayName"), str_at(&m, "/display_name")].into_iter().find(|s| !s.is_empty()).unwrap_or(&id).to_string();
+        let is_default = m.get("isDefault").or_else(|| m.get("is_default")).and_then(|d| d.as_bool()).unwrap_or(false);
+        // Each effort is a plain string or an object naming it (`reasoningEffort`).
+        let efforts = ["/supportedReasoningEfforts", "/supported_reasoning_efforts", "/reasoningEfforts"]
+            .iter()
+            .find_map(|p| m.pointer(p).and_then(|x| x.as_array()))
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| e.as_str().or_else(|| e.get("reasoningEffort").and_then(|x| x.as_str())).or_else(|| e.get("effort").and_then(|x| x.as_str())))
+                    .map(|e| e.to_ascii_lowercase())
+                    .filter(|e| crate::router::Effort::parse(e).is_some())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        out.push(CodexModel { id, name, is_default, efforts });
+    }
+    out
+}
+
+/// The models this Codex CLI offers, asked through app-server (paged by `nextCursor`).
+pub async fn list_models(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<Vec<CodexModel>> {
+    let mut app = App::start(bin, home, None).await?;
+    let mut all: Vec<CodexModel> = vec![];
+    let mut cursor: Option<String> = None;
+    let result = async {
+        for _ in 0..10 {
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let r = app.call("model/list", params, Duration::from_secs(20)).await?;
+            for m in parse_models(&r) {
+                if !all.iter().any(|a| a.id == m.id) {
+                    all.push(m);
+                }
+            }
+            cursor = r.get("nextCursor").and_then(|c| c.as_str()).filter(|c| !c.is_empty()).map(String::from);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    app.close().await;
+    result?;
+    anyhow::ensure!(!all.is_empty(), "Codex listed no models");
+    Ok(all)
+}
+
 /// Reads sign-in and usage through app-server, or `codex login status` on older CLIs.
 pub async fn account_info(bin: &PathBuf, home: Option<&str>) -> AccountInfo {
     let mut info = AccountInfo::default();
@@ -751,6 +846,28 @@ pub fn open_login_terminal(codex: &PathBuf, home: Option<&str>) -> anyhow::Resul
         c.spawn()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod model_list_tests {
+    use super::*;
+
+    #[test]
+    fn model_lists_parse_across_shapes_and_skip_hidden() {
+        let v = serde_json::json!({ "data": [
+            { "id": "a", "model": "gpt-x-codex", "displayName": "GPT X Codex", "isDefault": true },
+            { "model": "gpt-x-mini", "hidden": false },
+            { "model": "secret", "hidden": true },
+            { "model": "gpt-x-codex" }
+        ], "nextCursor": null });
+        let m = parse_models(&v);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0], CodexModel { id: "gpt-x-codex".into(), name: "GPT X Codex".into(), is_default: true, efforts: vec![] });
+        assert_eq!(m[1].name, "gpt-x-mini");
+        assert!(!m[1].is_default);
+        assert_eq!(parse_models(&serde_json::json!({ "models": [{ "id": "only-id" }] }))[0].id, "only-id");
+        assert!(parse_models(&serde_json::json!({})).is_empty());
+    }
 }
 
 #[cfg(test)]

@@ -182,7 +182,7 @@ fn inside(cwd: &str, p: &Path) -> bool {
 pub fn gate(name: &str, args: &Value, mode: &str, cwd: &str, trusted: bool) -> Gate {
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
-        "Read" | "Grep" | "Glob" | "LS" | "TodoWrite" | "design_overview" | "design_read" => Gate::Allow,
+        "Read" | "Grep" | "Glob" | "LS" | "TodoWrite" | "design_overview" | "design_read" | "memory_read" => Gate::Allow,
         _ if !trusted => Gate::Deny(
             "This folder isn't trusted, so this session is read-only: no edits, commands or subagents. Describe what you would do instead; the user can trust the folder to allow changes."
                 .into(),
@@ -205,6 +205,11 @@ pub fn gate(name: &str, args: &Value, mode: &str, cwd: &str, trusted: bool) -> G
         }
         n if n.starts_with("design_") => {
             if mode == "plan" { Gate::Deny("Plan mode: don't change the design yet.".into()) } else { Gate::Allow }
+        }
+        // Memory is the agent's own notebook, so it isn't asked about; untrusted folders were
+        // refused above, and plan mode changes nothing.
+        "memory_write" | "memory_edit" => {
+            if mode == "plan" { Gate::Deny("Plan mode: don't change memory yet.".into()) } else { Gate::Allow }
         }
         "opencode_task" => match mode {
             // The subagent edits and runs commands on its own, so plan mode can't let it run.
@@ -538,6 +543,18 @@ mod tests {
         std::fs::write(d.join("src/deep/lib.rs"), "pub fn add() {}\n").unwrap();
         std::fs::write(d.join("node_modules/x/index.js"), "fn main").unwrap();
         d.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn memory_writes_need_a_trusted_folder_and_no_plan_mode() {
+        let w = json!({"scope": "global", "content": "x"});
+        assert_eq!(gate("memory_read", &json!({"scope": "global"}), "plan", "/p", false), Gate::Allow);
+        assert!(matches!(gate("memory_write", &w, "auto", "/p", false), Gate::Deny(_)));
+        assert!(matches!(gate("memory_edit", &w, "auto", "/p", false), Gate::Deny(_)));
+        assert!(matches!(gate("memory_write", &w, "plan", "/p", true), Gate::Deny(_)));
+        for mode in ["auto", "manual", "accept-edits"] {
+            assert_eq!(gate("memory_write", &w, mode, "/p", true), Gate::Allow);
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::design;
 use crate::llm::{self, ErrKind, Msg, Stop};
 use crate::mcp;
 use crate::mcp_server;
+use crate::memory;
 use crate::opencode;
 use crate::trust;
 use crate::optimize;
@@ -32,15 +33,23 @@ use tokio::sync::{mpsc, oneshot};
 
 pub const EVENT: &str = "routee://event";
 
+/// The error `send` gives when the session already has a turn running.
+const ALREADY_RUNNING: &str = "this session is already running";
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {
     Entry { session_id: String, entry: Entry },
     Delta { session_id: String, text: String },
-    /// Part of the model's thinking as it streams (only when `show_thinking` is on).
+    /// Part of the model's thinking as it streams. Always sent; the UI hides it when
+    /// `show_thinking` is off, so turning it on mid-turn shows what came so far.
     ThinkingDelta { session_id: String, text: String },
     Tasks { session_id: String, tasks: Vec<Task> },
     Busy { session_id: String, busy: bool },
+    /// The prompts waiting behind a session's running turn. `returned` counts prompts taken off
+    /// the queue without running (the turn was stopped, failed or asked a question); a window
+    /// showing the session takes them back into its prompt box with `take_returned`.
+    Queue { session_id: String, items: Vec<String>, returned: usize },
     Permission { request_id: String, session_id: String, tool_name: String, input: Value },
     PermissionResolved { request_id: String },
     Sessions,
@@ -115,12 +124,34 @@ pub struct PermReply {
     pub message: String,
 }
 
+/// What comes with a prompt besides its text.
+#[derive(Debug, Clone, Default)]
+pub struct SendOpts {
+    pub pin: Option<String>,
+    pub effort: Option<Effort>,
+    /// Files to attach, as absolute paths.
+    pub attachments: Vec<String>,
+}
+
+/// A prompt waiting for the session's running turn to end.
+struct Queued {
+    prompt: String,
+    mode: String,
+    opts: SendOpts,
+}
+
 pub struct Engine {
     app: AppHandle,
     cfg: RwLock<Config>,
     state: Mutex<RuntimeState>,
     sessions: Mutex<HashMap<String, Session>>,
     running: Mutex<HashMap<String, RunHandle>>,
+    /// Prompts sent while a session was busy, run in order after it. Locked before `running`.
+    queue: Mutex<HashMap<String, std::collections::VecDeque<Queued>>>,
+    /// Prompts taken off a queue unrun, kept until a window takes them back into its prompt box.
+    returned: Mutex<HashMap<String, Vec<String>>>,
+    /// Images attached to each session's running turn, for runners that can take them.
+    turn_images: Mutex<HashMap<String, Vec<std::path::PathBuf>>>,
     pending: Mutex<HashMap<String, (String, oneshot::Sender<PermReply>)>>,
     always_allow: Mutex<HashMap<String, HashSet<String>>>,
     pub bridge_port: Mutex<u16>,
@@ -192,6 +223,18 @@ impl Runner {
     }
 }
 
+/// The mode a turn really runs in. An untrusted folder only reads and plans; the assistant's
+/// workspace asks for everything but reading, whatever was asked for.
+fn turn_mode(trusted: bool, workspace: bool, asked: String) -> String {
+    if !trusted {
+        "plan".into()
+    } else if workspace && asked != "plan" {
+        "manual".into()
+    } else {
+        asked
+    }
+}
+
 impl Engine {
     pub fn new(app: AppHandle) -> Arc<Engine> {
         Arc::new(Engine {
@@ -200,6 +243,9 @@ impl Engine {
             state: Mutex::new(store::load_state()),
             sessions: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
+            queue: Mutex::new(HashMap::new()),
+            returned: Mutex::new(HashMap::new()),
+            turn_images: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             always_allow: Mutex::new(HashMap::new()),
             bridge_port: Mutex::new(0),
@@ -272,22 +318,22 @@ impl Engine {
         Ok(s)
     }
 
-    /// The folder every chat-tab conversation runs in: empty and routee's own, so no project's
-    /// files, instructions or settings are anywhere near a chat.
-    pub fn chat_dir() -> std::path::PathBuf {
-        routee_home().join("chat")
-    }
-
-    pub fn new_chat(&self) -> anyhow::Result<Session> {
-        let dir = Self::chat_dir();
-        std::fs::create_dir_all(&dir)?;
-        let mut s = Session::new(dir.to_string_lossy().into_owned());
-        s.chat = true;
-        s.title = "new chat".into();
-        store::save(&s)?;
-        self.sessions.lock().unwrap().insert(s.id.clone(), s.clone());
+    /// Attaches a project folder to a session, or moves it to another one. A new session starts
+    /// without a folder; the folder is chosen inside the session.
+    pub fn set_session_cwd(&self, id: &str, cwd: String) -> anyhow::Result<Session> {
+        anyhow::ensure!(!self.is_busy(id), "stop the running turn first");
+        let cwd = cwd.trim().to_string();
+        anyhow::ensure!(!cwd.is_empty(), "choose a folder first");
+        self.session(id)?;
+        let out = {
+            let mut map = self.sessions.lock().unwrap();
+            let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such session"))?;
+            s.set_folder(cwd);
+            s.clone()
+        };
+        store::save(&out)?;
         self.emit(UiEvent::Sessions);
-        Ok(s)
+        Ok(out)
     }
 
     /// The assistant's own workspace (docs/phone.md, "Jobs"): a folder routee trusts where jobs
@@ -315,7 +361,7 @@ impl Engine {
             stored.map_err(|e| anyhow::anyhow!(e))?;
             self.emit(UiEvent::Trust);
         }
-        let newest = store::list().into_iter().filter(|s| !s.chat && Self::is_assistant_dir(&s.cwd)).max_by_key(|s| s.updated);
+        let newest = store::list().into_iter().filter(|s| Self::is_assistant_dir(&s.cwd)).max_by_key(|s| s.updated);
         match newest {
             Some(s) => self.session(&s.id),
             None => {
@@ -325,10 +371,6 @@ impl Engine {
                 self.session(&s.id)
             }
         }
-    }
-
-    fn is_chat(&self, session_id: &str) -> bool {
-        self.session(session_id).map(|s| s.chat).unwrap_or(false)
     }
 
     pub fn delete_session(&self, id: &str) -> anyhow::Result<()> {
@@ -365,11 +407,44 @@ impl Engine {
         self.running.lock().unwrap().contains_key(id)
     }
 
+    /// "waiting" when the session's turn waits for an approval, "running" while it runs, else None.
+    pub fn live_status(&self, id: &str) -> Option<&'static str> {
+        if !self.is_busy(id) {
+            return None;
+        }
+        let waiting = self.pending.lock().unwrap().values().any(|(sid, _)| sid == id);
+        Some(if waiting { "waiting" } else { "running" })
+    }
+
     /// Whether the user trusts `cwd` (or a folder above it). An empty or missing folder is untrusted.
-    /// The chat folder never is, even inside a trusted one: a chat must not load hooks, MCP
-    /// servers, plugins or instructions, and the untrusted flags are what keep them out.
+    /// Puts the session's folder back as it was before the prompt at `entry`. The state just
+    /// before the rewind is checkpointed too, so it can be undone.
+    pub async fn rewind(self: Arc<Self>, session_id: &str, entry: usize) -> anyhow::Result<String> {
+        anyhow::ensure!(!self.is_busy(session_id), "stop the running turn first");
+        let session = self.session(session_id)?;
+        anyhow::ensure!(self.is_trusted(&session.cwd), "only a trusted project folder has checkpoints");
+        let cp = session
+            .checkpoints
+            .iter()
+            .find(|c| c.entry == entry)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("there is no checkpoint for that prompt"))?;
+        let cwd = session.cwd.clone();
+        let commit = cp.commit.clone();
+        let before = tokio::task::spawn_blocking(move || crate::checkpoint::rewind(&routee_home(), &cwd, &commit)).await??;
+        let at = self.session(session_id).map(|s| s.entries.len()).unwrap_or(0);
+        self.edit(session_id, |s| s.checkpoints.push(store::Checkpoint { entry: at, commit: before, ts: now() }));
+        self.notice(
+            session_id,
+            "ok",
+            "rewound the files to before that prompt · the conversation is unchanged; a checkpoint of the state just before is saved here",
+        );
+        self.persist(session_id);
+        Ok(format!("rewound to before prompt {}", entry + 1))
+    }
+
     pub fn is_trusted(&self, cwd: &str) -> bool {
-        trust::is_trusted(&self.cfg(), cwd) && !codex::same_dir(cwd, &Self::chat_dir().to_string_lossy())
+        trust::is_trusted(&self.cfg(), cwd)
     }
 
     /// The mode and trust a running turn started with. A session with no running turn is treated
@@ -385,8 +460,36 @@ impl Engine {
 
     // ---------- routing ----------
 
+    /// Installed, on, and not parked for a usage limit.
     pub fn opencode_available(&self, cfg: &Config) -> bool {
-        cfg.opencode.enabled && proc_util::resolve_program(&cfg.opencode_path).is_some()
+        cfg.opencode.enabled && proc_util::resolve_program(&cfg.opencode_path).is_some() && !self.opencode_limited()
+    }
+
+    /// The model that judges while opencode is at its limit: Claude's Haiku, or the Codex default
+    /// when no Claude account is usable.
+    fn judge_fallback_model(&self, cfg: &Config) -> Option<&'static str> {
+        if self.claude_available(cfg) {
+            Some("haiku")
+        } else if self.codex_available(cfg) {
+            Some("codex/default")
+        } else {
+            None
+        }
+    }
+
+    /// Is opencode parked for a usage limit right now?
+    pub fn opencode_limited(&self) -> bool {
+        self.state().opencode.is_limited(now())
+    }
+
+    /// Parks opencode after a usage limit, so routing and judging skip it until then.
+    fn park_opencode(&self, until: i64, why: &str, estimated: bool) {
+        self.with_state(|s| {
+            s.opencode.limited_until = Some(until);
+            s.opencode.last_error = Some(clip(why, 200));
+            s.opencode.limit_estimated = estimated;
+        });
+        self.emit(UiEvent::Accounts);
     }
 
     pub fn claude_available(&self, cfg: &Config) -> bool {
@@ -402,6 +505,22 @@ impl Engine {
         routee_home().join("router").join("examples.jsonl")
     }
 
+    fn claude_commands_path() -> std::path::PathBuf {
+        routee_home().join("claude-commands.json")
+    }
+
+    /// Keeps the slash commands the last Claude Code run offered, for the composer's `/` menu.
+    fn remember_claude_commands(&self, commands: Vec<String>) {
+        if Self::claude_commands() != commands {
+            let _ = std::fs::write(Self::claude_commands_path(), serde_json::to_string(&commands).unwrap_or_default());
+        }
+    }
+
+    /// The slash commands Claude Code offered on its last run (empty before the first one).
+    pub fn claude_commands() -> Vec<String> {
+        std::fs::read_to_string(Self::claude_commands_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
     pub fn judge_prompt_path() -> std::path::PathBuf {
         routee_home().join("router").join("judge.md")
     }
@@ -409,7 +528,8 @@ impl Engine {
     pub fn judge_prompt() -> String {
         let p = Self::judge_prompt_path();
         match std::fs::read_to_string(&p) {
-            Ok(t) if !t.trim().is_empty() => t,
+            // An older default nobody edited moves to the current one; an edited prompt stays.
+            Ok(t) if !t.trim().is_empty() && !router::PREVIOUS_JUDGE_PROMPTS.iter().any(|old| old.trim() == t.trim()) => t,
             _ => {
                 let _ = std::fs::create_dir_all(p.parent().unwrap());
                 let _ = std::fs::write(&p, router::DEFAULT_JUDGE_PROMPT);
@@ -440,19 +560,26 @@ impl Engine {
     }
 
     /// Decides model and effort for a prompt. Never fails: heuristics back up the judge.
-    /// Returns the decision, the prompt with overrides stripped, and whether `!go` was given.
+    /// Returns the decision, the prompt with overrides stripped, and whether `/go` was given.
     pub async fn route(&self, raw_prompt: &str, mode: &str, open_tasks: usize) -> (Decision, String, bool) {
-        self.route_for(raw_prompt, mode, open_tasks, false, None).await
+        self.route_for(raw_prompt, mode, open_tasks, None, None).await
     }
 
-    /// `route` for a session or a chat. Chats run only where nothing can use tools (Claude with
-    /// `--tools ""`, API models without tool definitions), so the opencode CLI and Codex are left
-    /// out. `pin` is a model picked in the chat tab's picker; a `!model` in the prompt wins over it.
-    pub async fn route_for(&self, raw_prompt: &str, mode: &str, open_tasks: usize, chat: bool, pin: Option<&str>) -> (Decision, String, bool) {
+    /// `route` for a session. `pin` is a model picked in the picker and `effort_pin` its effort
+    /// picker; a `/model` or `/effort` in the prompt wins over them. The effort is always one the
+    /// chosen model supports.
+    pub async fn route_for(
+        &self,
+        raw_prompt: &str,
+        mode: &str,
+        open_tasks: usize,
+        pin: Option<&str>,
+        effort_pin: Option<Effort>,
+    ) -> (Decision, String, bool) {
         let cfg = self.cfg();
         let catalog = &cfg.router.catalog;
         // Design-tab prompts wrap the user's request in a long brief; route on the request alone
-        // (overrides like !opus included) and put the brief back around it afterwards.
+        // (overrides like /opus included) and put the brief back around it afterwards.
         let brief = design::split_brief(raw_prompt);
         let (mut ov, prompt) = router::parse_override(brief.as_ref().map(|b| b.1.as_str()).unwrap_or(raw_prompt), catalog);
         if ov.model.is_none() {
@@ -464,18 +591,20 @@ impl Engine {
         };
         let judged = if brief.is_some() {
             format!("[design canvas task: HTML mockups] {prompt}")
-        } else if chat {
-            format!("[plain chat: no tools, no project, answer in conversation] {prompt}")
         } else {
             prompt.clone()
         };
-        let judge_available = self.opencode_available(&cfg);
+        let opencode_ok = self.opencode_available(&cfg);
+        // With opencode out (usage limit), the judge runs on Claude's Haiku, or Codex when no
+        // Claude account is usable.
+        let judge_fallback = if opencode_ok || !self.opencode_limited() { None } else { self.judge_fallback_model(&cfg) };
+        let judge_available = opencode_ok || judge_fallback.is_some();
         let ctx = RouteContext {
             mode: mode.into(),
             open_tasks,
-            opencode_available: !chat && judge_available,
+            opencode_available: opencode_ok,
             claude_available: self.claude_available(&cfg),
-            codex_available: !chat && self.codex_available(&cfg),
+            codex_available: self.codex_available(&cfg),
             api_ready: self.api_ready(&cfg),
         };
         let opts = ChooseOpts { prefer_free: cfg.router.prefer_free, free_only: ov.free_only };
@@ -486,7 +615,7 @@ impl Engine {
         let (mut axes, mut why, mut source, mut questions, mut judge_error) =
             (heur, format!("heuristics · breadth {:.2} · depth {:.2}", heur.breadth(), heur.depth()), Source::Heuristic, vec![], None);
 
-        let fully_overridden = ov.model.is_some() && ov.effort.is_some();
+        let fully_overridden = ov.model.is_some() && (ov.effort.is_some() || effort_pin.is_some());
         if !cfg.router.enabled {
             level = Level::Strong;
             effort = Effort::Medium;
@@ -498,12 +627,34 @@ impl Engine {
             && !prompt.starts_with('/')
         {
             let input = router::judge_input(&Self::judge_prompt(), &Self::learned_examples(), mode, &judged);
-            match opencode::judge(&cfg, &input).await.map_err(|e| e.to_string()).and_then(|t| router::parse_judge(&t)) {
+            let asked = match judge_fallback {
+                Some(model) => {
+                    let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500)).max(Duration::from_secs(30));
+                    self.ask_once(model, "Answer exactly as the instructions say.", &input, timeout).await
+                }
+                None => opencode::judge(&cfg, &input).await,
+            };
+            match asked.map_err(|e| e.to_string()).and_then(|t| router::parse_judge(&t)) {
                 Ok(j) => {
                     (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
                 }
                 Err(e) => judge_error = Some(e),
             }
+        }
+        // The judge overestimates: an xhigh, max or frontier pick its own scores don't back up
+        // comes down a step. What the user picks below is never tempered.
+        if cfg.router.enabled {
+            let (l, e, changed) = router::temper(level, effort, &axes);
+            if changed {
+                why = format!("{why} · eased from {} {}", level.as_str(), effort.as_str());
+                (level, effort) = (l, e);
+            }
+        }
+
+        // The effort picker: chosen, not learned from (a `/effort` in the prompt wins).
+        if let (None, Some(e)) = (ov.effort, effort_pin) {
+            effort = e;
+            why = format!("effort picked · {why}");
         }
 
         if ov.any_choice() {
@@ -536,6 +687,14 @@ impl Engine {
                 questions: vec![],
                 fallbacks: vec![],
             });
+        // Each model has its own effort levels: a pick it doesn't offer moves to the nearest one below.
+        if let Some(m) = catalog.iter().find(|m| m.id == d.model) {
+            let wanted = d.effort;
+            d.effort = wanted.clamp_to(&m.effort_options());
+            if d.effort != wanted {
+                d.why = format!("{} · {} has no {} effort, using {}", d.why, d.alias, wanted.as_str(), d.effort.as_str());
+            }
+        }
         d.judge_error = judge_error;
         d.questions = questions;
         d.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -544,42 +703,199 @@ impl Engine {
 
     // ---------- turns ----------
 
-    /// Runs one turn. `pin` is the chat tab's model picker (None: the router decides).
-    pub async fn send(self: Arc<Self>, session_id: String, raw_prompt: String, mode: String, pin: Option<String>) -> anyhow::Result<()> {
+
+    /// Runs the prompt now, or queues it behind the session's running turn. True when queued.
+    pub fn submit(self: &Arc<Self>, session_id: String, prompt: String, mode: String, opts: SendOpts) -> bool {
+        {
+            // The queue lock is held across the busy check, so a turn ending right now can't
+            // miss a prompt queued behind it (it takes the next one under the same lock).
+            let mut queue = self.queue.lock().unwrap();
+            if self.is_busy(&session_id) {
+                queue.entry(session_id.clone()).or_default().push_back(Queued { prompt, mode, opts });
+                drop(queue);
+                self.emit_queue(&session_id);
+                return true;
+            }
+        }
+        self.spawn_send(session_id, prompt, mode, opts);
+        false
+    }
+
+    fn spawn_send(self: &Arc<Self>, session_id: String, prompt: String, mode: String, opts: SendOpts) {
+        let engine = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let sid = session_id.clone();
+            let again = Queued { prompt: prompt.clone(), mode: mode.clone(), opts: opts.clone() };
+            // The turn runs in its own task, so a panic in it is caught here instead of leaving
+            // the session marked busy forever (with nothing left for a stop to stop).
+            let turn = tauri::async_runtime::spawn(engine.clone().send(session_id, prompt, mode, opts));
+            let failed = match turn.await {
+                Ok(Ok(())) => None,
+                Ok(Err(er)) if er.to_string() == ALREADY_RUNNING => {
+                    // Another prompt started first (a queued one handed over as a new one came
+                    // in): this one waits its turn instead of being dropped.
+                    let mut queue = engine.queue.lock().unwrap();
+                    if engine.is_busy(&sid) {
+                        queue.entry(sid.clone()).or_default().push_front(again);
+                        drop(queue);
+                        engine.emit_queue(&sid);
+                        return;
+                    }
+                    Some(er.to_string())
+                }
+                Ok(Err(er)) => Some(er.to_string()),
+                Err(er) => {
+                    engine.running.lock().unwrap().remove(&sid);
+                    engine.drop_turn_images(&sid);
+                    remove_run_files(&sid);
+                    engine.persist(&sid);
+                    engine.emit(UiEvent::Busy { session_id: sid.clone(), busy: false });
+                    engine.emit(UiEvent::Sessions);
+                    Some(format!("the turn crashed inside routee ({er}); the session is free again"))
+                }
+            };
+            if let Some(text) = failed {
+                engine.push(&sid, Entry::Notice { level: "err".into(), text });
+                // A queued prompt that couldn't start leaves the rest with no turn to follow.
+                if !engine.is_busy(&sid) {
+                    engine.return_queue(&sid);
+                }
+            }
+        });
+    }
+
+    /// The prompts waiting behind a session's turn.
+    pub fn queued(&self, session_id: &str) -> Vec<String> {
+        self.queue.lock().unwrap().get(session_id).map(|q| q.iter().map(|x| x.prompt.clone()).collect()).unwrap_or_default()
+    }
+
+    fn emit_queue(&self, session_id: &str) {
+        let returned = self.returned.lock().unwrap().get(session_id).map_or(0, |r| r.len());
+        self.emit(UiEvent::Queue { session_id: session_id.into(), items: self.queued(session_id), returned });
+    }
+
+    /// Takes one queued prompt off without running it. False when there was none at `index`.
+    pub fn unqueue(&self, session_id: &str, index: usize) -> bool {
+        let removed = self.queue.lock().unwrap().get_mut(session_id).and_then(|q| q.remove(index)).is_some();
+        if removed {
+            self.emit_queue(session_id);
+        }
+        removed
+    }
+
+    /// Empties a session's queue into its returned prompts, for the composer to take back.
+    fn return_queue(&self, session_id: &str) {
+        let back: Vec<String> = self.queue.lock().unwrap().remove(session_id).map(|q| q.into_iter().map(|x| x.prompt).collect()).unwrap_or_default();
+        if !back.is_empty() {
+            self.returned.lock().unwrap().entry(session_id.into()).or_default().extend(back);
+            self.emit_queue(session_id);
+        }
+    }
+
+    /// The prompts handed back from a session's queue; taking them clears them.
+    pub fn take_returned(&self, session_id: &str) -> Vec<String> {
+        let back = self.returned.lock().unwrap().remove(session_id).unwrap_or_default();
+        if !back.is_empty() {
+            self.emit_queue(session_id);
+        }
+        back
+    }
+
+    /// Forgets a turn's attached images and deletes their copies.
+    fn drop_turn_images(&self, session_id: &str) {
+        for p in self.turn_images.lock().unwrap().remove(session_id).unwrap_or_default() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Text files are put in the prompt; images are copied beside the session for the runners
+    /// that can look at them. Returns the text to append and a line naming what was attached.
+    fn take_attachments(&self, session_id: &str, paths: &[String]) -> anyhow::Result<(String, Vec<std::path::PathBuf>, Vec<String>)> {
+        const MAX_TEXT: u64 = 256 * 1024;
+        const MAX_IMAGE: u64 = 10 * 1024 * 1024;
+        let (mut text, mut images, mut names) = (String::new(), vec![], vec![]);
+        for p in paths {
+            let path = std::path::Path::new(p);
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+            let meta = std::fs::metadata(path).map_err(|e| anyhow::anyhow!("can't attach {name}: {e}"))?;
+            anyhow::ensure!(meta.is_file(), "can't attach {name}: it isn't a file");
+            if image_type(path).is_some() {
+                anyhow::ensure!(meta.len() <= MAX_IMAGE, "can't attach {name}: images can be up to 10 MB");
+                let dir = routee_home().join("attachments").join(session_id.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_"));
+                std::fs::create_dir_all(&dir)?;
+                let copy = dir.join(format!("{}-{name}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+                std::fs::copy(path, &copy)?;
+                images.push(copy);
+            } else {
+                anyhow::ensure!(meta.len() <= MAX_TEXT, "can't attach {name}: text files can be up to 256 KB");
+                let body = std::fs::read(path)?;
+                let body = String::from_utf8(body).map_err(|_| anyhow::anyhow!("can't attach {name}: only text files and images (png, jpg, gif, webp) can be attached"))?;
+                text.push_str(&format!("\n\n<attached file=\"{}\">\n{}\n</attached>", name.replace('"', "'"), body.trim_end()));
+            }
+            names.push(name);
+        }
+        Ok((text, images, names))
+    }
+
+    /// Runs one turn, then the next queued prompt if the turn ended normally.
+    pub async fn send(self: Arc<Self>, session_id: String, raw_prompt: String, mode: String, opts: SendOpts) -> anyhow::Result<()> {
         let session = self.session(&session_id)?;
-        anyhow::ensure!(!self.is_busy(&session_id), "this session is already running");
+        anyhow::ensure!(!session.cwd.trim().is_empty(), "choose a project folder for this session first");
+        let cap = self.cfg().safety.max_day_usd;
+        let spent = self.state().spent_today();
+        anyhow::ensure!(
+            cap <= 0.0 || spent < cap,
+            "today's spend cap is reached (${spent:.2} of ${cap:.2}); raise it in the router tab's safety settings, or wait until tomorrow"
+        );
+        let (attached_text, images, attached_names) = self.take_attachments(&session_id, &opts.attachments)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         // An untrusted folder only gets read and plan: nothing in it runs and nothing changes.
-        // A chat has its own mode and is never trusted: it has no tools, and nothing may run.
-        let trusted = !session.chat && self.is_trusted(&session.cwd);
-        // The assistant's workspace asks for everything but reading, whatever mode was asked for.
-        let mode = if session.chat {
-            "chat".to_string()
-        } else if !trusted {
-            "plan".to_string()
-        } else if Self::is_assistant_dir(&session.cwd) && mode != "plan" {
-            "manual".to_string()
-        } else {
-            mode
-        };
-        self.running
-            .lock()
-            .unwrap()
-            .insert(session_id.clone(), RunHandle { pid: None, cancelled: cancelled.clone(), mode: mode.clone(), trusted });
+        let trusted = self.is_trusted(&session.cwd);
+        let mode = turn_mode(trusted, Self::is_assistant_dir(&session.cwd), mode);
+        {
+            let mut running = self.running.lock().unwrap();
+            if running.contains_key(&session_id) {
+                drop(running);
+                for p in &images {
+                    let _ = std::fs::remove_file(p);
+                }
+                anyhow::bail!(ALREADY_RUNNING);
+            }
+            running.insert(session_id.clone(), RunHandle { pid: None, cancelled: cancelled.clone(), mode: mode.clone(), trusted });
+        }
         self.emit(UiEvent::Busy { session_id: session_id.clone(), busy: true });
+        if !images.is_empty() {
+            self.turn_images.lock().unwrap().insert(session_id.clone(), images);
+        }
 
         let first_turn = !session.entries.iter().any(|e| matches!(e, Entry::User { .. }));
         if first_turn && !Self::is_assistant_dir(&session.cwd) {
             let shown = match raw_prompt.split_once("\nRequest:\n") {
                 Some((_, req)) if raw_prompt.starts_with("[routee design]") => format!("design · {req}"),
-                _ => raw_prompt.trim_start_matches('!').to_string(),
+                _ => raw_prompt.trim_start_matches('/').to_string(),
             };
-            let title = clip(shown.lines().next().unwrap_or(if session.chat { "chat" } else { "session" }), 48);
+            let title = clip(shown.lines().next().unwrap_or("session"), 48);
             self.edit(&session_id, |s| s.title = title);
             self.emit(UiEvent::Sessions);
         }
+        // Snapshot the folder before the prompt, so the session can be rewound to this point.
+        // Only in a trusted project folder; a failure (no git, say) never stops the turn.
+        if trusted && !Self::is_assistant_dir(&session.cwd) {
+            let (cwd, label) = (session.cwd.clone(), clip(raw_prompt.lines().next().unwrap_or("turn"), 60));
+            match tokio::task::spawn_blocking(move || crate::checkpoint::snapshot(&routee_home(), &cwd, &label)).await {
+                Ok(Ok(commit)) => {
+                    let entry = self.session(&session_id).map(|s| s.entries.len()).unwrap_or(0);
+                    self.edit(&session_id, |s| s.checkpoints.push(store::Checkpoint { entry, commit, ts: now() }));
+                }
+                Ok(Err(e)) => self.notice(&session_id, "dim", format!("no checkpoint this turn: {}", clip(&e.to_string(), 140))),
+                Err(_) => {}
+            }
+        }
         self.push(&session_id, Entry::User { text: raw_prompt.clone(), ts: now() });
-        if !trusted && !session.chat {
+        if !attached_names.is_empty() {
+            self.notice(&session_id, "attach", attached_names.join("\n"));
+        }
+        if !trusted {
             self.notice(
                 &session_id,
                 "warn",
@@ -589,15 +905,32 @@ impl Engine {
             );
         }
 
-        let result = self.clone().turn(&session_id, &raw_prompt, &mode, first_turn, pin.as_deref(), &cancelled).await;
+        let result = self.clone().turn(&session_id, &raw_prompt, &attached_text, &mode, first_turn, &opts, &cancelled).await;
+        let failed = result.is_err();
         if let Err(e) = result {
             self.notice(&session_id, "err", e.to_string());
         }
+        self.drop_turn_images(&session_id);
+        // The queue goes on only after a turn that ended normally. A stop, an error or a
+        // clarifying question hands the waiting prompts back instead: they may no longer fit.
+        let asked = self.session(&session_id).is_ok_and(|s| matches!(s.entries.last(), Some(Entry::Clarify { .. })));
+        let pause = failed || asked || cancelled.load(Ordering::SeqCst);
 
-        self.running.lock().unwrap().remove(&session_id);
+        let next = {
+            let mut queue = self.queue.lock().unwrap();
+            self.running.lock().unwrap().remove(&session_id);
+            if pause { None } else { queue.get_mut(&session_id).and_then(|q| q.pop_front()) }
+        };
+        remove_run_files(&session_id);
         self.persist(&session_id);
         self.emit(UiEvent::Busy { session_id: session_id.clone(), busy: false });
         self.emit(UiEvent::Sessions);
+        if pause {
+            self.return_queue(&session_id);
+        } else if let Some(q) = next {
+            self.emit_queue(&session_id);
+            self.spawn_send(session_id, q.prompt, q.mode, q.opts);
+        }
         Ok(())
     }
 
@@ -605,16 +938,30 @@ impl Engine {
         self: Arc<Self>,
         session_id: &str,
         raw_prompt: &str,
+        attached: &str,
         mode: &str,
         first_turn: bool,
-        pin: Option<&str>,
+        opts: &SendOpts,
         cancelled: &Arc<AtomicBool>,
     ) -> anyhow::Result<()> {
         let cfg = self.cfg();
         let session = self.session(session_id)?;
-        let chat = session.chat;
         let open_tasks = session.open_tasks().len();
-        let (decision, mut prompt, go) = self.route_for(raw_prompt, mode, open_tasks, chat, pin).await;
+        // The judge can take seconds; a stop during it ends the turn at once (dropping the
+        // judge's run kills it).
+        let routed = self.route_for(raw_prompt, mode, open_tasks, opts.pin.as_deref(), opts.effort);
+        tokio::pin!(routed);
+        let (decision, mut prompt, go) = loop {
+            tokio::select! {
+                r = &mut routed => break r,
+                _ = tokio::time::sleep(Duration::from_millis(150)) => {
+                    if cancelled.load(Ordering::SeqCst) {
+                        self.notice(session_id, "dim", "stopped");
+                        return Ok(());
+                    }
+                }
+            }
+        };
         if let Some(err) = &decision.judge_error {
             self.notice(session_id, "dim", format!("judge unavailable ({}), used heuristics", clip(err, 120)));
         }
@@ -622,9 +969,8 @@ impl Engine {
             return Ok(());
         }
 
-        // Ask first when the request is too vague for a good result. A chat model can just ask.
+        // Ask first when the request is too vague for a good result.
         if cfg.router.ask_when_unclear
-            && !chat
             && !go
             && !decision.questions.is_empty()
             && decision.axes.ambiguity >= cfg.router.unclear_threshold
@@ -642,7 +988,7 @@ impl Engine {
             }
         }
 
-        if first_turn && !chat && !cfg.skills.autoload.is_empty() {
+        if first_turn && !cfg.skills.autoload.is_empty() {
             let enabled: Vec<String> = skills::list(&cfg)
                 .into_iter()
                 .filter(|s| s.enabled && cfg.skills.autoload.contains(&s.name))
@@ -656,6 +1002,8 @@ impl Engine {
                 );
             }
         }
+        // Attached text files go after the request, untouched by the token saver.
+        prompt.push_str(attached);
 
         // Try the routed model, then its fallbacks on safety refusals. When every account is limited
         // and nothing else can take the turn, wait for a reset and go round again.
@@ -699,8 +1047,6 @@ impl Engine {
         // Runners whose accounts are all unusable for the rest of this turn ("claude", "codex").
         let mut skipped: HashSet<String> = HashSet::new();
         let mut skipped_for_trust = false;
-        let chat = self.is_chat(session_id);
-        let mut skipped_for_chat = false;
         while !queue.is_empty() {
             if cancelled.load(Ordering::SeqCst) {
                 return Ok(None);
@@ -710,16 +1056,17 @@ impl Engine {
             if skipped.contains(&entry.provider) {
                 continue;
             }
+            // opencode hit its usage limit earlier: its models are out until it resets.
+            if entry.provider == "opencode" && self.opencode_limited() {
+                continue;
+            }
             let d = with_model(decision, &entry);
             let runner = self.runner(&cfg, &entry);
             // The opencode CLI loads the folder's own config and plugins, and Codex runs commands even
             // in its read-only sandbox, so neither runs in an untrusted folder; the request moves on.
-            // Neither can run without tools, so neither takes a chat.
-            if matches!(runner, Runner::OpencodeCli | Runner::Codex) && chat {
-                let what = if matches!(runner, Runner::Codex) { "Codex" } else { "the opencode CLI" };
-                self.notice(session_id, "dim", format!("skipped {}: {what} can't chat without tools", entry.alias));
-                skipped_for_chat = true;
-                continue;
+            let images = self.turn_images.lock().unwrap().get(session_id).map(|v| v.len()).unwrap_or(0);
+            if images > 0 && !matches!(runner, Runner::Claude | Runner::Codex) {
+                self.notice(session_id, "warn", format!("{} can't see images here, so the {images} attached image(s) were left out", entry.alias));
             }
             // The opencode CLI can't ask before it acts; manual mode there is only a request in the
             // prompt. The assistant's workspace promises that everything but reading asks.
@@ -736,7 +1083,7 @@ impl Engine {
             let res = match &runner {
                 Runner::OpencodeCli => {
                     self.push(session_id, Entry::Route { decision: d.clone(), account: None });
-                    self.opencode_turn(session_id, &d, prompt, mode).await
+                    self.opencode_turn(session_id, &d, prompt, mode, cancelled).await
                 }
                 Runner::Api(p, model) => {
                     self.push(session_id, Entry::Route { decision: d.clone(), account: Some(p.name.clone()) });
@@ -767,10 +1114,33 @@ impl Engine {
                     });
                     return Ok(None);
                 }
-                TurnEnd::Unavailable(why) => match queue.first().and_then(|m| cfg.router.catalog.iter().find(|e| &e.id == m)) {
-                    Some(next) => self.notice(session_id, "warn", format!("{} is unavailable ({}) · trying {}", entry.alias, clip(&why, 160), next.alias)),
-                    None => anyhow::bail!("{} is unavailable ({}) and no other model fits", entry.alias, clip(&why, 200)),
-                },
+                TurnEnd::Unavailable(why) => {
+                    if entry.provider == "opencode" {
+                        // opencode is out: the turn moves to whatever else the router can use
+                        // (Claude, Codex, model APIs), not to another opencode model.
+                        queue.retain(|m| cfg.router.catalog.iter().any(|e| &e.id == m && e.provider != "opencode"));
+                        if queue.is_empty() {
+                            let mut extra = router::candidates(
+                                &cfg.router.catalog,
+                                decision.level,
+                                &RouteContext {
+                                    mode: mode.into(),
+                                    open_tasks,
+                                    opencode_available: false,
+                                    claude_available: !skipped.contains("claude") && self.claude_available(&cfg),
+                                    codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
+                                    api_ready: self.api_ready(&cfg),
+                                },
+                                &ChooseOpts { prefer_free: false, free_only: false },
+                            );
+                            queue.extend(extra.drain(..).map(|m| m.id).filter(|id| id != &entry.id));
+                        }
+                    }
+                    match queue.first().and_then(|m| cfg.router.catalog.iter().find(|e| &e.id == m)) {
+                        Some(next) => self.notice(session_id, "warn", format!("{} is unavailable ({}) · trying {}", entry.alias, clip(&why, 160), next.alias)),
+                        None => anyhow::bail!("{} is unavailable ({}) and no other model fits", entry.alias, clip(&why, 200)),
+                    }
+                }
                 TurnEnd::NoAccount => {
                     let who = if entry.provider == "codex" { "Codex isn't" } else { "no Claude account is" };
                     skipped.insert(entry.provider.clone());
@@ -785,9 +1155,9 @@ impl Engine {
                             &RouteContext {
                                 mode: mode.into(),
                                 open_tasks,
-                                opencode_available: !chat && self.opencode_available(&cfg),
+                                opencode_available: self.opencode_available(&cfg),
                                 claude_available: !skipped.contains("claude") && self.claude_available(&cfg),
-                                codex_available: !chat && !skipped.contains("codex") && self.codex_available(&cfg),
+                                codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
                                 api_ready: self.api_ready(&cfg),
                             },
                             &ChooseOpts { prefer_free: true, free_only: false },
@@ -819,9 +1189,7 @@ impl Engine {
                 }
             }
         }
-        let why = if skipped_for_chat {
-            "no model that can chat fits: chats run on Claude accounts and model APIs (Codex and the opencode CLI can't run without tools)"
-        } else if skipped_for_trust {
+        let why = if skipped_for_trust {
             "no model that can work in an untrusted folder fits this request: trust the folder (banner above), or turn on a Claude account or a model API, which run read-only here"
         } else {
             "no other model can take this request right now: check which models are on under router › model catalog"
@@ -880,7 +1248,9 @@ impl Engine {
         }
     }
 
+    /// Stops the session's turn. Prompts queued behind it go back to the composer, not on.
     pub async fn stop(&self, session_id: &str) {
+        self.return_queue(session_id);
         let pid = {
             let map = self.running.lock().unwrap();
             map.get(session_id).map(|h| {
@@ -910,31 +1280,37 @@ impl Engine {
         }
     }
 
+    /// What a runner that has seen none of this session needs to carry on: the semantic handoff
+    /// (tasks, files changed, requests, decisions, open questions, last result), not a transcript.
     fn context_preamble(&self, session_id: &str, max: usize) -> String {
         let Ok(s) = self.session(session_id) else { return String::new() };
-        let digest = s.digest(max);
-        let tasks = s.tasks_text();
-        let mut out = String::new();
-        if !digest.is_empty() {
-            out.push_str("Conversation so far (most recent last):\n");
-            out.push_str(&digest);
-            out.push_str("\n\n");
-        }
-        if !tasks.is_empty() {
-            out.push_str("Task list:\n");
-            out.push_str(&tasks);
-            out.push_str("\n\n");
-        }
-        out
+        let h = s.handoff_before_request(max);
+        if h.is_empty() { String::new() } else { format!("{h}\n\n") }
     }
 
-    /// What other runners did since `runner`'s last turn, up to the current request.
+    /// What other runners did since `runner`'s last turn, up to the current request, as a handoff.
     /// None when nothing happened, or when the runner has never marked the session.
     fn missed_since(s: &Session, runner: &str) -> Option<String> {
         let from = *s.seen.get(runner)?;
         let upto = s.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(s.entries.len());
-        let d = s.digest_range(from, upto, 16_000);
+        let d = s.handoff_range(from, upto, 16_000);
         (!d.trim().is_empty()).then_some(d)
+    }
+
+    /// What an opencode turn is told about other models' work, and whether the opencode session
+    /// really continues. A session the server still has counts as continued only if a turn of
+    /// ours finished in it (`seen`): one created by a turn that failed holds just that request,
+    /// so it gets the whole handoff like a new one.
+    fn opencode_handoff(s: &Session, resumed: bool) -> (String, bool) {
+        if resumed && s.seen.contains_key("opencode") {
+            let h = Self::missed_since(s, "opencode")
+                .map(|m| format!("[routee] Handoff: since your last turn, other models worked on this session:\n{m}\n\n"))
+                .unwrap_or_default();
+            return (h, true);
+        }
+        let h = s.handoff_before_request(24_000);
+        let h = if h.is_empty() { h } else { format!("[routee] Handoff from earlier in this session:\n{h}\n\n") };
+        (h, false)
     }
 
     // ---------- one-shot questions ----------
@@ -983,20 +1359,7 @@ impl Engine {
                     let sys = dir.join(format!("system-{}.md", uuid::Uuid::new_v4()));
                     std::fs::write(&sys, system)?;
                     let _cleanup = TempFile(sys.clone());
-                    let args: Vec<String> = vec![
-                        "-p".into(),
-                        "--output-format".into(),
-                        "text".into(),
-                        "--model".into(),
-                        entry.id.clone(),
-                        "--effort".into(),
-                        "low".into(),
-                        "--no-session-persistence".into(),
-                        "--system-prompt-file".into(),
-                        sys.to_string_lossy().into_owned(),
-                        "--tools".into(),
-                        String::new(),
-                    ];
+                    let args = claude_once_args(&entry.id, &sys, false);
                     let mut cmd = self.claude_command(&cfg, &account, &cwd, args)?;
                     // routee's own folder is never trusted, but say it outright.
                     if self.is_trusted(&cwd) {
@@ -1043,6 +1406,94 @@ impl Engine {
         Ok(text)
     }
 
+    /// Like [`Engine::ask_once`], but hands each sentence to `on_sentence` the moment the model
+    /// has written it, so it can be spoken while the rest is still coming. `on_sentence` returns
+    /// whether to carry on; false stops the model. Returns the whole text written.
+    ///
+    /// Only a Claude model streams. Any other gives its whole answer at once, which is then handed
+    /// over a sentence at a time.
+    pub async fn ask_stream(
+        &self,
+        model: &str,
+        system: &str,
+        prompt: &str,
+        timeout: Duration,
+        on_sentence: &mut (dyn FnMut(String) -> bool + Send),
+    ) -> anyhow::Result<String> {
+        let cfg = self.cfg();
+        let entry = Self::model_entry(&cfg, model);
+        if !matches!(self.runner(&cfg, &entry), Runner::Claude) {
+            let text = self.ask_once(model, system, prompt, timeout).await?;
+            for s in crate::phone::talk::split_sentences(&text) {
+                if !on_sentence(s) {
+                    break;
+                }
+            }
+            return Ok(text);
+        }
+        let dir = routee_home().join("assistant");
+        std::fs::create_dir_all(&dir)?;
+        let cwd = dir.to_string_lossy().into_owned();
+        let account = accounts::pick(&cfg, &self.state()).cloned().ok_or_else(|| anyhow::anyhow!("no Claude account is usable"))?;
+        let sys = dir.join(format!("system-{}.md", uuid::Uuid::new_v4()));
+        std::fs::write(&sys, system)?;
+        let _cleanup = TempFile(sys.clone());
+        let mut cmd = self.claude_command(&cfg, &account, &cwd, claude_once_args(&entry.id, &sys, true))?;
+        if self.is_trusted(&cwd) {
+            cmd.args(claude::UNTRUSTED_FLAGS);
+        }
+        let run = async {
+            let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not start claude: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(prompt.as_bytes()).await?;
+                drop(stdin);
+            }
+            let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("claude gave no output"))?;
+            let mut lines = BufReader::new(stdout).lines();
+            let mut sentences = crate::phone::talk::Sentences::default();
+            let mut text = String::new();
+            let mut going = true;
+            let mut result: Option<anyhow::Result<String>> = None;
+            while let Some(line) = lines.next_line().await? {
+                for ev in claude::parse_line(&line) {
+                    match ev {
+                        claude::Ev::TextDelta(t) if going => {
+                            text.push_str(&t);
+                            for s in sentences.push(&t) {
+                                if going && !on_sentence(s) {
+                                    going = false;
+                                }
+                            }
+                        }
+                        claude::Ev::Result { is_error, text: full, .. } => {
+                            result = Some(if is_error { Err(anyhow::anyhow!("{}", clip(&full, 200))) } else { Ok(full) });
+                        }
+                        _ => {}
+                    }
+                }
+                if !going || result.is_some() {
+                    break;
+                }
+            }
+            if going {
+                if let Some(rest) = sentences.finish() {
+                    on_sentence(rest);
+                }
+            }
+            if !going {
+                let _ = child.kill().await;
+                return Ok(text);
+            }
+            match result {
+                Some(Err(e)) => Err(e),
+                Some(Ok(full)) if text.trim().is_empty() => Ok(full),
+                _ if !text.trim().is_empty() => Ok(text),
+                _ => Err(anyhow::anyhow!("{model} gave an empty reply")),
+            }
+        };
+        tokio::time::timeout(timeout, run).await.map_err(|_| anyhow::anyhow!("{model} took longer than {} ms", timeout.as_millis()))?
+    }
+
     /// The command for a warm Claude on a phone call (`phone::brain`): `claude -p` reading
     /// stream-json messages from stdin for as long as the call lasts. Its only tools are Read,
     /// Grep and Glob, limited to `dirs` (none when `dirs` is empty), and it runs with every
@@ -1064,6 +1515,8 @@ impl Engine {
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
+            // The text arrives as it is written, so a spoken summary can start early.
+            "--include-partial-messages".into(),
             "--model".into(),
             entry.id.clone(),
             "--effort".into(),
@@ -1177,6 +1630,7 @@ impl Engine {
             s.push_str("\nProject instructions (follow them):");
             s.push_str(&proj);
         }
+        s.push_str(&memory::prompt_section(cwd, trusted, trusted));
         if cfg.optimize.enabled && cfg.optimize.terse_replies {
             s.push('\n');
             s.push_str(optimize::TERSE_SYSTEM_PROMPT);
@@ -1236,18 +1690,13 @@ impl Engine {
         let session = self.session(session_id)?;
         let first_here = session.agent_log.is_empty();
         let missed = if first_here {
-            let upto = session.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(0);
-            let d = session.digest_range(0, upto, 24_000);
+            let d = session.handoff_before_request(24_000);
             (!d.trim().is_empty()).then_some(d)
         } else {
             Self::missed_since(&session, "routee")
         };
         let text = match missed {
-            Some(m) => {
-                let tasks = session.tasks_text();
-                let tasks = if tasks.is_empty() { String::new() } else { format!("\nTask list:\n{tasks}\n") };
-                format!("[routee] Earlier in this session (handled by other models):\n{m}\n{tasks}\nCurrent request:\n{prompt}")
-            }
+            Some(m) => format!("[routee] Handoff from other models earlier in this session:\n{m}\n\nCurrent request:\n{prompt}"),
             None => prompt.to_string(),
         };
         let mut log = session.agent_log.clone();
@@ -1256,15 +1705,11 @@ impl Engine {
 
         let shell = agent_tools::shell();
         let trusted = self.turn_rules(session_id).1;
-        let (tools, system) = if session.chat {
-            (vec![], chat_system(&cfg))
-        } else {
-            let subagent = trusted && cfg.opencode.enabled && cfg.opencode.allow_subagent && self.opencode_available(&cfg);
-            (
-                agent_tools::defs(&mcp_server::design_tool_defs(), subagent, &shell.label),
-                self.agent_system(&cfg, &cwd, mode, &shell.label, subagent, trusted),
-            )
-        };
+        let subagent = trusted && cfg.opencode.enabled && cfg.opencode.allow_subagent && self.opencode_available(&cfg);
+        let (tools, system) = (
+            agent_tools::defs(&[mcp_server::design_tool_defs(), mcp_server::memory_tool_defs()].concat(), subagent, &shell.label),
+            self.agent_system(&cfg, &cwd, mode, &shell.label, subagent, trusted),
+        );
         let mut quirks = llm::Quirks::default();
         let (mut tokens_in, mut tokens_out) = (0u64, 0u64);
         let steps = cfg.agent.max_steps.max(1);
@@ -1296,7 +1741,8 @@ impl Engine {
             if ctx_now > 0 {
                 self.edit(session_id, |s| s.context_tokens = ctx_now);
             }
-            if cfg.show_thinking {
+            // Recorded whether or not it's shown: the UI hides it while `show_thinking` is off.
+            {
                 // Anthropic thinking blocks carry readable text (redacted ones don't).
                 // OpenAI-compatible providers send reasoning text instead.
                 let shown: Vec<&str> = reply
@@ -1392,6 +1838,7 @@ impl Engine {
                 out
             }
             "opencode_task" => self.subagent(session_id, call.args.clone()).await,
+            n if n.starts_with(memory::TOOL_PREFIX) => memory::run(n, cwd, &call.args),
             _ => agent_tools::run(&call.name, &call.args, cwd, cfg.agent.bash_timeout_secs, cfg.agent.max_tool_output, cancelled).await,
         };
         match r {
@@ -1404,7 +1851,7 @@ impl Engine {
         accounts::is_limit_text(text, &cfg.safety.refusal_patterns)
     }
 
-    async fn opencode_turn(&self, session_id: &str, d: &Decision, prompt: &str, mode: &str) -> anyhow::Result<TurnEnd> {
+    async fn opencode_turn(&self, session_id: &str, d: &Decision, prompt: &str, mode: &str, cancelled: &Arc<AtomicBool>) -> anyhow::Result<TurnEnd> {
         let cfg = self.cfg();
         let session = self.session(session_id)?;
         // try_models already skips this runner in untrusted folders; this keeps it true for any caller.
@@ -1415,7 +1862,55 @@ impl Engine {
             _ => "",
         };
         let terse = if cfg.optimize.enabled && cfg.optimize.terse_replies { format!("{}\n\n", optimize::TERSE_SYSTEM_PROMPT) } else { String::new() };
+        // This CLI has no memory tools, so it only reads what earlier sessions saved.
+        let terse = format!("{}\n{terse}", memory::prompt_section(&session.cwd, true, false));
+        let variant =if cfg.opencode.use_variants { Some(d.effort.as_str()) } else { None };
+        let selector = opencode::selector(&d.model, variant);
+
+        // Preferred path: the opencode server, which keeps the conversation between turns.
+        if let Ok(srv) = opencode::server(&cfg).await {
+            let known = session.opencode_session.as_deref();
+            let (oc_id, resumed) = opencode::ensure_session(&srv, &session.cwd, known, &selector).await?;
+            if known != Some(oc_id.as_str()) {
+                self.edit(session_id, |s| s.opencode_session = Some(oc_id.clone()));
+            }
+            // A continued session already holds this runner's own history, so it only hears what
+            // other models did since; a new one gets the whole handoff (and the terse-reply rule,
+            // which a continued session already has).
+            let (handoff, continued) = Self::opencode_handoff(&session, resumed);
+            let handoff = if continued { handoff } else { format!("{terse}{handoff}") };
+            let text = if handoff.is_empty() && rule.is_empty() { prompt.to_string() } else { format!("{rule}{handoff}Current request:\n{prompt}") };
+
+            let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+            let sid = session_id.to_string();
+            let app = self.app.clone();
+            let fwd = tokio::spawn(async move {
+                while let Some(t) = rx.recv().await {
+                    let _ = app.emit(EVENT, UiEvent::Delta { session_id: sid.clone(), text: t });
+                }
+            });
+            let out = opencode::prompt(&srv, &oc_id, &text, Some(tx), cancelled).await;
+            let _ = fwd.await;
+            let out = out?;
+            if out.interrupted {
+                self.notice(session_id, "dim", "stopped");
+                if !out.text.trim().is_empty() {
+                    self.push(session_id, Entry::Assistant { text: out.text, provider: d.model.clone() });
+                }
+                self.push(session_id, Entry::TurnDone { cost_usd: 0.0, input_tokens: 0, output_tokens: 0, account: None });
+                return Ok(TurnEnd::Done);
+            }
+            if out.ok {
+                self.push(session_id, Entry::Assistant { text: out.text, provider: d.model.clone() });
+                self.push(session_id, Entry::TurnDone { cost_usd: 0.0, input_tokens: 0, output_tokens: 0, account: None });
+                return Ok(TurnEnd::Done);
+            }
+            return self.opencode_failed(session_id, &cfg, &out.error, out.retry_after_ms);
+        }
+
+        // No usable server: one `opencode run` per turn, which can't continue a conversation.
         let ctx = self.context_preamble(session_id, 12_000);
+        let ctx = if ctx.is_empty() { ctx } else { format!("[routee] Handoff from earlier in this session:\n{ctx}") };
         let full = format!("{terse}{rule}{ctx}Current request:\n{prompt}");
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let (pid_tx, pid_rx) = oneshot::channel();
@@ -1445,8 +1940,25 @@ impl Engine {
             self.push(session_id, Entry::TurnDone { cost_usd: 0.0, input_tokens: 0, output_tokens: 0, account: None });
             Ok(TurnEnd::Done)
         } else {
-            anyhow::bail!("opencode failed: {}", clip(out.stderr.trim(), 400))
+            let why = if out.stderr.trim().is_empty() { out.output.trim().to_string() } else { out.stderr.trim().to_string() };
+            self.opencode_failed(session_id, &cfg, &why, None)
         }
+    }
+
+    /// Sorts a failed opencode turn: a refusal, a usage limit (parks opencode until it resets), or an error.
+    fn opencode_failed(&self, session_id: &str, cfg: &Config, why: &str, retry_after_ms: Option<u64>) -> anyhow::Result<TurnEnd> {
+        if Self::looks_refused(why, cfg) {
+            return Ok(TurnEnd::Refused(clip(why.trim(), 200)));
+        }
+        if accounts::is_limit_text(why, &cfg.limit_patterns) || why.contains("free-limit") || retry_after_ms.is_some_and(|_| why.contains("429")) {
+            // Park opencode until its stated reset (or the cooldown) and let the turn move on.
+            let stated = retry_after_ms.map(|ms| now() + (ms / 1000) as i64).or_else(|| accounts::reset_time(why));
+            let until = stated.unwrap_or_else(|| now() + cfg.failover.cooldown_minutes as i64 * 60);
+            self.park_opencode(until, why, stated.is_none());
+            self.notice(session_id, "warn", format!("opencode hit its usage limit · not using it until it resets · {}", clip(why, 160)));
+            return Ok(TurnEnd::Unavailable(clip(why, 200)));
+        }
+        anyhow::bail!("opencode failed: {}", clip(why, 400))
     }
 
     // ---------- Codex CLI ----------
@@ -1480,7 +1992,8 @@ impl Engine {
     /// account takes over with a summary (a thread can't move between accounts' homes).
     async fn codex_turn(&self, session_id: &str, d: &Decision, prompt: &str, mode: &str, cancelled: &Arc<AtomicBool>) -> anyhow::Result<TurnEnd> {
         // try_models already skips Codex in untrusted folders; this keeps it true for any caller.
-        anyhow::ensure!(self.is_trusted(&self.session(session_id)?.cwd), "Codex doesn't run in a folder the user hasn't trusted");
+        let s = self.session(session_id)?;
+        anyhow::ensure!(self.is_trusted(&s.cwd), "Codex doesn't run in a folder the user hasn't trusted");
         let mut switched_from: Option<String> = None;
         let mut exec_only = false;
         for _ in 0..self.cfg().codex.accounts.len() + 2 {
@@ -1525,9 +2038,11 @@ impl Engine {
         let session = self.session(session_id)?;
         let has_history = session.entries.iter().filter(|e| matches!(e, Entry::User { .. })).count() > 1;
         let terse = if cfg.optimize.enabled && cfg.optimize.terse_replies { format!("{}\n\n", optimize::TERSE_SYSTEM_PROMPT) } else { String::new() };
+        // Codex has no memory tools, so it only reads what earlier sessions saved.
+        let terse = format!("{}\n{terse}", memory::prompt_section(&session.cwd, self.is_trusted(&session.cwd), false));
         Ok(match (resuming, switched_from) {
             (true, _) => match Self::missed_since(&session, "codex") {
-                Some(missed) => format!("{rule}[routee] Since your last turn, other models worked on this session:\n{missed}\n\nCurrent request:\n{prompt}"),
+                Some(missed) => format!("{rule}[routee] Handoff: since your last turn, other models worked on this session:\n{missed}\n\nCurrent request:\n{prompt}"),
                 None => format!("{rule}{prompt}"),
             },
             (false, Some(from)) => format!(
@@ -1680,9 +2195,14 @@ impl Engine {
         });
 
         let text = self.codex_text(session_id, prompt, pol.rule, resuming, switched_from)?;
+        // Attached images go in as local image inputs, after the text.
+        let mut input = vec![json!({ "type": "text", "text": text })];
+        for p in self.turn_images.lock().unwrap().get(session_id).cloned().unwrap_or_default() {
+            input.push(json!({ "type": "localImage", "path": p.to_string_lossy() }));
+        }
         let mut turn = json!({
             "threadId": thread,
-            "input": [{ "type": "text", "text": text }],
+            "input": input,
             "approvalPolicy": pol.approval,
             "sandboxPolicy": pol.sandbox_policy,
             "effort": d.effort.as_str(),
@@ -1728,6 +2248,8 @@ impl Engine {
                         match ev {
                             CodexEv::Thread(_) => {}
                             CodexEv::Delta(text) => self.emit(UiEvent::Delta { session_id: session_id.into(), text }),
+                            CodexEv::ThinkingDelta(text) => self.emit(UiEvent::ThinkingDelta { session_id: session_id.into(), text }),
+                            CodexEv::Thinking(text) => self.push(session_id, Entry::Thinking { text, provider: d.model.clone() }),
                             CodexEv::Text(t) => self.push(session_id, Entry::Assistant { text: t, provider: d.model.clone() }),
                             CodexEv::CommandStart { id, command } => {
                                 commands.insert(id.clone());
@@ -1869,6 +2391,10 @@ impl Engine {
         let cfg = self.cfg();
         let bin = proc_util::resolve_program(&cfg.codex.path)
             .ok_or_else(|| anyhow::anyhow!("Codex CLI not found. Install it or set its path under accounts › tools."))?;
+        let images = self.turn_images.lock().unwrap().get(session_id).map_or(0, |v| v.len());
+        if images > 0 {
+            self.notice(session_id, "warn", format!("this Codex runs through codex exec, which routee doesn't give images to, so the {images} attached image(s) were left out"));
+        }
         let sandbox = codex::sandbox_for(mode);
         let mut effort = Some(d.effort.as_str());
         let mut fresh = switched_from.is_some();
@@ -1924,6 +2450,7 @@ impl Engine {
                             });
                         }
                         CodexEv::Text(t) => self.push(session_id, Entry::Assistant { text: t, provider: d.model.clone() }),
+                        CodexEv::Thinking(text) => self.push(session_id, Entry::Thinking { text, provider: d.model.clone() }),
                         CodexEv::CommandStart { id, command } => {
                             commands.insert(id.clone());
                             self.push(session_id, Entry::ToolUse { id, name: "Bash".into(), input: json!({ "command": command }), subagent: false });
@@ -2037,7 +2564,7 @@ impl Engine {
             } else if seeded {
                 format!("[routee] Context from earlier in this session:\n\n{}Current request:\n{prompt}", self.context_preamble(session_id, 24_000))
             } else if let (Some(_), Some(missed)) = (&resume, Self::missed_since(&session, "claude")) {
-                format!("[routee] Since your last turn, other models worked on this session:\n{missed}\n\nCurrent request:\n{prompt}")
+                format!("[routee] Handoff: since your last turn, other models worked on this session:\n{missed}\n\nCurrent request:\n{prompt}")
             } else {
                 prompt.to_string()
             };
@@ -2175,6 +2702,10 @@ impl Engine {
                  this conversation, so give it complete instructions. Check its output before relying on it.\n\n",
             );
         }
+        let cwd = self.session(session_id).map(|s| s.cwd).unwrap_or_default();
+        let trusted = self.is_trusted(&cwd);
+        sys.push_str(&memory::prompt_section(&cwd, trusted, trusted));
+        sys.push('\n');
         if cfg.optimize.enabled && cfg.optimize.terse_replies {
             sys.push_str(optimize::TERSE_SYSTEM_PROMPT);
             sys.push('\n');
@@ -2245,27 +2776,10 @@ impl Engine {
     ) -> anyhow::Result<Outcome> {
         let cfg = self.cfg();
         let session = self.session(session_id)?;
-        let thinking_display = cfg.show_thinking && !self.thinking_unsupported.load(Ordering::SeqCst);
-        let spec = if session.chat {
-            // No tools, no MCP servers (routee's included), no skills and no approval tool. The
-            // chat folder is never trusted, so claude_command adds --restricted, --safe-mode and
-            // --strict-mcp-config too. The chat prompt replaces Claude Code's coding one.
-            let sys = routee_home().join("run").join(format!("{session_id}.chat.md"));
-            std::fs::create_dir_all(routee_home().join("run"))?;
-            std::fs::write(&sys, chat_system(&cfg))?;
-            RunSpec {
-                model: d.model.clone(),
-                effort: d.effort.as_str().into(),
-                mode: mode.into(),
-                resume: resume.clone(),
-                mcp_config_file: None,
-                permission_tool: None,
-                plugin_dirs: vec![],
-                append_system_prompt_file: Some(sys.to_string_lossy().into_owned()),
-                thinking_display,
-                no_tools: true,
-            }
-        } else {
+        // Always asked for, so thinking is there to show when the user turns it on, even mid-turn;
+        // the UI hides it while `show_thinking` is off.
+        let thinking_display = !self.thinking_unsupported.load(Ordering::SeqCst);
+        let spec = {
             let (mcp_file, sys_file) = self.write_run_files(session_id, &cfg)?;
             let plugin = skills::sync_plugin(&cfg, account.config_dir.is_some());
             RunSpec {
@@ -2278,16 +2792,38 @@ impl Engine {
                 plugin_dirs: plugin.map(|p| p.to_string_lossy().into_owned()).into_iter().collect(),
                 append_system_prompt_file: sys_file,
                 thinking_display,
-                no_tools: false,
             }
         };
+        let mut args = claude::build_args(&spec);
+        if cfg.safety.max_turn_usd > 0.0 {
+            args.push("--max-budget-usd".into());
+            args.push(format!("{:.2}", cfg.safety.max_turn_usd));
+        }
+        // Attached images go in as content blocks, which needs the stream-json input format.
+        let images: Vec<(&str, Vec<u8>)> = self
+            .turn_images
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| Some((image_type(p)?, std::fs::read(p).ok()?)))
+            .collect();
+        let stdin_text = if images.is_empty() {
+            prompt.to_string()
+        } else {
+            args.push("--input-format".into());
+            args.push("stream-json".into());
+            claude::user_message_line(prompt, &images)
+        };
         let mut child = self
-            .claude_command(&cfg, account, &session.cwd, claude::build_args(&spec))?
+            .claude_command(&cfg, account, &session.cwd, args)?
             .spawn()
             .map_err(|e| anyhow::anyhow!("could not start claude: {e}"))?;
         self.set_pid(session_id, child.id());
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(prompt.as_bytes()).await?;
+            stdin.write_all(stdin_text.as_bytes()).await?;
             drop(stdin);
         }
         let stderr = child.stderr.take().unwrap();
@@ -2309,8 +2845,13 @@ impl Engine {
         while let Some(line) = lines.next_line().await? {
             for ev in claude::parse_line(&line) {
                 match ev {
-                    Ev::Init { session_id: csid, .. } => {
+                    Ev::Init { session_id: csid, commands, .. } => {
                         saw_init = true;
+                        // Only a trusted session run loads the user's skills and plugins; an untrusted run
+                        // would replace the full list with the bare built-ins.
+                        if !commands.is_empty() && self.turn_rules(session_id).1 {
+                            self.remember_claude_commands(commands);
+                        }
                         let acct = account.id.clone();
                         self.edit(session_id, |s| {
                             s.claude_session_id = Some(csid);
@@ -2436,10 +2977,27 @@ impl Engine {
         }
     }
 
-    /// Syncs free opencode models with Zen's list, applies the fixed Claude and Codex tiers, and
-    /// has the judge rank every automatic entry. Pinned levels are never touched.
+    /// Brings the catalog's Codex entries in line with the models this Codex CLI lists. None when
+    /// Codex is off, missing or couldn't list them (the catalog is then left as it is).
+    pub async fn sync_codex_models(&self) -> Option<ranking::SyncReport> {
+        let cfg = self.cfg();
+        if !cfg.codex.enabled {
+            return None;
+        }
+        let bin = proc_util::resolve_program(&cfg.codex.path)?;
+        let acct = cfg.codex.accounts.iter().find(|a| a.enabled)?;
+        let models = codex::list_models(&bin, acct.home.as_deref()).await.ok()?;
+        let mut report = None;
+        self.update_cfg(|c| report = Some(ranking::sync_codex(&mut c.router.catalog, &models))).ok()?;
+        report
+    }
+
+    /// Syncs free opencode models with Zen's list and Codex models with Codex's own list, applies
+    /// the fixed Claude and Codex tiers, and has the judge rank every automatic entry. Pinned
+    /// levels are never touched.
     pub async fn rank_models(&self) -> RankReport {
         let mut report = RankReport::default();
+        let codex_sync = self.sync_codex_models().await;
         let today = chrono::Local::now().date_naive();
         let zen = match ranking::fetch_zen().await {
             Ok(z) => z,
@@ -2460,6 +3018,11 @@ impl Engine {
                 return report;
             }
         };
+        if let Some(cs) = codex_sync {
+            report.sync.added.extend(cs.added);
+            report.sync.turned_off.extend(cs.turned_off);
+            report.sync.back.extend(cs.back);
+        }
 
         let stats = self.state().model_stats;
         let to_rank: Vec<(&ModelEntry, Option<&ranking::ZenModel>)> = cfg
@@ -2473,6 +3036,14 @@ impl Engine {
             report.ranked = to_rank.len();
             let judged = if !cfg.router.judge_enabled {
                 Err("the AI judge is off".to_string())
+            } else if self.opencode_limited() && self.judge_fallback_model(&cfg).is_some() {
+                // opencode is at its usage limit: Haiku (or Codex) ranks instead.
+                let prompt = ranking::rank_prompt(&to_rank, &stats);
+                let model = self.judge_fallback_model(&cfg).unwrap_or("haiku");
+                self.ask_once(model, "Answer exactly as the instructions say.", &prompt, Duration::from_secs(180))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| ranking::parse_ranks(&t))
             } else if !self.opencode_available(&cfg) && opencode::api_key(&cfg).is_none() {
                 Err("the judge needs the opencode CLI or an opencode API key".to_string())
             } else {
@@ -2552,6 +3123,15 @@ impl Engine {
             "opencode_task" if !trusted => Err("opencode subagents don't run in a folder the user hasn't trusted".into()),
             "opencode_task" if read_only => Err("plan mode: opencode subagents can change files, so they don't run now".into()),
             "opencode_task" => self.subagent(session_id, args).await,
+            // Memory loads into every later session, so it is never changed from a folder the user
+            // hasn't trusted (whose files could be steering the model) or while planning.
+            t if t.starts_with(memory::TOOL_PREFIX) && memory::is_write(t) && read_only => {
+                Err(if trusted { "plan mode: don't change memory yet" } else { "this folder isn't trusted, so memory can't be changed from it" }.into())
+            }
+            t if t.starts_with(memory::TOOL_PREFIX) => {
+                let cwd = self.session(session_id).map(|s| s.cwd).map_err(|e| e.to_string())?;
+                memory::run(t, &cwd, &args)
+            }
             t if t.starts_with("design_") && read_only && t != "design_overview" && t != "design_read" => {
                 Err(if trusted { "plan mode: don't change the design yet" } else { "this folder isn't trusted, so the design can't be changed" }.into())
             }
@@ -2574,7 +3154,8 @@ impl Engine {
         let tool_name = args.get("tool_name").and_then(|t| t.as_str()).unwrap_or("").to_string();
         let input = args.get("input").cloned().unwrap_or(json!({}));
         // routee's design tools only touch <project>/.routee/design, so they never need asking.
-        if tool_name.starts_with("mcp__routee__design_") {
+        // Memory is checked for trust and plan mode in `handle_bridge`, so it needn't ask either.
+        if tool_name.starts_with("mcp__routee__design_") || tool_name.starts_with("mcp__routee__memory_") {
             return json!({"behavior": "allow", "updatedInput": input});
         }
         let reply = self.ask_user(session_id, &tool_name, input.clone()).await;
@@ -2693,24 +3274,6 @@ fn design_tool(cwd: &str, tool: &str, args: &Value) -> anyhow::Result<String> {
     }
 }
 
-/// The system prompt for a chat-tab conversation.
-fn chat_system(cfg: &Config) -> String {
-    let mut s = format!(
-        "You are chatting with the user in routee's chat tab. This is a plain conversation: you have no tools, \
-         no project folder and no access to files, commands or the web, so answer from what you know and from what \
-         the user tells you, and say so when something would need a look you can't take. Replies are shown as \
-         plain text: use short paragraphs, simple lists and fenced code blocks, not tables or headings.\n\
-         Platform: {}. Date: {}.\n",
-        std::env::consts::OS,
-        chrono::Local::now().format("%Y-%m-%d"),
-    );
-    if cfg.optimize.enabled && cfg.optimize.terse_replies {
-        s.push('\n');
-        s.push_str(optimize::TERSE_SYSTEM_PROMPT);
-    }
-    s
-}
-
 /// The same decision, moved onto another catalog model.
 fn with_model(d: &Decision, m: &ModelEntry) -> Decision {
     let mut d = d.clone();
@@ -2719,6 +3282,53 @@ fn with_model(d: &Decision, m: &ModelEntry) -> Decision {
     d.provider = m.provider.clone();
     d.free = m.free;
     d
+}
+
+/// Arguments for a one-off Claude question with no tools and no saved session. With `stream`,
+/// the answer arrives as stream-json events, so its text can be read as it is written.
+pub(crate) fn claude_once_args(model: &str, system_file: &std::path::Path, stream: bool) -> Vec<String> {
+    let mut a: Vec<String> = vec!["-p".into(), "--output-format".into()];
+    if stream {
+        a.extend(["stream-json".into(), "--verbose".into(), "--include-partial-messages".into()]);
+    } else {
+        a.push("text".into());
+    }
+    a.extend([
+        "--model".into(),
+        model.to_string(),
+        "--effort".into(),
+        "low".into(),
+        "--no-session-persistence".into(),
+        "--system-prompt-file".into(),
+        system_file.to_string_lossy().into_owned(),
+        "--tools".into(),
+        String::new(),
+    ]);
+    a
+}
+
+/// Deletes a session's per-turn files (its MCP config, which holds the bridge token and the
+/// servers' own settings, and its system prompt) once the turn is over.
+/// The media type of an image that can be attached, from its extension.
+fn image_type(path: &std::path::Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn remove_run_files(session_id: &str) {
+    let prefix = format!("{session_id}.");
+    if let Ok(rd) = std::fs::read_dir(routee_home().join("run")) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
 }
 
 /// A file deleted when this goes out of scope, so a timed-out call leaves nothing behind.
@@ -2778,4 +3388,81 @@ pub async fn start_bridge(engine: Arc<Engine>) -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod turn_mode_tests {
+    use super::*;
+
+    #[test]
+    fn the_workspace_asks_for_everything_but_reading_in_every_mode() {
+        for asked in ["manual", "accept-edits", "auto", "default"] {
+            assert_eq!(turn_mode(true, true, asked.into()), "manual", "{asked}");
+        }
+        assert_eq!(turn_mode(true, true, "plan".into()), "plan");
+        // Elsewhere the mode asked for stands, and untrusted folders plan.
+        assert_eq!(turn_mode(true, false, "auto".into()), "auto");
+        assert_eq!(turn_mode(false, true, "auto".into()), "plan");
+    }
+
+    #[test]
+    fn the_workspace_is_routees_own_folder() {
+        let dir = Engine::assistant_dir();
+        assert!(Engine::is_assistant_dir(&dir.to_string_lossy()));
+        assert!(!Engine::is_assistant_dir(""));
+        assert!(!Engine::is_assistant_dir(&dir.join("sub").to_string_lossy()));
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    /// A session where opencode did the first request, Claude the second, and the third is asked.
+    fn session() -> Session {
+        let mut s = Session::new("C:/p".into());
+        s.entries.push(Entry::User { text: "add the retry".into(), ts: 0 });
+        s.entries.push(Entry::Assistant { text: "Retry added.".into(), provider: "opencode/x".into() });
+        s.entries.push(Entry::TurnDone { cost_usd: 0.0, input_tokens: 0, output_tokens: 0, account: None });
+        s.seen.insert("opencode".into(), 3);
+        s.entries.push(Entry::User { text: "now the cache".into(), ts: 1 });
+        s.entries.push(Entry::ToolUse { id: "1".into(), name: "Edit".into(), input: json!({"file_path": "src/cache.rs"}), subagent: false });
+        s.entries.push(Entry::Assistant { text: "I chose an LRU instead of a TTL map.".into(), provider: "claude".into() });
+        s.entries.push(Entry::TurnDone { cost_usd: 0.0, input_tokens: 0, output_tokens: 0, account: None });
+        s.seen.insert("claude".into(), 8);
+        s.entries.push(Entry::User { text: "and the docs".into(), ts: 2 });
+        s
+    }
+
+    #[test]
+    fn a_continued_opencode_session_hears_only_what_others_did() {
+        let (h, continued) = Engine::opencode_handoff(&session(), true);
+        assert!(continued);
+        assert!(h.contains("since your last turn") && h.contains("src/cache.rs") && h.contains("LRU instead of a TTL map"), "{h}");
+        assert!(!h.contains("add the retry"), "its own earlier request is already in its session: {h}");
+    }
+
+    #[test]
+    fn a_continued_session_with_nothing_missed_hears_nothing() {
+        let mut s = session();
+        s.seen.insert("opencode".into(), 8);
+        assert_eq!(Engine::opencode_handoff(&s, true), (String::new(), true));
+    }
+
+    #[test]
+    fn a_new_session_gets_the_whole_handoff() {
+        let (h, continued) = Engine::opencode_handoff(&session(), false);
+        assert!(!continued);
+        assert!(h.contains("Handoff from earlier") && h.contains("add the retry") && h.contains("src/cache.rs"), "{h}");
+        assert!(!h.contains("and the docs"), "the current request is sent separately: {h}");
+    }
+
+    #[test]
+    fn a_session_whose_first_turn_failed_is_not_treated_as_continued() {
+        let mut s = session();
+        s.seen.remove("opencode");
+        let (h, continued) = Engine::opencode_handoff(&s, true);
+        assert!(!continued);
+        assert!(h.contains("add the retry"), "{h}");
+    }
 }

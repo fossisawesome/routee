@@ -21,11 +21,16 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 - **Router.** An AI judge (an opencode model; DeepSeek by default) scores each prompt on six axes. From
   those scores it picks a **capability level** (light, mid, strong, frontier) and an **effort**
   (low … max), and the two are chosen independently. The judge's instructions live in
-  `~/.routee/router/judge.md`. If the judge is slow, off or returns bad JSON, keyword heuristics take
-  over.
+  `~/.routee/router/judge.md` (an unedited copy of an older default is upgraded automatically). If the
+  judge is slow, off or returns bad JSON, keyword heuristics take over.
+  - The judge is told to be frugal, and routee holds it to its own scores: xhigh and max need deep
+    work (depth 0.75 and 0.9), and frontier needs broad work (breadth 0.55). A pick the scores don't
+    back comes down a step, and the route line says "eased from …". `/xhigh`, `/max`, `/frontier` and
+    the effort picker are never eased.
 - **Model catalog.** Claude, Codex, opencode and API models compete on equal terms. Any enabled model
   that reaches the needed level can take a prompt. With "prefer free" on, free models with no token cap
-  win whenever one is good enough. A free model running just under its level gets one notch more effort.
+  win whenever one is good enough. A free model running just under its level gets one notch more effort,
+  up to high.
 - **Levels rank themselves.**
   - Claude's tiers are fixed whatever the version: Opus is frontier, Sonnet strong, Haiku mid. The same
     goes for API ids such as `anthropic/claude-sonnet-6-1`. Codex's default model is frontier.
@@ -39,11 +44,11 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     "estimate". Earlier rankings are kept.
   - Pick a level yourself to pin it, and ranking leaves it alone. "pinned ↺" hands it back.
 - **Overrides.** Put tokens before a prompt:
-  - a model alias: `!opus`, `!deepseek`, `!pickle`
-  - a level: `!light` … `!frontier`
-  - an effort: `!low` … `!max`
-  - `!free` to use free models only
-  - `!go` to skip the clarify step
+  - a model alias: `/opus`, `/deepseek`, `/pickle`
+  - a level: `/light` … `/frontier`
+  - an effort: `/low` … `/max`
+  - `/free` to use free models only
+  - `/go` to skip the clarify step
 - **routee's own agent loop.** Models on an API provider run in routee itself, not inside another CLI:
   - Tools named like Claude Code's: Read, Write, Edit, Bash, Grep, Glob, LS and TodoWrite, plus the
     design tools and `opencode_task`. On Windows, Bash runs Git Bash when it is installed, otherwise
@@ -76,7 +81,29 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     move between accounts' folders).
   - Older CLIs without app-server run through `codex exec`, which can't ask for approval: there
     manual and plan run read-only.
-  - Add specific models as `codex/<model>`; `codex/default` lets Codex choose.- **Clarify.** When the judge rates a prompt as too vague, routee shows its questions before running.
+  - Codex's models are listed one by one, like Claude's: routee asks Codex for its model list
+    (`model/list`) at start and on each ranking and adds them as `codex/<model>`. Codex's default
+    model is frontier; the others are ranked by the judge. `codex/default` (let Codex choose) is
+    turned off once the list arrives, and is used when Codex can't list its models.
+- **Effort per model.** Each model offers its own effort levels, and the effort picker shows only
+  those. Codex's and opencode's lists come from the providers; Claude's are
+  the Claude CLI's global list (`low` to `max`), since it exposes no per-model levels. A `/high` or picker choice a model doesn't offer moves down to
+  the nearest level it does.
+- **Attachments.** Attach files with "+ attach" or by dropping them on the window. Text files (up to
+  256 KB) go into the prompt; images (png, jpg, gif, webp, up to 10 MB) go to Claude and to Codex
+  through app-server (not the older `codex exec`). Other models get a note that they were left out.
+- **Queue and stop.** A prompt sent while a turn runs waits in a queue and runs next. Esc stops the
+  turn (also while the judge is still deciding) and puts queued prompts back in the prompt box; a
+  failed turn or a clarifying question does the same. Esc on an approval denies it and stops.
+- **Windows.** Opening routee again (or Ctrl+Shift+N, or `/window`) opens another window of the same
+  running app, so every window shows the same sessions, turns and approvals live.
+- **Status and commands.** Icons beside session names show running, waiting for approval, a question,
+  a failed turn, or new output since you last looked. Typing `/` lists routee's commands and the ones
+  Claude Code offered on its last run.
+- **Thinking.** Thinking is always recorded and shown in its own small box that folds once done; the
+  "thinking shown/hidden" switch only changes whether you see it, so turning it on mid-session shows
+  what was already thought.
+- **Clarify.** When the judge rates a prompt as too vague, routee shows its questions before running.
   You can answer them in the prompt or run the prompt as it is.
 - **Multiple Claude accounts.** Each account has its own `CLAUDE_CONFIG_DIR`, and you sign in with
   `/login` in a terminal that routee opens. routee never reads credentials. When a usage limit hits,
