@@ -102,6 +102,8 @@ object Phone : LinkListener {
         private set
     /** The text chat: (from you, text). */
     val chat = ArrayDeque<Pair<Boolean, String>>()
+    /** Gets [Message.Notify], [Message.Clear] and [Message.Ring], for the notifications. */
+    var notice: ((Message) -> Unit)? = null
     /** routee's answer to the latest request, for the screen that made it. */
     var lastDone: Message.Done? = null
         private set
@@ -226,7 +228,11 @@ object Phone : LinkListener {
 
     private fun handle(m: Message) {
         when (m) {
-            is Message.Ring -> ring(m.callId, m.items)
+            is Message.Ring -> {
+                notice?.invoke(m)
+                ring(m.callId, m.items)
+            }
+            is Message.Notify, is Message.Clear -> notice?.invoke(m)
             is Message.Hangup -> if (m.callId == callId) endCall(m.reason, tellRoutee = false)
             is Message.Speak -> {
                 caption("routee: ${m.text}")

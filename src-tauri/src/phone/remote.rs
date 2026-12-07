@@ -22,6 +22,7 @@ use crate::router::Effort;
 use crate::store::{clip, Entry};
 use routee_phone_core::proto::{EntryItem, ModelItem, Msg, PendingItem, SessionItem};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 /// Longest name the app may give a session, in characters.
 const MAX_TITLE: usize = 120;
@@ -115,6 +116,15 @@ pub fn by_project(list: Vec<SessionItem>) -> Vec<SessionItem> {
         out.extend(chats.into_iter().map(|s| SessionItem { project: heading.clone(), ..s }));
     }
     out
+}
+
+/// Away from the PC this long, you want to hear about it on the phone.
+const AWAY: Duration = Duration::from_secs(60);
+
+/// Whether to notify the app: for a turn it started, or when you aren't at the PC. `idle` is the
+/// time since the last input there, None when it can't be told.
+pub fn should_notify(from_phone: bool, idle: Option<Duration>) -> bool {
+    from_phone || idle.is_none_or(|d| d >= AWAY)
 }
 
 /// What the phone has shown about itself.
@@ -528,6 +538,17 @@ mod tests {
         assert!(run(delete("s1"), true, &[], &mut d).0);
         assert_eq!(d.renamed, [("s1".into(), "flaky test".into())]);
         assert_eq!(d.deleted, ["s1"]);
+    }
+
+    #[test]
+    fn notifications_are_for_when_you_are_not_looking() {
+        let secs = |s| Some(Duration::from_secs(s));
+        assert!(should_notify(true, secs(0)));
+        assert!(!should_notify(false, secs(0)));
+        assert!(!should_notify(false, secs(59)));
+        assert!(should_notify(false, secs(60)));
+        // No way to tell whether you're at the PC: say it.
+        assert!(should_notify(false, None));
     }
 
     #[test]

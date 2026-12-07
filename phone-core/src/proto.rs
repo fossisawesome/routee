@@ -180,6 +180,10 @@ pub enum Msg {
     /// routee → phone: the end of the watched session's reply that is still being written; the
     /// whole of it each time, empty once its entry has arrived.
     Live { session_id: String, text: String },
+    /// routee → phone: something to put in a notification. Never rings and never answers.
+    Notify { reason: RingReason, session_id: String, title: String },
+    /// routee → phone: that session's notification is out of date.
+    Clear { session_id: String },
     /// phone → routee: start a turn. `mode` is plan, default, accept-edits or auto. Needs the
     /// phone unlocked.
     /// `model` is a [`ModelItem`] id and `effort` one of its efforts; None lets routee route.

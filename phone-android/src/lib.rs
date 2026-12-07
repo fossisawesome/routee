@@ -274,6 +274,9 @@ pub enum Message {
     Older { session_id: String, before: u64 },
     Earlier { session_id: String, entries: Vec<EntryInfo> },
     Live { session_id: String, text: String },
+    /// `reason` as in [`RingInfo`].
+    Notify { reason: String, session_id: String, title: String },
+    Clear { session_id: String },
     /// `mode`: "plan", "default", "accept-edits" or "auto".
     SendPrompt { req: u64, session_id: String, text: String, mode: String, model: Option<String>, effort: Option<String> },
     StopTurn { req: u64, session_id: String },
@@ -370,6 +373,8 @@ impl From<Msg> for Message {
                 entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
             },
             Msg::Live { session_id, text } => Message::Live { session_id, text },
+            Msg::Notify { reason, session_id, title } => Message::Notify { reason: name_of(&reason), session_id, title },
+            Msg::Clear { session_id } => Message::Clear { session_id },
             Msg::SendPrompt { req, session_id, text, mode, model, effort } => Message::SendPrompt { req, session_id, text, mode, model, effort },
             Msg::StopTurn { req, session_id } => Message::StopTurn { req, session_id },
             Msg::NewSession { req, folder } => Message::NewSession { req, folder },
@@ -460,6 +465,8 @@ impl TryFrom<Message> for Msg {
                 entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
             },
             Message::Live { session_id, text } => Msg::Live { session_id, text },
+            Message::Notify { reason, session_id, title } => Msg::Notify { reason: parse_name::<RingReason>(&reason, "ring reason")?, session_id, title },
+            Message::Clear { session_id } => Msg::Clear { session_id },
             Message::SendPrompt { req, session_id, text, mode, model, effort } => Msg::SendPrompt { req, session_id, text, mode, model, effort },
             Message::StopTurn { req, session_id } => Msg::StopTurn { req, session_id },
             Message::NewSession { req, folder } => Msg::NewSession { req, folder },

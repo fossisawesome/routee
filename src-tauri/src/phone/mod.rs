@@ -205,6 +205,10 @@ pub struct Phone {
     /// Each running session's reply so far, until its entry arrives.
     live: Mutex<HashMap<String, String>>,
     live_due: std::sync::atomic::AtomicBool,
+    /// Sessions whose running turn the app sent.
+    from_phone: Mutex<HashSet<String>>,
+    /// Approvals waiting that the app was told about: request → session.
+    asked: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Serialize)]
@@ -299,6 +303,8 @@ impl Phone {
             entries_due: Default::default(),
             live: Default::default(),
             live_due: Default::default(),
+            from_phone: Default::default(),
+            asked: Default::default(),
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         engine.set_event_tap(tx);
@@ -818,6 +824,9 @@ impl Phone {
                     let mut desk = RemoteDesk { engine: &self.engine, phone: self };
                     remote::handle(&m, &remote::Phone { unlocked, seen: &seen }, &mut desk)
                 };
+                if let (Msg::SendPrompt { session_id, .. }, Some(Msg::Done { ok: true, .. })) = (&m, &reply) {
+                    self.from_phone.lock().unwrap().insert(session_id.clone());
+                }
                 if let Some(r) = reply {
                     self.send(device_id, r);
                 }
@@ -1388,7 +1397,10 @@ impl Phone {
             UiEvent::Permission { request_id, session_id, tool_name, input } => {
                 let title = format!("{tool_name} · {}", self.session_title(&session_id));
                 let info = ApprovalInfo { request_id: request_id.clone(), tool_name, input };
-                self.ringer.lock().unwrap().add(request_id, ring_item(RingReason::Approval, &session_id, &title), Some(info.clone()), now);
+                self.ringer.lock().unwrap().add(request_id.clone(), ring_item(RingReason::Approval, &session_id, &title), Some(info.clone()), now);
+                self.asked.lock().unwrap().insert(request_id, session_id.clone());
+                let from_phone = self.from_phone.lock().unwrap().contains(&session_id);
+                self.notify(RingReason::Approval, &session_id, from_phone);
                 // Asked straight away on a call already in progress.
                 for id in self.calls() {
                     self.with_call(&id, |call, _, out| call.add_approval(info.clone(), out));
@@ -1397,6 +1409,13 @@ impl Phone {
             }
             UiEvent::PermissionResolved { request_id } => {
                 self.ringer.lock().unwrap().remove(&request_id);
+                let answered = {
+                    let mut asked = self.asked.lock().unwrap();
+                    asked.remove(&request_id).filter(|s| !asked.values().any(|other| other == s))
+                };
+                if let Some(session_id) = answered {
+                    self.clear_notice(&session_id);
+                }
                 self.broadcast(Msg::ApprovalResolved { request_id: request_id.clone() }, None);
                 for id in self.calls() {
                     self.with_call(&id, |call, _, out| call.resolved_elsewhere(&request_id, out));
@@ -1405,11 +1424,13 @@ impl Phone {
             UiEvent::Busy { session_id, busy: true } => {
                 self.turns.lock().unwrap().insert(session_id.clone(), TurnFlags::default());
                 self.ringer.lock().unwrap().session_restarted(&session_id);
+                self.clear_notice(&session_id);
             }
             UiEvent::Busy { session_id, busy: false } => {
                 self.live.lock().unwrap().remove(&session_id);
                 self.push_live_soon();
                 let flags = self.turns.lock().unwrap().remove(&session_id).unwrap_or_default();
+                let from_phone = self.from_phone.lock().unwrap().remove(&session_id);
                 let chat = self.engine.session(&session_id).map(|s| s.chat).unwrap_or(false);
                 // A call or chat that sent this turn hears how it went, instead of a ring.
                 let following = self.following(&session_id);
@@ -1434,6 +1455,7 @@ impl Phone {
                 } else {
                     RingReason::TurnFinished
                 };
+                self.notify(reason, &session_id, from_phone);
                 let title = self.session_title(&session_id);
                 let item = ring_item(reason, &session_id, &title);
                 let mut ringer = self.ringer.lock().unwrap();
@@ -1451,7 +1473,10 @@ impl Phone {
                     t.failed = true;
                 } else {
                     drop(turns);
-                    self.ringer.lock().unwrap().mark_failed(&session_id, now, Duration::from_secs(10));
+                    let corrected = self.ringer.lock().unwrap().mark_failed(&session_id, now, Duration::from_secs(10));
+                    if corrected {
+                        self.notify(RingReason::TurnFailed, &session_id, false);
+                    }
                     // A prompt from a call that never started (busy, refused…): say why.
                     for (id, lane) in self.following(&session_id) {
                         self.with_lane(&id, lane, |call, _, out| call.turn_done(&session_id, &format!("That failed: {}", clip_words(&text, 30)), "", out));
@@ -1460,10 +1485,39 @@ impl Phone {
             }
             UiEvent::Entry { session_id, entry: Entry::Clarify { .. } } => {
                 self.turns.lock().unwrap().entry(session_id.clone()).or_default().clarify = true;
+                let from_phone = self.from_phone.lock().unwrap().contains(&session_id);
+                self.notify(RingReason::Clarify, &session_id, from_phone);
                 let title = self.session_title(&session_id);
                 self.ringer.lock().unwrap().add(format!("clarify:{session_id}"), ring_item(RingReason::Clarify, &session_id, &title), None, now);
             }
             _ => {}
+        }
+    }
+
+    /// A notification for the app, when it's worth one ([`remote::should_notify`]). Not for the
+    /// assistant's hidden chats, nor to a phone on a call, which hears it.
+    fn notify(&self, reason: RingReason, session_id: &str, from_phone: bool) {
+        let idle = if idle::locked() { Some(Duration::MAX) } else { idle::idle() };
+        if !remote::should_notify(from_phone, idle) {
+            return;
+        }
+        let Ok(s) = self.engine.session(session_id) else { return };
+        if s.chat {
+            return;
+        }
+        let m = Msg::Notify { reason, session_id: s.id, title: crate::store::clip(&s.title, 120) };
+        for c in self.rt.lock().unwrap().conns.values_mut() {
+            if c.app >= 2 && c.call.is_none() {
+                c.post(m.clone());
+            }
+        }
+    }
+
+    fn clear_notice(&self, session_id: &str) {
+        for c in self.rt.lock().unwrap().conns.values_mut() {
+            if c.app >= 2 {
+                c.post(Msg::Clear { session_id: session_id.into() });
+            }
         }
     }
 
