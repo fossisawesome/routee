@@ -54,26 +54,7 @@ export function clear(el: Element) {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
 
-export function ago(ts: number) {
-  const s = Math.max(0, Date.now() / 1000 - ts);
-  if (s < 60) return "now";
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86400)}d`;
-}
-
-export function until(ts: number) {
-  const s = Math.max(0, ts - Date.now() / 1000);
-  const hh = Math.floor(s / 3600);
-  const mm = Math.floor((s % 3600) / 60);
-  return hh > 0 ? `in ${hh}h ${String(mm).padStart(2, "0")}m` : `in ${mm}m`;
-}
-
-export function kfmt(n: number) {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
-  return String(n);
-}
+export { ago, cost, duration, kfmt, until } from "./format";
 
 export function toast(text: string, level: "ok" | "err" | "dim" = "dim") {
   const t = h("div", { class: `toast ${level}`, role: "status" }, text);

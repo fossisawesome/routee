@@ -239,7 +239,7 @@ export class PhoneView {
       ...st.devices.map((d) => h("div", { class: "row" },
         span(d.connected ? "ok" : "dim", d.connected ? "●" : "○"),
         h("span", { style: { flex: "1 1 auto" } }, d.name,
-          span("dim", d.connected ? ` · connected${d.unlocked ? " · unlocked" : " · locked"}` : d.last_seen ? ` · last seen ${ago(d.last_seen)} ago` : " · never connected")),
+          span("dim", d.connected ? ` · connected${d.unlocked ? " · unlocked" : " · locked"}` : d.last_seen ? ` · last seen ${ago(d.last_seen)}` : " · never connected")),
         h("button", {
           class: "btn danger",
           onclick: async () => {
