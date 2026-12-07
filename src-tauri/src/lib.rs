@@ -126,8 +126,13 @@ fn delete_session(e: Eng, id: String) -> Res<()> {
 }
 
 #[tauri::command]
-async fn rewind_session(e: Eng<'_>, id: String, entry: usize) -> Res<String> {
-    e.inner().clone().rewind(&id, entry).await.map_err(err)
+fn rename_session(e: Eng, id: String, title: String) -> Res<()> {
+    e.rename_session(&id, &title).map_err(err)
+}
+
+#[tauri::command]
+async fn rewind_session(e: Eng<'_>, id: String, entry: usize, ts: Option<i64>, conversation: bool, code: bool) -> Res<()> {
+    e.inner().clone().rewind(&id, entry, ts, conversation, code).await.map_err(err)
 }
 
 #[tauri::command]
@@ -929,6 +934,7 @@ pub fn run() {
             new_session,
             set_session_cwd,
             delete_session,
+            rename_session,
             is_busy,
             send_prompt,
             stop_turn,

@@ -2,9 +2,10 @@
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { api, type Entry, type Session, type SessionSummary, type Task, type UiEvent } from "../api";
 import { ago, clear, duration, h, kfmt, span, toast } from "../dom";
-import { MODES, store } from "../state";
+import { MODES, sessionKey, store } from "../state";
 import { button, dot, icon, segmented } from "../ui";
 import { chunkStart } from "../paging";
+import { Drafts } from "../drafts";
 import { finishThinking, liveThinkingEl, thinkingButton, thinkingEl } from "./common";
 import { Attachments, markSeen, ModelPicker, QueueBar, SlashMenu, statusIcon, type SlashItem } from "./composer";
 
@@ -149,10 +150,14 @@ export class SessionView {
   private modeSlot = h("span", { class: "mode-slot" });
   private routeHint = span("dim t-small ellipsis");
   private ctxEl = span("dim t-small");
-  private picker = new ModelPicker("routee.code", () => true);
+  private picker = new ModelPicker(() => true);
   private slashMenu: SlashMenu;
   private queueBar = new QueueBar((i) => this.session && api.unqueuePrompt(this.session.id, i));
   private attachments = new Attachments();
+  private drafts = new Drafts();
+  /** Counts moves to another session, so a slower, older one can't win. */
+  private switches = 0;
+  private renaming = false;
   private session: Session | null = null;
   private sessions: SessionSummary[] = [];
   private busy = false;
@@ -215,7 +220,11 @@ export class SessionView {
   }
 
   async show() {
+    const switches = this.switches;
     await this.refreshSessions();
+    // Ctrl+N and the palette show the view and go to a session at once: reopening the old one
+    // would undo that.
+    if (switches !== this.switches) return;
     if (store.currentSession && this.sessions.some((s) => s.id === store.currentSession)) {
       await this.open(store.currentSession);
     } else if (this.sessions[0]) {
@@ -234,6 +243,12 @@ export class SessionView {
   async refreshSessions() {
     this.sessions = await api.listSessions();
     this.renderSessionList();
+    // The header's name follows a rename (here or in another window) and the first prompt's title.
+    const mine = this.sessions.find((s) => s.id === this.session?.id);
+    if (mine && mine.title !== this.session!.title) {
+      this.session!.title = mine.title;
+      this.renderHead();
+    }
   }
 
   private renderSessionList() {
@@ -281,27 +296,46 @@ export class SessionView {
     this.input.focus();
   }
 
+  /** Puts the open session's unsent prompt and files away and brings out the next one's. */
+  private swapDraft(to: string) {
+    const from = this.session?.id;
+    if (from === to) return;
+    const d = this.drafts.swap(from, to, { text: this.input.value, attachments: this.attachments.take() });
+    this.input.value = d.text;
+    this.attachments.add(d.attachments);
+    this.slashMenu.close();
+    this.histPos = -1;
+    this.autosize();
+  }
+
   async open(id: string) {
+    const switches = ++this.switches;
+    let next: Session, busy: boolean, queued: string[];
     try {
-      this.session = await api.getSession(id);
+      [next, busy, queued] = await Promise.all([api.getSession(id), api.isBusy(id), api.queuedPrompts(id).catch(() => [])]);
     } catch (e) {
       toast(String(e), "err");
       return;
     }
-    store.setSession(id);
-    this.busy = await api.isBusy(id);
+    // Answers can arrive out of order: only the latest pick is shown.
+    if (switches !== this.switches) return;
+    this.swapDraft(id);
+    this.session = next;
+    this.busy = busy;
     this.stopping = false;
-    this.queueBar.render(await api.queuedPrompts(id).catch(() => []));
+    store.setSession(id);
+    this.queueBar.render(queued);
     this.takeReturned();
-    await this.renderTrust();
     this.renderTranscript();
-    this.renderTasks(this.session.tasks);
+    this.renderTasks(next.tasks);
+    await this.renderTrust();
     await this.refreshSessions();
     this.renderChrome();
   }
 
   /** A new session starts without a folder; pick one from the session itself. */
   async newSession(cwd?: string) {
+    this.switches++;
     try {
       const s = await api.newSession(cwd);
       await this.open(s.id);
@@ -335,16 +369,20 @@ export class SessionView {
 
   /** The bar above the transcript: sessions toggle (narrow windows), folder, trust, and turn state. */
   private renderHead() {
+    // A rename in progress keeps its box: turn events redraw this bar all the time.
+    if (this.renaming) return;
     clear(this.head);
     const s = this.session;
     this.head.appendChild(button("", { kind: "plain", icon: "sidebar", title: "Sessions", onclick: () => this.setSheet(!this.el.classList.contains("sheet-open")) }));
     this.head.lastElementChild!.classList.add("sheet-toggle");
     if (s) {
+      this.head.appendChild(h("button", { class: "folder-btn title-btn", title: `${s.title}\nClick to rename`, onclick: () => this.rename() },
+        h("span", { class: "ellipsis", dir: "auto" }, s.title || "Untitled")));
       if (!s.cwd) {
         this.head.appendChild(button("Choose folder", { kind: "primary", icon: "folder", onclick: () => this.pickFolder() }));
       } else {
         const name = s.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || s.cwd;
-        this.head.appendChild(h("button", { class: "folder-btn", title: `${s.cwd}\nClick to change`, onclick: () => this.pickFolder() },
+        this.head.appendChild(h("button", { class: "folder-btn quiet", title: `${s.cwd}\nClick to change`, onclick: () => this.pickFolder() },
           icon("folder", 15), h("span", { class: "ellipsis" }, name)));
         const t = this.trusted;
         if (t && t.cwd === s.cwd) {
@@ -357,6 +395,66 @@ export class SessionView {
     if (this.busy) {
       this.head.appendChild(h("span", { class: "busy" }, dot(this.stopping ? "wait" : "run"), this.stopping ? "Stopping…" : "Working", this.stopping ? null : h("kbd", { class: "kbd" }, "Esc")));
     }
+    if (s) this.head.appendChild(button("", { kind: "plain", icon: "trash", title: "Delete session", onclick: () => this.remove() }));
+  }
+
+  /** Turns the name in the header into a box. Enter or leaving it saves; Esc doesn't. */
+  private rename() {
+    const s = this.session;
+    const name = this.head.querySelector(".title-btn");
+    if (!s || !name) return;
+    this.renaming = true;
+    const box = h("input", { class: "field title-input", value: s.title, maxlength: "120", "aria-label": "Session name", dir: "auto" }) as HTMLInputElement;
+    const done = async (save: boolean) => {
+      if (!this.renaming) return;
+      this.renaming = false;
+      const title = box.value.trim();
+      this.renderHead();
+      if (!save || !title || title === s.title) return;
+      try {
+        await api.renameSession(s.id, title);
+        await this.refreshSessions();
+      } catch (e) {
+        toast(String(e), "err");
+      }
+    };
+    box.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== "Escape") return;
+      // Esc here must not reach the shell, where it stops the turn.
+      e.preventDefault();
+      e.stopPropagation();
+      done(e.key === "Enter");
+      this.input.focus();
+    });
+    box.addEventListener("blur", () => done(true));
+    name.replaceWith(box);
+    box.focus();
+    box.select();
+  }
+
+  /** Deletes the open session, after asking. */
+  private async remove() {
+    // The session the dialog names, even if another one is open by the time it's answered.
+    const session = this.session;
+    if (!session) return;
+    const running = this.busy ? " Its running turn is stopped." : "";
+    if (!(await ask(`Delete session "${session.title}"? Its routee transcript is removed.${running}`, { title: "Delete session", kind: "warning" }))) return;
+    try {
+      // A turn left running would carry on with nowhere to report to.
+      await api.stopTurn(session.id);
+      await api.deleteSession(session.id);
+    } catch (e) {
+      toast(String(e), "err");
+      return;
+    }
+    for (const what of ["mode", "model", "effort"] as const) localStorage.removeItem(sessionKey(what, session.id));
+    if (this.session?.id === session.id) {
+      this.session = null;
+      this.input.value = "";
+      this.attachments.take();
+      store.setSession(null);
+    }
+    await this.show();
   }
 
   /** Untrusted folders get a one-line notice explaining the read-only limits, with a way to trust them. */
@@ -385,6 +483,8 @@ export class SessionView {
         "AGENTS.md / CLAUDE.md instructions are not loaded. Codex and the opencode CLI are skipped here."),
       h("p", { class: "dim" }, "Only trust folders whose contents you trust: a repo can carry settings that run code as soon as an agent starts in it."));
     const more = button("Details", { kind: "plain", onclick: () => { details.hidden = !details.hidden; more.textContent = details.hidden ? "Details" : "Hide"; } });
+    // Two calls can overlap (a trust event during a switch): never two notices.
+    clear(this.trustBar);
     this.trustBar.appendChild(h("div", { class: "trust-note" },
       h("div", { class: "trust-line" }, dot("wait"), h("span", { class: "ellipsis" }, "This folder isn't trusted, so turns run read-only."),
         h("span", { class: "spacer" }), more, button("Trust…", { kind: "primary", onclick: () => this.trust(cwd) })),
@@ -493,8 +593,9 @@ export class SessionView {
     for (let i = from; i < to; i++) {
       const e = s.entries[i];
       const el = this.entryEl(e);
+      if (el && e.kind === "user") this.addRewind(el, i, e.ts);
       if (el) frag.appendChild(el);
-      if (e.kind === "user" && marks.has(i)) frag.appendChild(this.rewindEl(i));
+      if (e.kind === "notice" && marks.has(i)) frag.appendChild(this.undoEl(i));
     }
     return frag;
   }
@@ -509,29 +610,73 @@ export class SessionView {
     t.scrollTop += t.scrollHeight - before;
   }
 
-  /** A link under a prompt that puts the project's files back as they were before it. */
-  private rewindEl(entry: number): HTMLElement {
-    return h("div", { class: "rewind" },
-      button("Rewind files to before this", { kind: "plain", title: "Put the files back as they were before this prompt", onclick: () => this.rewind(entry) }));
+  private addRewind(el: HTMLElement, entry: number, ts: number) {
+    const b = button("", { kind: "plain", icon: "rewind", title: "Rewind to before this message", onclick: () => this.chooseRewind(entry, ts) });
+    b.classList.add("rewind-btn");
+    el.prepend(b);
   }
 
-  private async rewind(entry: number) {
-    if (!this.session) return;
-    const ok = await ask(
-      "Put the project's files back as they were before this prompt? " +
-        "Edits made since are undone and files added since are removed. The conversation stays as it is, " +
-        "and a checkpoint of the files as they are now is saved first, so you can undo the rewind. " +
-        "Secret files (.env, *.pem, *.key) are never touched.",
-      { title: "Rewind files", kind: "warning", okLabel: "Rewind", cancelLabel: "Cancel" },
-    );
-    if (!ok) return;
+  private async chooseRewind(entry: number, ts: number) {
+    const id = this.session?.id;
+    if (!id) return;
+    if (this.busy) return toast("Stop the running turn first", "err");
+    // The checkpoint is taken after the prompt shows up, so ask for the session as it is now.
+    let s: Session;
     try {
-      toast(await api.rewindSession(this.session.id, entry), "ok");
-      this.session = await api.getSession(this.session.id);
-      this.renderTranscript();
+      s = await api.getSession(id);
+    } catch (e) {
+      return toast(String(e), "err");
+    }
+    const hasFiles = !!s.checkpoints?.some((c) => c.entry === entry) && this.trusted?.cwd === s.cwd;
+    const d = h("dialog", { class: "rewind-dialog", "aria-label": "Rewind" }) as HTMLDialogElement;
+    const choice = (label: string, hint: string, conversation: boolean, code: boolean) => {
+      const b = h("button", { class: "rewind-choice", type: "button" }, h("span", { class: "bold" }, label), h("span", { class: "dim t-small" }, hint)) as HTMLButtonElement;
+      b.disabled = code && !hasFiles;
+      b.addEventListener("click", () => {
+        d.close();
+        this.rewind(id, entry, ts, conversation, code);
+      });
+      return b;
+    };
+    d.append(
+      h("h2", { class: "t-head" }, "Rewind to before this message"),
+      choice("Conversation and code", "Removes these messages and puts the files back.", true, true),
+      choice("Conversation only", "Removes these messages. Files stay as they are.", true, false),
+      choice("Code only", "Puts the files back. The conversation stays.", false, true),
+      h("div", { class: "dim t-small" }, hasFiles
+        ? "Removed messages can't be brought back; a code rewind can be undone. Secret files (.env, *.pem, *.key) are never touched."
+        : "Removed messages can't be brought back. This message has no file checkpoint, so code can't be rewound."),
+      button("Cancel", { kind: "plain", onclick: () => d.close() }),
+    );
+    d.addEventListener("close", () => d.remove());
+    document.body.appendChild(d);
+    d.showModal();
+  }
+
+  /** Under a file rewind's notice: puts the files back as they were just before it. */
+  private undoEl(entry: number): HTMLElement {
+    const undo = async () => {
+      const id = this.session?.id;
+      if (!id) return;
+      const ok = await ask("Put the files back as they were just before that rewind? Edits made since are undone.", { title: "Undo rewind", kind: "warning", okLabel: "Undo rewind", cancelLabel: "Cancel" });
+      if (ok) await this.rewind(id, entry, null, false, true);
+    };
+    return h("div", { class: "rewind" }, button("Undo file rewind", { kind: "plain", onclick: undo }));
+  }
+
+  private async rewind(id: string, entry: number, ts: number | null, conversation: boolean, code: boolean) {
+    const target = this.session?.id === id ? this.session.entries[entry] : undefined;
+    const prompt = conversation && target?.kind === "user" ? target.text : "";
+    try {
+      await api.rewindSession(id, entry, ts, conversation, code);
     } catch (e) {
       toast(String(e), "err");
+      return;
     }
+    // The removed prompt goes back in the box, to edit and send again.
+    if (prompt) this.giveBack(id, designRequest(prompt) ?? prompt);
+    if (this.session?.id === id) await this.open(id);
+    this.input.focus();
   }
 
   /** Adds an entry that just arrived at the end of the transcript. A finished reply or thinking
@@ -539,6 +684,7 @@ export class SessionView {
    * older entries when they load in above). */
   private appendEntry(e: Entry, scroll = true) {
     const el = this.entryEl(e);
+    if (el && e.kind === "user" && this.session) this.addRewind(el, this.session.entries.length - 1, e.ts);
     if (e.kind === "assistant" && this.live) {
       this.live.remove();
       this.live = null;
@@ -640,6 +786,10 @@ export class SessionView {
     }
     // Any session starting or stopping changes its icon in the list.
     if (e.type === "busy") this.refreshSoon();
+    if (e.type === "reload") {
+      if (e.session_id === this.session?.id) this.open(e.session_id);
+      return;
+    }
     if (e.type === "trust") {
       this.renderTrust();
       return;
@@ -712,14 +862,21 @@ export class SessionView {
     this.input.style.height = Math.min(240, this.input.scrollHeight) + "px";
   }
 
+  /** Puts a prompt (and files) back at the front of its session's draft, open or not. */
+  private giveBack(id: string, text: string, attachments: string[] = []) {
+    if (this.session?.id !== id) return this.drafts.add(id, { text, attachments });
+    this.attachments.add(attachments);
+    this.input.value = [text, this.input.value.trim()].filter(Boolean).join("\n\n");
+    this.autosize();
+  }
+
   /** Prompts taken off the queue unrun (a stop, an error, a question) go back in the prompt box. */
   async takeReturned() {
-    if (!this.session) return;
-    const prompts = await api.takeReturned(this.session.id).catch(() => []);
+    const id = this.session?.id;
+    if (!id) return;
+    const prompts = await api.takeReturned(id).catch(() => []);
     if (!prompts.length) return;
-    const now = this.input.value.trim();
-    this.input.value = [...prompts, ...(now ? [now] : [])].join("\n\n");
-    this.autosize();
+    this.giveBack(id, prompts.join("\n\n"));
     toast(`${prompts.length} queued prompt${prompts.length === 1 ? "" : "s"} put back in the prompt box`, "dim");
   }
 
@@ -800,8 +957,11 @@ export class SessionView {
   private async submit() {
     const text = this.input.value.trim();
     if (!text) return;
+    const from = this.session?.id;
     if (await this.slash(text)) {
-      this.input.value = "";
+      // /new and /clear move to another session: the command mustn't stay behind as a draft.
+      if (from && from !== this.session?.id) this.drafts.clearText(from);
+      else this.input.value = "";
       return;
     }
     if (!this.session) {
@@ -818,11 +978,13 @@ export class SessionView {
     this.input.value = "";
     this.autosize();
     const attachments = this.attachments.take();
+    const id = this.session.id;
     try {
       // While a turn runs, the engine queues the prompt and runs it next.
-      if (await api.sendPrompt(this.session.id, text, store.mode, { ...this.picker.value, attachments })) toast("Queued · runs when this turn ends", "dim");
+      if (await api.sendPrompt(id, text, store.mode, { ...this.picker.value, attachments })) toast("Queued · runs when this turn ends", "dim");
     } catch (err) {
-      this.attachments.add(attachments);
+      // The prompt wasn't taken: give it back, in front of anything typed since.
+      this.giveBack(id, text, attachments);
       toast(String(err), "err");
     }
   }
@@ -860,19 +1022,9 @@ export class SessionView {
         else store.cycleMode();
         return true;
       }
-      case "delete": {
-        // The session the dialog names, even if another one is open by the time it's answered.
-        const session = this.session;
-        if (session && (await ask(`Delete session "${session.title}"? Its routee transcript is removed.`, { title: "Delete session", kind: "warning" }))) {
-          await api.deleteSession(session.id);
-          if (this.session?.id === session.id) {
-            this.session = null;
-            store.setSession(null);
-          }
-          await this.show();
-        }
+      case "delete":
+        await this.remove();
         return true;
-      }
       case "help":
         this.appendEntry({
           kind: "notice",

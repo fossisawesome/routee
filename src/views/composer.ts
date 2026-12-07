@@ -3,7 +3,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Effort, ModelEntry, SessionSummary } from "../api";
 import { clear, h, span } from "../dom";
-import { store } from "../state";
+import { sessionKey, store } from "../state";
 import { button, dot, icon, type DotState } from "../ui";
 
 export interface SlashItem {
@@ -211,7 +211,7 @@ export class ModelPicker {
   model = h("select", { class: "field quiet", "aria-label": "Model", title: "Model" }) as HTMLSelectElement;
   effort = h("select", { class: "field quiet", "aria-label": "Effort", title: "Effort" }) as HTMLSelectElement;
 
-  constructor(private key: string, private eligible: (m: ModelEntry) => boolean) {
+  constructor(private eligible: (m: ModelEntry) => boolean) {
     this.model.addEventListener("change", () => {
       this.save("model", this.model.value);
       this.renderEffort();
@@ -220,8 +220,8 @@ export class ModelPicker {
   }
 
   private save(what: "model" | "effort", v: string) {
-    if (v) localStorage.setItem(`${this.key}.${what}`, v);
-    else localStorage.removeItem(`${this.key}.${what}`);
+    if (v) localStorage.setItem(sessionKey(what), v);
+    else localStorage.removeItem(sessionKey(what));
   }
 
   models(): ModelEntry[] {
@@ -235,7 +235,7 @@ export class ModelPicker {
 
   render() {
     const models = this.models();
-    const want = localStorage.getItem(`${this.key}.model`) ?? "";
+    const want = localStorage.getItem(sessionKey("model")) ?? "";
     clear(this.model);
     this.model.appendChild(h("option", { value: "" }, "Auto model"));
     // Grouped by who runs them, so Codex's and opencode's models are listed like Claude's.
@@ -254,7 +254,7 @@ export class ModelPicker {
   private renderEffort() {
     const picked = this.models().find((m) => m.id === this.model.value);
     const offered = picked ? effortOptions(picked) : ALL_EFFORTS.filter((e) => this.models().some((m) => effortOptions(m).includes(e)));
-    const want = localStorage.getItem(`${this.key}.effort`) ?? "";
+    const want = localStorage.getItem(sessionKey("effort")) ?? "";
     clear(this.effort);
     this.effort.append(h("option", { value: "" }, "Auto effort"), ...offered.map((e) => h("option", { value: e }, e)));
     this.effort.value = (offered as string[]).includes(want) ? want : "";

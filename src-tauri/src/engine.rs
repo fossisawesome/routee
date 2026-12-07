@@ -40,6 +40,8 @@ const ALREADY_RUNNING: &str = "this session is already running";
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {
     Entry { session_id: String, entry: Entry },
+    /// Entries were removed (a rewind): windows showing the session load it again.
+    Reload { session_id: String },
     Delta { session_id: String, text: String },
     /// Part of the model's thinking as it streams. Always sent; the UI hides it when
     /// `show_thinking` is off, so turning it on mid-turn shows what came so far.
@@ -374,6 +376,22 @@ impl Engine {
         }
     }
 
+    /// Renames a session. The first prompt only titles a session that still has the default name.
+    pub fn rename_session(&self, id: &str, title: &str) -> anyhow::Result<()> {
+        let title = clip(title.trim(), config::MAX_NAME);
+        anyhow::ensure!(!title.is_empty(), "give it a name");
+        self.session(id)?;
+        {
+            // Not `edit`: a rename isn't activity, so the session keeps its place in the list.
+            let mut map = self.sessions.lock().unwrap();
+            let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such session"))?;
+            s.title = title;
+            store::save(s)?;
+        }
+        self.emit(UiEvent::Sessions);
+        Ok(())
+    }
+
     pub fn delete_session(&self, id: &str) -> anyhow::Result<()> {
         self.sessions.lock().unwrap().remove(id);
         store::delete(id)?;
@@ -418,30 +436,51 @@ impl Engine {
     }
 
     /// Whether the user trusts `cwd` (or a folder above it). An empty or missing folder is untrusted.
-    /// Puts the session's folder back as it was before the prompt at `entry`. The state just
-    /// before the rewind is checkpointed too, so it can be undone.
-    pub async fn rewind(self: Arc<Self>, session_id: &str, entry: usize) -> anyhow::Result<String> {
+    /// Rewinds to before the prompt at `entry`: the conversation, the folder's files, or both.
+    /// Files go first, so a failed restore leaves the conversation alone. The files as they were
+    /// just before are checkpointed, so that part can be undone; removed messages can't. `ts` is
+    /// the prompt's time (none when undoing a rewind, whose checkpoint sits on a notice).
+    pub async fn rewind(self: Arc<Self>, session_id: &str, entry: usize, ts: Option<i64>, conversation: bool, code: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(conversation || code, "nothing to rewind");
         anyhow::ensure!(!self.is_busy(session_id), "stop the running turn first");
         let session = self.session(session_id)?;
-        anyhow::ensure!(self.is_trusted(&session.cwd), "only a trusted project folder has checkpoints");
-        let cp = session
-            .checkpoints
-            .iter()
-            .find(|c| c.entry == entry)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("there is no checkpoint for that prompt"))?;
-        let cwd = session.cwd.clone();
-        let commit = cp.commit.clone();
-        let before = tokio::task::spawn_blocking(move || crate::checkpoint::rewind(&routee_home(), &cwd, &commit)).await??;
-        let at = self.session(session_id).map(|s| s.entries.len()).unwrap_or(0);
-        self.edit(session_id, |s| s.checkpoints.push(store::Checkpoint { entry: at, commit: before, ts: now() }));
-        self.notice(
-            session_id,
-            "ok",
-            "rewound the files to before that prompt · the conversation is unchanged; a checkpoint of the state just before is saved here",
-        );
+        if conversation || ts.is_some() {
+            anyhow::ensure!(ts.is_some_and(|ts| session.prompt_at(entry, ts).is_some()), "that message is no longer there");
+        }
+        let mut before = None;
+        if code {
+            anyhow::ensure!(self.is_trusted(&session.cwd), "only a trusted project folder has checkpoints");
+            let commit = session
+                .checkpoints
+                .iter()
+                .find(|c| c.entry == entry)
+                .map(|c| c.commit.clone())
+                .ok_or_else(|| anyhow::anyhow!("there is no checkpoint for that prompt"))?;
+            let cwd = session.cwd.clone();
+            before = Some(tokio::task::spawn_blocking(move || crate::checkpoint::rewind(&routee_home(), &cwd, &commit)).await??);
+        }
+        // The files may already be restored here, so a refusal still records how to undo that.
+        let mut refused = None;
+        if conversation {
+            if self.is_busy(session_id) {
+                refused = Some("a turn started: the conversation was left as it is");
+            } else if self.edit(session_id, |s| s.rewind_conversation(entry, ts.unwrap_or_default())) != Some(true) {
+                refused = Some("that message is no longer there: the conversation was left as it is");
+            }
+        }
+        if let Some(commit) = before {
+            let at = self.session(session_id)?.entries.len();
+            self.edit(session_id, |s| s.checkpoints.push(store::Checkpoint { entry: at, commit, ts: now() }));
+            let what = if conversation && refused.is_none() { "rewound the conversation and the files" } else { "rewound the files · the conversation is unchanged" };
+            self.notice(session_id, "ok", format!("{what} · the files as they were just before are saved here"));
+        }
         self.persist(session_id);
-        Ok(format!("rewound to before prompt {}", entry + 1))
+        self.emit(UiEvent::Reload { session_id: session_id.to_string() });
+        self.emit(UiEvent::Sessions);
+        match refused {
+            Some(why) => Err(anyhow::anyhow!(why)),
+            None => Ok(()),
+        }
     }
 
     pub fn is_trusted(&self, cwd: &str) -> bool {
@@ -918,7 +957,7 @@ impl Engine {
         }
 
         let first_turn = !session.entries.iter().any(|e| matches!(e, Entry::User { .. }));
-        if first_turn && !Self::is_assistant_dir(&session.cwd) {
+        if first_turn && session.title == "new session" && !Self::is_assistant_dir(&session.cwd) {
             let shown = match raw_prompt.split_once("\nRequest:\n") {
                 Some((_, req)) if raw_prompt.starts_with("[routee design]") => format!("design · {req}"),
                 _ => raw_prompt.trim_start_matches('/').to_string(),
@@ -1159,6 +1198,8 @@ impl Engine {
                     self.edit(session_id, |s| {
                         let n = s.entries.len();
                         s.seen.insert(key.to_string(), n);
+                        // A runner has the rewound conversation now; later ones get the usual handoff.
+                        s.replay = false;
                     });
                     return Ok(None);
                 }
@@ -1953,8 +1994,12 @@ impl Engine {
         }
 
         // No usable server: one `opencode run` per turn, which can't continue a conversation.
-        let ctx = self.context_preamble(session_id, 12_000);
-        let ctx = if ctx.is_empty() { ctx } else { format!("[routee] Handoff from earlier in this session:\n{ctx}") };
+        // This prompt goes on the command line (Windows allows 32k), so even a replay stays short.
+        let ctx = match self.session(session_id) {
+            Ok(s) if s.replay => format!("{}\n\n", s.transcript_before_request(12_000)),
+            _ => self.context_preamble(session_id, 12_000),
+        };
+        let ctx =if ctx.is_empty() { ctx } else { format!("[routee] Handoff from earlier in this session:\n{ctx}") };
         let full = format!("{terse}{rule}{ctx}Current request:\n{prompt}");
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let (pid_tx, pid_rx) = oneshot::channel();

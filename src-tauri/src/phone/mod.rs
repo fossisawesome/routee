@@ -1343,6 +1343,7 @@ impl Phone {
         match &ev {
             UiEvent::Sessions | UiEvent::Busy { .. } | UiEvent::Trust | UiEvent::PermissionResolved { .. } => self.push_lists_soon(),
             UiEvent::Entry { .. } => self.push_entries_soon(),
+            UiEvent::Reload { session_id } => self.rewatch(session_id),
             _ => {}
         }
         let now = Instant::now();
@@ -1476,6 +1477,22 @@ impl Phone {
             me.entries_due.store(false, Ordering::SeqCst);
             me.push_entries();
         });
+    }
+
+    /// Entries were removed (a rewind): the apps watching that session get it afresh.
+    fn rewatch(&self, session_id: &str) {
+        let devices: Vec<String> = self
+            .rt
+            .lock()
+            .unwrap()
+            .conns
+            .iter()
+            .filter(|(_, c)| c.watching.as_ref().is_some_and(|(s, _)| s == session_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for device in devices {
+            self.watch(&device, Some(session_id.to_string()));
+        }
     }
 
     /// New entries of the watched sessions, to the apps watching them.

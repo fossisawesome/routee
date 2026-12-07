@@ -217,6 +217,7 @@ function demo(): Fixture {
     { kind: "assistant", text: "The test races the payment mock. I replaced the fixed sleep with a wait on the mock's ready signal.", provider: "claude" },
     { kind: "turn_done", cost_usd: 0.042, input_tokens: 18200, output_tokens: 940, account: "work" },
   ], {
+    checkpoints: [{ entry: 0, commit: "a1", ts: t - 300 }],
     tasks: [
       { content: "Find the flaky wait", status: "completed" },
       { content: "Replace the sleep with a ready signal", status: "in_progress" },

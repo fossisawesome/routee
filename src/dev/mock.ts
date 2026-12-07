@@ -79,6 +79,17 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
       s.updated = Math.floor(Date.now() / 1000);
       return clone(s);
     }
+    case "rename_session": { const s = find(a.id); if (s) s.title = a.title; return null; }
+    case "rewind_session": {
+      const s = find(a.id);
+      if (!s) return null;
+      if (a.conversation) { s.entries.splice(a.entry); s.checkpoints = (s.checkpoints ?? []).filter((c) => c.entry < a.entry); }
+      if (a.code) {
+        s.checkpoints = [...(s.checkpoints ?? []), { entry: s.entries.length, commit: "undo", ts: 0 }];
+        s.entries.push({ kind: "notice", level: "ok", text: a.ts === null ? "put the files back" : "rewound the files" });
+      }
+      return null;
+    }
     case "delete_session": f.sessions = sessions.filter((s) => s.id !== a.id); return null;
     case "is_busy": return false;
     case "send_prompt": return false;
@@ -159,9 +170,8 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
 
     // ---------- plugins ----------
     case "plugin:dialog|message": {
-      const b = a.buttons;
-      const ok = typeof b === "object" && b ? b.ok : "Yes";
-      const cancel = typeof b === "object" && b ? b.cancel : "No";
+      // The plugin sends custom labels as { OkCancelCustom: [ok, cancel] } and wants one back.
+      const [ok, cancel] = a.buttons?.OkCancelCustom ?? ["Yes", "No"];
       return window.confirm(`${a.title ? a.title + "\n\n" : ""}${a.message}`) ? ok : cancel;
     }
     case "plugin:dialog|open": return "C:/Users/sam/projects/new-project";

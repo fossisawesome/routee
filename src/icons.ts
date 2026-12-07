@@ -2,7 +2,7 @@
 
 export type IconName =
   | "session" | "accounts" | "router" | "extensions" | "design" | "themes" | "phone"
-  | "plus" | "search" | "close" | "chevron" | "folder" | "stop" | "send" | "attach" | "sidebar";
+  | "plus" | "search" | "close" | "chevron" | "folder" | "stop" | "send" | "attach" | "sidebar" | "trash" | "rewind";
 
 const PATHS: Record<IconName, string[]> = {
   session: ["M6 4.5h12A2 2 0 0 1 20 6.5v9a2 2 0 0 1-2 2h-7l-4.5 3v-3H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z"],
@@ -20,6 +20,8 @@ const PATHS: Record<IconName, string[]> = {
   stop: ["M7 7h10v10H7Z"],
   send: ["M12 19V5", "M6 11l6-6 6 6"],
   attach: ["M19 11.5 12.5 18a4.2 4.2 0 0 1-6-6l7-7a2.8 2.8 0 0 1 4 4l-7 7a1.4 1.4 0 0 1-2-2l6.5-6.5"],
+  rewind: ["M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
+  trash: ["M5 7h14", "M10 7V4.5h4V7", "M7 7l1 12.5h8L17 7"],
   sidebar: ["M4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11A1.5 1.5 0 0 1 4.5 5Z", "M9 5v14"],
 };
 
