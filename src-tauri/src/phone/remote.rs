@@ -158,10 +158,10 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
                 return Some(done(req, false, "That isn't a mode routee knows.", None));
             };
             let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
-                return Some(done(req, false, "That session is gone.", None));
+                return Some(done(req, false, "That chat is gone.", None));
             };
             if s.busy {
-                return Some(done(req, false, "That session is still working. Stop it first.", Some(s.id)));
+                return Some(done(req, false, "That chat is still working. Stop it first.", Some(s.id)));
             }
             // The engine would quietly route around a model it can't find, so say so instead.
             let picked = match model {
@@ -198,7 +198,7 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
                 return Some(done(*req, false, "New folders are added at the PC.", None));
             }
             match desk.new_session(folder) {
-                Ok(id) => done(*req, true, "New session.", Some(id)),
+                Ok(id) => done(*req, true, "New chat.", Some(id)),
                 Err(e) => done(*req, false, &e, None),
             }
         }

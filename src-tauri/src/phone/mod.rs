@@ -1354,7 +1354,7 @@ impl Phone {
             if let Some(p) = &problem {
                 call.say(format!("{p} Until then, answer at the PC."), out);
             }
-            call.show(ShowKind::Sessions, "recent sessions", &sessions.join("\n"), out);
+            call.show(ShowKind::Sessions, "recent chats", &sessions.join("\n"), out);
             for (_, info) in approvals {
                 call.add_approval(info, out);
             }
@@ -1691,7 +1691,7 @@ impl Phone {
     }
 
     fn session_title(&self, session_id: &str) -> String {
-        self.engine.session(session_id).map(|s| s.title).unwrap_or_else(|_| "a session".into())
+        self.engine.session(session_id).map(|s| s.title).unwrap_or_else(|_| "a chat".into())
     }
 
     fn tick(&self) {
@@ -2123,7 +2123,7 @@ struct EngineTalk<'a>(&'a Arc<Engine>);
 impl EngineTalk<'_> {
     fn start_turn(&self, session_id: &str, prompt: &str, mode: &str, opts: crate::engine::SendOpts) -> Result<(), String> {
         if self.0.is_busy(session_id) {
-            return Err("that session is already running".into());
+            return Err("that chat is already running".into());
         }
         let engine = self.0.clone();
         let (sid, prompt, mode) = (session_id.to_string(), prompt.to_string(), mode.to_string());
