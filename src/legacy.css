@@ -32,49 +32,6 @@ table.tui td { padding: 3px 14px 3px 0; vertical-align: middle; }
 table.tui tr.sel { background: var(--hl); }
 .scroll-x { overflow-x: auto; }
 
-/* ---------- design canvas ---------- */
-.design-view { flex-wrap: nowrap; padding: 20px 20px 16px; gap: 20px; overflow: hidden; align-items: stretch; }
-.design-rail { flex: 0 0 270px; display: flex; flex-direction: column; gap: 22px; overflow: auto; padding-top: 10px; min-height: 0; }
-.design-rail .row .field { min-width: 0; }
-.design-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-.design-toolbar { flex-wrap: nowrap; min-height: 34px; white-space: nowrap; overflow: hidden; }
-.design-viewport {
-  position: relative; flex: 1 1 auto; min-height: 200px; overflow: hidden; border: 1px solid var(--border);
-  background-color: var(--panel); cursor: grab; touch-action: none;
-  background-image: radial-gradient(circle, color-mix(in srgb, var(--dim) 45%, transparent) 1px, transparent 1.2px);
-}
-.design-viewport.panning { cursor: grabbing; }
-.design-viewport.commenting .ab-cover { cursor: crosshair; }
-.design-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; --z: 1; }
-.artboard { position: absolute; background: #fff; box-shadow: 0 0 0 calc(1px / var(--z)) var(--border); }
-.artboard.sel { box-shadow: 0 0 0 calc(2px / var(--z)) var(--accent); }
-.artboard iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; pointer-events: none; }
-.ab-cover { position: absolute; inset: 0; cursor: default; }
-.ab-label {
-  position: absolute; left: 0; bottom: 100%; margin-bottom: calc(6px / var(--z)); font-size: calc(12px / var(--z));
-  white-space: nowrap; color: var(--fg); cursor: move; user-select: none; line-height: 1.3;
-}
-.artboard.sel .ab-label { color: var(--accent); }
-.ab-grip {
-  position: absolute; right: calc(-6px / var(--z)); bottom: calc(-6px / var(--z));
-  width: calc(12px / var(--z)); height: calc(12px / var(--z)); cursor: nwse-resize;
-  border-right: calc(2px / var(--z)) solid var(--dim); border-bottom: calc(2px / var(--z)) solid var(--dim);
-}
-.artboard.sel .ab-grip { border-color: var(--accent); }
-.ab-pins { position: absolute; inset: 0; pointer-events: none; }
-.pin {
-  position: absolute; pointer-events: auto; transform: translate(-50%, -100%);
-  min-width: calc(22px / var(--z)); height: calc(22px / var(--z)); padding: 0 calc(5px / var(--z));
-  font: 700 calc(12px / var(--z)) / 1 var(--font, inherit); border: 0; cursor: pointer;
-  background: var(--accent2); color: var(--bg); border-radius: calc(11px / var(--z)) calc(11px / var(--z)) calc(11px / var(--z)) 0;
-}
-.pin.done { background: var(--dim); }
-.comment { display: flex; flex-direction: column; gap: 0; padding: 2px 0; }
-.comment.done .comment-text { color: var(--dim); text-decoration: line-through; }
-.comment-text { text-align: left; color: var(--fg); text-decoration: none; }
-.comment-pop { position: fixed; z-index: 25; width: 300px; background: var(--bg); transform: translate(8px, 8px); gap: 8px; }
-.design-composer { flex: 0 0 auto; gap: 8px; }
-
 /* ---------- themes ---------- */
 .swatches { display: flex; gap: 2px; }
 .swatches span { width: 12px; height: 12px; border: 1px solid var(--border); display: inline-block; }
