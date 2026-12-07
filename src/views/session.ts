@@ -163,7 +163,7 @@ export class SessionView {
   private ctxEl = span("dim t-small");
   private folder = new FolderPicker({
     current: () => this.session?.cwd ?? "",
-    recent: () => recentFolders(this.sessions),
+    recent: () => recentFolders(this.sessions, Infinity),
     pick: (cwd) => this.setFolder(cwd, true, this.session?.id),
     browse: () => this.pickFolder(),
     scratch: () => this.scratch(),
@@ -346,6 +346,8 @@ export class SessionView {
 
   private async scratch() {
     const id = this.session?.id;
+    // The engine won't move a running chat, and the new folder would be left behind, trusted.
+    if (this.busy) return toast("Stop the running turn first", "err");
     try {
       // Not remembered as the folder to start browsing from: it's a one-off.
       await this.setFolder(await api.newScratchFolder(), false, id);

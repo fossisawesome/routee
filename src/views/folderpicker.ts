@@ -12,6 +12,8 @@ export interface FolderSource {
   scratch(): void;
 }
 
+const SHOWN = 8;
+
 export class FolderPicker {
   private button = h("button", { class: "folder-chip", type: "button", "aria-haspopup": "listbox", "aria-expanded": "false" }) as HTMLButtonElement;
   private search = h("input", { class: "field", type: "search", placeholder: "Search folders", "aria-label": "Search folders" }) as HTMLInputElement;
@@ -25,7 +27,8 @@ export class FolderPicker {
   constructor(private src: FolderSource) {
     this.button.addEventListener("click", () => (this.menu.hidden ? this.open() : this.close()));
     this.search.addEventListener("input", () => { this.sel = 0; this.renderList(); });
-    this.menu.addEventListener("keydown", (e) => this.onKey(e));
+    // On the whole picker: focus can be back on the button with the menu still open.
+    this.el.addEventListener("keydown", (e) => this.menu.hidden || this.onKey(e));
     this.el.addEventListener("focusout", (e) => {
       if (!this.el.contains(e.relatedTarget as Node | null)) this.close();
     });
@@ -65,7 +68,9 @@ export class FolderPicker {
         onclick: () => this.run(i),
       }, icon(name, 14), h("span", { class: "ellipsis", dir: "auto" }, label), tick ? span("tick", "✓") : null));
     };
-    const recent = this.src.recent().filter((f) => !q || f.cwd.toLowerCase().includes(q));
+    const all = this.src.recent();
+    // The latest few until a search, which looks through them all.
+    const recent = q ? all.filter((f) => f.cwd.toLowerCase().includes(q)) : all.slice(0, SHOWN);
     if (recent.length) this.list.appendChild(h("div", { class: "folder-label" }, "Recent"));
     for (const f of recent) {
       const current = folderKey(f.cwd) === here;

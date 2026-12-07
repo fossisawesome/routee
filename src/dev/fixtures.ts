@@ -386,6 +386,8 @@ function worst(): Fixture {
     const title = titles[i % titles.length];
     sessions.push(session(`w${i}`, title, i % 2 ? LONG_CWD : "D:/x", t - (i === 1 ? 59 : i * 9 * DAY), []));
   }
+  // A 200-character folder name, for the sidebar and the picker.
+  sessions.push(session("w-long", "x", `D:/work/${"very-long-folder-name-".repeat(9)}ok`, t - 120, []));
   sessions.push(session("wc1", "Paramètres de confidentialité et de sécurité: reformuler l'écran", "", t - 400 * DAY, [
     { kind: "user", text: "Paramètres de confidentialité et de sécurité", ts: t - 400 * DAY },
     { kind: "assistant", text: "Ok.", provider: "anthropic" },
@@ -556,7 +558,7 @@ function huge(): Fixture {
     tasks: Array.from({ length: 200 }, (_, i) => ({ content: `task ${i + 1}`, status: i < 50 ? "completed" : "pending" })),
     context_tokens: 198_000,
   })];
-  for (let i = 1; i < 500; i++) d.sessions.push(session(`h${i}`, `session ${i}`, "C:/Users/sam/projects/shop-api", t - i * 3600, []));
+  for (let i = 1; i < 500; i++) d.sessions.push(session(`h${i}`, `chat ${i}`, `C:/Users/sam/projects/${i % 50 ? "shop-api" : `service-${i}`}`, t - i * 3600, []));
   d.skills = Array.from({ length: 120 }, (_, i) => skill(`skill-${i + 1}`, "Does one thing well."));
   d.phone = phone({ devices: Array.from({ length: 30 }, (_, i) => ({ id: `d${i}`, name: `Phone ${i + 1}`, paired_at: t - i * DAY, last_seen: t - i * 3600, connected: i < 3, unlocked: false })) });
   d.design.canvas = {
