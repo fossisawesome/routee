@@ -3,7 +3,7 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, type PhoneConfig, type PhoneIface, type PhoneModel, type PhonePairing, type PhoneStatus } from "../api";
 import { ago, clear, h, toast } from "../dom";
-import { store } from "../state";
+import { store } from "../state.svelte";
 import { button, card, dot, group, pageHeader, row, switchEl, switchRow } from "../ui";
 
 const KIND_LABEL: Record<PhoneIface["kind"], string> = {

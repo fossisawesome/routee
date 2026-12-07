@@ -3,7 +3,7 @@
 import type { SessionSummary } from "../api";
 import { ago, clear, h, span } from "../dom";
 import { groupByProject, statusNotices, urgent, visibleChats, type Project, type SettingsPage } from "../projects";
-import { store } from "../state";
+import { store } from "../state.svelte";
 import { dot, icon, meter, type IconName } from "../ui";
 import { markSeen, statusIcon } from "./composer";
 

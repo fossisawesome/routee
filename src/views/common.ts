@@ -1,7 +1,7 @@
 // Small controls shared by the settings-style views.
 import type { Config } from "../api";
 import { h } from "../dom";
-import { store } from "../state";
+import { store } from "../state.svelte";
 import { button, switchRow } from "../ui";
 
 /** A switch bound to a config value, with its label and an optional hint. */

@@ -3,7 +3,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Effort, ModelEntry, SessionSummary } from "../api";
 import { clear, h, span } from "../dom";
-import { sessionKey, store } from "../state";
+import { sessionKey, store } from "../state.svelte";
 import { button, dot, icon, type DotState } from "../ui";
 
 export interface SlashItem {

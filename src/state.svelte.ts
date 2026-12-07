@@ -1,4 +1,5 @@
 // Shared app state and a minimal change notifier.
+import { untrack } from "svelte";
 import { api, type Config, type Mode, type Theme, type ToolStatus, type AccountView } from "./api";
 
 export const MODES: { id: Mode; label: string; icon: string; colour: string }[] = [
@@ -13,16 +14,31 @@ type Listener = () => void;
 /** Where a session's own choice is stored; "new" holds what was picked before any session existed. */
 export const sessionKey = (what: "mode" | "model" | "effort", id = store.currentSession) => `routee.${what}.${id ?? "new"}`;
 
+// Components read the getters below, which follow `rev`; notify() bumps it. That covers changes
+// made in place and choices kept in localStorage. Derive down to the value used
+// ($derived(store.config.theme), not the whole config), or an in-place change goes unseen.
 class Store {
-  config!: Config;
-  themes: Theme[] = [];
-  tools: ToolStatus | null = null;
-  accounts: AccountView[] = [];
-  currentSession: string | null = localStorage.getItem("routee.session");
+  private rev = $state(0);
+  private _config!: Config;
+  private _themes: Theme[] = [];
+  private _tools: ToolStatus | null = null;
+  private _accounts: AccountView[] = [];
+  private _session: string | null = localStorage.getItem("routee.session");
   private listeners = new Set<Listener>();
+
+  get config() { this.rev; return this._config; }
+  set config(c: Config) { this._config = c; }
+  get themes() { this.rev; return this._themes; }
+  set themes(t: Theme[]) { this._themes = t; }
+  get tools() { this.rev; return this._tools; }
+  set tools(t: ToolStatus | null) { this._tools = t; }
+  get accounts() { this.rev; return this._accounts; }
+  set accounts(a: AccountView[]) { this._accounts = a; }
+  get currentSession() { this.rev; return this._session; }
 
   /** The open session's mode. */
   get mode(): Mode {
+    this.rev;
     // "routee.mode" is the one mode from before sessions had their own.
     return (localStorage.getItem(sessionKey("mode")) || localStorage.getItem("routee.mode") || "accept-edits") as Mode;
   }
@@ -48,6 +64,8 @@ class Store {
   }
 
   notify() {
+    // Untracked: an effect that notifies must not come to depend on the counter.
+    this.rev = untrack(() => this.rev) + 1;
     for (const l of this.listeners) l();
   }
 
@@ -69,7 +87,7 @@ class Store {
         localStorage.removeItem(sessionKey(what, null));
       }
     }
-    this.currentSession = id;
+    this._session = id;
     if (id) localStorage.setItem("routee.session", id);
     else localStorage.removeItem("routee.session");
     this.notify();

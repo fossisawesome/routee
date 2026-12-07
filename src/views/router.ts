@@ -1,7 +1,7 @@
 // The Models page: test a prompt against the judge, edit the model catalog and routing settings.
 import { api, type Decision, type Effort, type Level, type ModelEntry } from "../api";
 import { clear, duration, h, toast } from "../dom";
-import { store } from "../state";
+import { store } from "../state.svelte";
 import { button, card, empty, group, meter, pageHeader, switchEl } from "../ui";
 import { field, toggle } from "./common";
 

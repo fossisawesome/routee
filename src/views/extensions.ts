@@ -1,7 +1,7 @@
 // The Tools page: MCP servers, skills, the CLIs routee runs and opencode's options.
 import { api, type McpServer, type Skill } from "../api";
 import { clear, h, toast } from "../dom";
-import { store } from "../state";
+import { store } from "../state.svelte";
 import { button, card, dot, empty, group, pageHeader, row, switchEl } from "../ui";
 import { field, toggle } from "./common";
 

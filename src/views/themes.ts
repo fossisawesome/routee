@@ -2,7 +2,7 @@
 // from ~/.routee/themes/*.toml.
 import { api, type Theme } from "../api";
 import { clear, h, toast } from "../dom";
-import { store } from "../state";
+import { store } from "../state.svelte";
 import { applyTheme } from "../theme";
 import { button, card, pageHeader, textInput } from "../ui";
 

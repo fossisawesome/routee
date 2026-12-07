@@ -3,7 +3,7 @@ import { ask, open } from "@tauri-apps/plugin-dialog";
 import { api, type Entry, type Session, type SessionSummary, type Task, type UiEvent } from "../api";
 import { clear, duration, h, kfmt, span, toast } from "../dom";
 import { FolderPicker } from "./folderpicker";
-import { MODES, sessionKey, store } from "../state";
+import { MODES, sessionKey, store } from "../state.svelte";
 import { button, dot, segmented } from "../ui";
 import { chunkStart } from "../paging";
 import { Drafts } from "../drafts";

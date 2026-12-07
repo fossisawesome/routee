@@ -1,6 +1,6 @@
 // The General and Advanced settings pages.
 import { clear, h } from "../dom";
-import { store } from "../state";
+import { store } from "../state.svelte";
 import { card, pageHeader } from "../ui";
 import { field, toggle } from "./common";
 

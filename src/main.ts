@@ -4,7 +4,7 @@ import { api, onEvent as subscribe, type UiEvent } from "./api";
 import { clear, h, toast } from "./dom";
 import type { SettingsPage } from "./projects";
 import { button } from "./ui";
-import { MODES, store } from "./state";
+import { MODES, store } from "./state.svelte";
 import { applyTheme } from "./theme";
 import { AccountsView } from "./views/accounts";
 import { DesignView } from "./views/design";

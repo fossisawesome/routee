@@ -2,7 +2,7 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, type AccountView, type ApiProvider, type CodexAccount, type CodexStatus, type ProviderStatus } from "../api";
 import { clear, h, kfmt, toast, until } from "../dom";
-import { store } from "../state";
+import { store } from "../state.svelte";
 import { button, card, dot, empty, group, icon, meter, pageHeader, row, switchEl } from "../ui";
 import { field, toggle } from "./common";
 
