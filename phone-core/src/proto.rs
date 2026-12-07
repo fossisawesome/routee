@@ -70,6 +70,20 @@ pub struct SessionItem {
     pub updated: i64,
     /// The assistant's own workspace, where jobs run.
     pub job: bool,
+    /// The heading it goes under, named as on the desktop. Items of one project are adjacent.
+    #[serde(default)]
+    pub project: String,
+    /// "running", "waiting" (an approval), "question", "error" or "".
+    #[serde(default)]
+    pub status: String,
+}
+
+/// One model the app may pick, with the efforts it takes (lowest first).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelItem {
+    pub id: String,
+    pub alias: String,
+    pub efforts: Vec<String>,
 }
 
 /// One approval waiting, for the app's approvals list.
@@ -142,6 +156,11 @@ pub enum Msg {
     Show { call_id: String, kind: ShowKind, title: String, body: String },
 
     // ---- remote control, outside calls (docs/phone.md, "Remote control") ----
+    /// phone → routee: what the app understands. routee sends the messages added after the
+    /// first release (`Catalog` on) only to an app that says 2 or more.
+    Hello { app: u32 },
+    /// routee → phone: the models turned on, sent with the lists.
+    Catalog { models: Vec<ModelItem> },
     /// phone → routee: the app is open (`on`) and wants [`Msg::Sessions`] and [`Msg::Pending`]
     /// as they change, or is going to the background.
     Subscribe { on: bool },
@@ -216,6 +235,13 @@ mod tests {
         assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"t":"watch","session_id":null}"#);
         let m = Msg::Subscribe { on: true };
         assert_eq!(serde_json::from_str::<Msg>(r#"{"t":"subscribe","on":true}"#).unwrap(), m);
+    }
+
+    #[test]
+    fn a_list_from_an_older_routee_still_parses() {
+        let j = r#"{"id":"s1","title":"t","folder":"f","cwd":"c","busy":false,"trusted":true,"updated":0,"job":false}"#;
+        let s: SessionItem = serde_json::from_str(j).unwrap();
+        assert_eq!((s.project.as_str(), s.status.as_str()), ("", ""));
     }
 
     fn theme() -> Msg {

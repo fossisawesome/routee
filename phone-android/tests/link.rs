@@ -154,7 +154,7 @@ fn every_message_survives_the_trip_through_kotlin_types() {
         Msg::Show { call_id: "c".into(), kind: ShowKind::Diff, title: "t".into(), body: "b".into() },
         Msg::Subscribe { on: true },
         Msg::Sessions {
-            items: vec![SessionItem { id: "s".into(), title: "t".into(), folder: "f".into(), cwd: "C:/f".into(), busy: true, trusted: false, updated: 9, job: true }],
+            items: vec![SessionItem { id: "s".into(), title: "t".into(), folder: "f".into(), cwd: "C:/f".into(), busy: true, trusted: false, updated: 9, job: true, project: "f".into(), status: "waiting".into() }],
             folders: vec!["C:/f".into()],
         },
         Msg::Pending {

@@ -11,6 +11,7 @@ import uniffi.routee_phone.EntryInfo
 import uniffi.routee_phone.Link
 import uniffi.routee_phone.LinkListener
 import uniffi.routee_phone.Message
+import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.RingInfo
 import uniffi.routee_phone.SessionInfo
@@ -35,6 +36,8 @@ import java.util.concurrent.CopyOnWriteArraySet
  */
 object Phone : LinkListener {
     private const val TAG = "routee"
+    /** What this app understands, so routee sends it. */
+    private val APP_FEATURES = 2u
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
 
@@ -80,6 +83,11 @@ object Phone : LinkListener {
         private set
     /** Flagged approvals whose details were shown while unlocked ([looked]). */
     val pendingSeen = HashSet<String>()
+    /** The models routee offers. [pcNew] says this routee knows model choice, rename and delete. */
+    var models: List<ModelInfo> = emptyList()
+        private set
+    var pcNew = false
+        private set
     /** The session whose transcript is shown, and its entries. */
     var watching: String? = null
         private set
@@ -136,6 +144,7 @@ object Phone : LinkListener {
         link = l
         setStatus("connected")
         reportLock()
+        send(Message.Hello(APP_FEATURES))
         // A reconnect: ask for the lists and the open transcript again.
         main.post {
             if (subscribers > 0) send(Message.Subscribe(true))
@@ -198,6 +207,7 @@ object Phone : LinkListener {
             status = "routee is offline ($reason)"
             // routee forgets what was looked at when the link ends: look again after reconnecting.
             pendingSeen.clear()
+            pcNew = false
             if (callState != CallState.NONE) endCall("routee went offline", tellRoutee = false)
             changed()
             LinkService.linkEnded()
@@ -230,6 +240,10 @@ object Phone : LinkListener {
             }
             is Message.ApprovalResolved -> approvals.remove(m.requestId)
             is Message.Show -> shown = Shown(m.kind, m.title, m.body)
+            is Message.Catalog -> {
+                models = m.models
+                pcNew = true
+            }
             is Message.Sessions -> {
                 sessions = m.items
                 folders = m.folders
@@ -258,7 +272,7 @@ object Phone : LinkListener {
             // Sent by the phone, never received.
             is Message.Dial, is Message.Answer, is Message.LockState, is Message.Seen, is Message.Spoken,
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
-            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat -> {}
+            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat, is Message.Hello -> {}
         }
         changed()
     }

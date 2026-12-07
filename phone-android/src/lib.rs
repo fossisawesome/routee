@@ -209,6 +209,16 @@ pub struct SessionInfo {
     pub updated: i64,
     /// The assistant's own workspace, where jobs run.
     pub job: bool,
+    pub project: String,
+    pub status: String,
+}
+
+/// `proto::ModelItem`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ModelInfo {
+    pub id: String,
+    pub alias: String,
+    pub efforts: Vec<String>,
 }
 
 /// `proto::PendingItem`: one approval waiting. `flags` as in [`Message::Approval`].
@@ -254,6 +264,8 @@ pub enum Message {
     ApprovalResolved { request_id: String },
     /// `kind`: "reply", "diff", "sessions" or "notice".
     Show { call_id: String, kind: String, title: String, body: String },
+    Hello { app: u32 },
+    Catalog { models: Vec<ModelInfo> },
     Subscribe { on: bool },
     Sessions { items: Vec<SessionInfo>, folders: Vec<String> },
     Pending { items: Vec<PendingInfo> },
@@ -315,11 +327,15 @@ impl From<Msg> for Message {
             Msg::Seen { request_id } => Message::Seen { request_id },
             Msg::ApprovalResolved { request_id } => Message::ApprovalResolved { request_id },
             Msg::Show { call_id, kind, title, body } => Message::Show { call_id, kind: name_of(&kind), title, body },
+            Msg::Hello { app } => Message::Hello { app },
+            Msg::Catalog { models } => Message::Catalog {
+                models: models.into_iter().map(|m| ModelInfo { id: m.id, alias: m.alias, efforts: m.efforts }).collect(),
+            },
             Msg::Subscribe { on } => Message::Subscribe { on },
             Msg::Sessions { items, folders } => Message::Sessions {
                 items: items
                     .into_iter()
-                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job })
+                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status })
                     .collect(),
                 folders,
             },
@@ -391,11 +407,15 @@ impl TryFrom<Message> for Msg {
             Message::Seen { request_id } => Msg::Seen { request_id },
             Message::ApprovalResolved { request_id } => Msg::ApprovalResolved { request_id },
             Message::Show { call_id, kind, title, body } => Msg::Show { call_id, kind: parse_name::<ShowKind>(&kind, "show kind")?, title, body },
+            Message::Hello { app } => Msg::Hello { app },
+            Message::Catalog { models } => Msg::Catalog {
+                models: models.into_iter().map(|m| proto::ModelItem { id: m.id, alias: m.alias, efforts: m.efforts }).collect(),
+            },
             Message::Subscribe { on } => Msg::Subscribe { on },
             Message::Sessions { items, folders } => Msg::Sessions {
                 items: items
                     .into_iter()
-                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job })
+                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status })
                     .collect(),
                 folders,
             },

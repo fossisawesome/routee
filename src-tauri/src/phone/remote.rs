@@ -19,8 +19,8 @@
 use super::call::Resolved;
 use super::talk;
 use crate::store::{clip, Entry};
-use routee_phone_core::proto::{EntryItem, Msg, PendingItem, SessionItem};
-use std::collections::HashSet;
+use routee_phone_core::proto::{EntryItem, ModelItem, Msg, PendingItem, SessionItem};
+use std::collections::{HashMap, HashSet};
 
 /// Longest prompt the app may send, in characters.
 pub const MAX_PROMPT: usize = 16_000;
@@ -40,12 +40,67 @@ pub trait Desk {
     fn sessions(&self) -> Vec<SessionItem>;
     fn folders(&self) -> Vec<String>;
     fn pending(&self) -> Vec<PendingItem>;
+    /// The models turned on.
+    fn models(&self) -> Vec<ModelItem>;
     /// Starts a session; returns its id.
     fn new_session(&mut self, cwd: &str) -> Result<String, String>;
     /// `mode` is the engine's name for it.
     fn send(&mut self, session_id: &str, text: &str, mode: &str) -> Result<(), String>;
     fn stop(&mut self, session_id: &str);
     fn decide(&mut self, request_id: &str, allow: bool) -> Resolved;
+}
+
+/// One spelling per folder, as `folderKey` in `src/projects.ts`: Windows paths don't care about
+/// case, others do.
+fn folder_key(cwd: &str) -> String {
+    let p = cwd.replace('\\', "/");
+    let trimmed = p.trim_end_matches('/');
+    let p = if trimmed.is_empty() || trimmed.ends_with(':') { p.as_str() } else { trimmed };
+    let windows = p.starts_with("//") || matches!(p.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    if windows {
+        p.to_lowercase()
+    } else {
+        p.to_string()
+    }
+}
+
+/// Names each chat's project and puts one project's chats together, newest project first and
+/// chats without a folder last: `groupByProject` in `src/projects.ts`. `list` is newest first.
+pub fn by_project(list: Vec<SessionItem>) -> Vec<SessionItem> {
+    let mut groups: Vec<(String, Vec<SessionItem>)> = vec![];
+    for s in list {
+        let key = if s.cwd.is_empty() { String::new() } else { folder_key(&s.cwd) };
+        match groups.iter_mut().find(|g| g.0 == key) {
+            Some(g) => g.1.push(s),
+            None => groups.push((key, vec![s])),
+        }
+    }
+    groups.sort_by_key(|g| g.0.is_empty());
+    let parts = |cwd: &str| cwd.split(['/', '\\']).filter(|p| !p.is_empty()).map(String::from).collect::<Vec<_>>();
+    let names: Vec<(String, Option<String>)> = groups
+        .iter()
+        .map(|(key, chats)| {
+            let mut p = parts(&chats[0].cwd);
+            if key.is_empty() {
+                return ("No folder".into(), None);
+            }
+            let name = p.pop().unwrap_or_else(|| chats[0].cwd.clone());
+            (name, p.pop())
+        })
+        .collect();
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for (name, _) in &names {
+        *count.entry(name).or_default() += 1;
+    }
+    let mut out = vec![];
+    for ((_, chats), (name, parent)) in groups.into_iter().zip(&names) {
+        let heading = match parent {
+            Some(parent) if count[name.as_str()] > 1 => format!("{name} · {parent}"),
+            _ => name.clone(),
+        };
+        out.extend(chats.into_iter().map(|s| SessionItem { project: heading.clone(), ..s }));
+    }
+    out
 }
 
 /// What the phone has shown about itself.
@@ -198,7 +253,12 @@ mod tests {
                 trusted: !self.untrusted,
                 updated: 0,
                 job: false,
+                project: String::new(),
+                status: String::new(),
             }]
+        }
+        fn models(&self) -> Vec<ModelItem> {
+            vec![ModelItem { id: "sonnet".into(), alias: "sonnet".into(), efforts: vec!["low".into(), "high".into()] }]
         }
         fn folders(&self) -> Vec<String> {
             vec!["C:\\code\\routee".into()]
@@ -293,6 +353,21 @@ mod tests {
         // routee's own refusal (an untrusted folder) is passed on.
         d.answer = Some(Resolved::Refused("That folder isn't trusted, so it can only be approved at the PC."));
         assert!(run(decide("r1", true), true, &[], &mut d).1.contains("isn't trusted"));
+    }
+
+    #[test]
+    fn chats_are_grouped_by_folder_as_on_the_desktop() {
+        let chat = |id: &str, cwd: &str| SessionItem { id: id.into(), cwd: cwd.into(), ..FakeDesk::default().sessions().remove(0) };
+        // Newest first, as routee lists them.
+        let out = by_project(vec![
+            chat("1", ""),
+            chat("2", r"C:\a\App"),
+            chat("3", "/work/api"),
+            chat("4", "c:/a/app/"),
+            chat("5", "/home/api"),
+        ]);
+        let got: Vec<(&str, &str)> = out.iter().map(|s| (s.id.as_str(), s.project.as_str())).collect();
+        assert_eq!(got, [("2", "App"), ("4", "App"), ("3", "api · work"), ("5", "api · home"), ("1", "No folder")]);
     }
 
     #[test]

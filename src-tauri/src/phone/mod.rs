@@ -80,6 +80,8 @@ struct Conn {
     seen: HashSet<String>,
     /// The call in progress on this phone, if any.
     call: Option<Call>,
+    /// What the app said it understands (`Msg::Hello`); 1 until it does.
+    app: u32,
     /// The app is open and wants the sessions and approvals lists as they change.
     subscribed: bool,
     /// The session whose transcript the app shows, and how many of its entries it has.
@@ -541,7 +543,7 @@ impl Phone {
             let mut rt = self.rt.lock().unwrap();
             rt.next_gen += 1;
             let gen = rt.next_gen;
-            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, subscribed: false, watching: None, chat: None, chat_used: Instant::now() };
+            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, app: 1, subscribed: false, watching: None, chat: None, chat_used: Instant::now() };
             // The same phone reconnecting replaces its old link.
             if let Some(old) = rt.conns.insert(device_id.clone(), conn) {
                 old.kill.notify_one();
@@ -785,6 +787,11 @@ impl Phone {
                 }
                 if on {
                     self.push_lists(Some(device_id));
+                }
+            }
+            Msg::Hello { app } => {
+                if let Some(c) = self.rt.lock().unwrap().conns.get_mut(device_id) {
+                    c.app = app;
                 }
             }
             Msg::Watch { session_id } => self.watch(device_id, session_id),
@@ -1444,8 +1451,12 @@ impl Phone {
         let desk = RemoteDesk { engine: &self.engine, phone: self };
         let sessions = Msg::Sessions { items: remote::Desk::sessions(&desk), folders: remote::Desk::folders(&desk) };
         let pending = Msg::Pending { items: remote::Desk::pending(&desk) };
+        let catalog = Msg::Catalog { models: remote::Desk::models(&desk) };
         for (id, c) in self.rt.lock().unwrap().conns.iter_mut() {
             if c.subscribed && only.is_none_or(|o| o == id) {
+                if c.app >= 2 {
+                    c.post(catalog.clone());
+                }
                 c.post(sessions.clone());
                 c.post(pending.clone());
             }
@@ -1890,9 +1901,12 @@ impl remote::Desk for RemoteDesk<'_> {
     fn sessions(&self) -> Vec<routee_phone_core::proto::SessionItem> {
         let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat).collect();
         list.sort_by(|a, b| b.updated.cmp(&a.updated));
-        list.into_iter()
-            .take(60)
+        let items = list
+            .into_iter()
+            .take(150)
             .map(|s| routee_phone_core::proto::SessionItem {
+                project: String::new(),
+                status: self.engine.live_status(&s.id).map(String::from).unwrap_or(s.status),
                 busy: self.engine.is_busy(&s.id),
                 trusted: self.engine.is_trusted(&s.cwd),
                 folder: talk::folder_of(&s.cwd),
@@ -1901,6 +1915,22 @@ impl remote::Desk for RemoteDesk<'_> {
                 title: s.title,
                 cwd: s.cwd,
                 updated: s.updated,
+            })
+            .collect();
+        remote::by_project(items)
+    }
+
+    fn models(&self) -> Vec<routee_phone_core::proto::ModelItem> {
+        self.engine
+            .cfg()
+            .router
+            .catalog
+            .iter()
+            .filter(|m| m.enabled)
+            .map(|m| routee_phone_core::proto::ModelItem {
+                id: m.id.clone(),
+                alias: m.alias.clone(),
+                efforts: m.effort_options().into_iter().map(|e| e.as_str().to_string()).collect(),
             })
             .collect()
     }
