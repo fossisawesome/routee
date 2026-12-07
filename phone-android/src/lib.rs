@@ -271,6 +271,8 @@ pub enum Message {
     Pending { items: Vec<PendingInfo> },
     Watch { session_id: Option<String> },
     Transcript { session_id: String, entries: Vec<EntryInfo>, reset: bool },
+    Older { session_id: String, before: u64 },
+    Earlier { session_id: String, entries: Vec<EntryInfo> },
     Live { session_id: String, text: String },
     /// `mode`: "plan", "default", "accept-edits" or "auto".
     SendPrompt { req: u64, session_id: String, text: String, mode: String, model: Option<String>, effort: Option<String> },
@@ -360,6 +362,11 @@ impl From<Msg> for Message {
                 entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
                 reset,
             },
+            Msg::Older { session_id, before } => Message::Older { session_id, before },
+            Msg::Earlier { session_id, entries } => Message::Earlier {
+                session_id,
+                entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+            },
             Msg::Live { session_id, text } => Message::Live { session_id, text },
             Msg::SendPrompt { req, session_id, text, mode, model, effort } => Message::SendPrompt { req, session_id, text, mode, model, effort },
             Msg::StopTurn { req, session_id } => Message::StopTurn { req, session_id },
@@ -442,6 +449,11 @@ impl TryFrom<Message> for Msg {
                 session_id,
                 entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
                 reset,
+            },
+            Message::Older { session_id, before } => Msg::Older { session_id, before },
+            Message::Earlier { session_id, entries } => Msg::Earlier {
+                session_id,
+                entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
             },
             Message::Live { session_id, text } => Msg::Live { session_id, text },
             Message::SendPrompt { req, session_id, text, mode, model, effort } => Msg::SendPrompt { req, session_id, text, mode, model, effort },

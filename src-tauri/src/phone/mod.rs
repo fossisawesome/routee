@@ -802,6 +802,12 @@ impl Phone {
                 }
             }
             Msg::Watch { session_id } => self.watch(device_id, session_id),
+            Msg::Older { session_id, before } => {
+                if let Some(s) = self.engine.session(&session_id).ok().filter(|s| !s.chat) {
+                    let entries = remote::entries_before(&s.entries, before as usize);
+                    self.send(device_id, Msg::Earlier { session_id, entries });
+                }
+            }
             Msg::Chat { req, text } => self.on_chat(device_id, req, text),
             m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Decide { .. }) => {
                 let reply = {

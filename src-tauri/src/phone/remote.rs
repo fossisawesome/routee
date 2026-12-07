@@ -28,13 +28,13 @@ pub const MAX_PROMPT: usize = 16_000;
 /// Most entries sent when the app opens a session.
 pub const TRANSCRIPT_LAST: usize = 60;
 /// Most text of one entry, in characters, by kind.
-const REPLY_CHARS: usize = 6_000;
-const USER_CHARS: usize = 3_000;
+const REPLY_CHARS: usize = 20_000;
+const USER_CHARS: usize = 8_000;
 const RESULT_CHARS: usize = 600;
 const LINE_CHARS: usize = 300;
-/// Most characters of entries in one message, well under the 256 KiB frame limit, so a
+/// Most bytes of entry text, as sent, in one message: well under the 256 KiB frame limit, so a
 /// transcript never holds up call audio on the same link for long.
-const MESSAGE_CHARS: usize = 60_000;
+const MESSAGE_BYTES: usize = 120_000;
 /// Most of an unfinished reply sent as it's written, in characters. It's resent whole.
 pub const LIVE_CHARS: usize = 8_000;
 
@@ -238,15 +238,25 @@ pub fn entry_item(n: usize, e: &Entry) -> Option<EntryItem> {
 /// The entries from `from` on, as the app shows them: at most [`TRANSCRIPT_LAST`] (the newest)
 /// and what fits in one message.
 pub fn entries_from(entries: &[Entry], from: usize) -> Vec<EntryItem> {
-    let mut out: Vec<EntryItem> = entries.iter().enumerate().skip(from).filter_map(|(n, e)| entry_item(n, e)).collect();
+    newest(entries.iter().enumerate().skip(from))
+}
+
+/// The same, ending just before entry `before`: one page further back.
+pub fn entries_before(entries: &[Entry], before: usize) -> Vec<EntryItem> {
+    newest(entries.iter().enumerate().take(before))
+}
+
+fn newest<'a>(entries: impl Iterator<Item = (usize, &'a Entry)>) -> Vec<EntryItem> {
+    let mut out: Vec<EntryItem> = entries.filter_map(|(n, e)| entry_item(n, e)).collect();
     let extra = out.len().saturating_sub(TRANSCRIPT_LAST);
     out.drain(..extra);
-    // Keep the newest that fit.
+    // Keep the newest that fit, and always one.
     let mut total = 0;
-    let keep = out.iter().rev().take_while(|e| {
-        total += e.text.chars().count() + 32;
-        total <= MESSAGE_CHARS
+    let fit = out.iter().rev().take_while(|e| {
+        total += serde_json::to_string(&e.text).map_or(0, |t| t.len());
+        total <= MESSAGE_BYTES
     }).count();
+    let keep = fit.max(out.len().min(1));
     out.split_off(out.len() - keep)
 }
 
@@ -430,6 +440,26 @@ mod tests {
     }
 
     #[test]
+    fn older_entries_come_a_page_at_a_time() {
+        let many: Vec<Entry> = (0..200).map(|i| Entry::Assistant { text: i.to_string(), provider: "c".into() }).collect();
+        let page = entries_before(&many, 140);
+        assert_eq!((page.len(), page[0].n, page.last().unwrap().n), (TRANSCRIPT_LAST, 80, 139));
+        assert!(entries_before(&many, 0).is_empty());
+        assert_eq!(entries_before(&many, 9_999).last().unwrap().n, 199);
+    }
+
+    #[test]
+    fn the_longest_entries_still_fit_a_frame() {
+        // Four bytes a character, every one at its limit.
+        let many: Vec<Entry> = (0..60).map(|_| Entry::Assistant { text: "𝄞".repeat(REPLY_CHARS * 2), provider: "c".into() }).collect();
+        for entries in [entries_from(&many, 0), entries_before(&many, 60)] {
+            assert!(!entries.is_empty());
+            let m = Msg::Earlier { session_id: "s".into(), entries };
+            assert!(serde_json::to_vec(&m).unwrap().len() < 250_000);
+        }
+    }
+
+    #[test]
     fn transcripts_show_what_matters_and_stay_small() {
         let entries = vec![
             Entry::User { text: "run the tests".into(), ts: 0 },
@@ -450,6 +480,6 @@ mod tests {
         let items = entries_from(&many, 0);
         assert!(items.len() <= TRANSCRIPT_LAST && !items.is_empty());
         assert_eq!(items.last().unwrap().n, 499);
-        assert!(items.iter().map(|e| e.text.len()).sum::<usize>() <= MESSAGE_CHARS);
+        assert!(items.iter().map(|e| e.text.len()).sum::<usize>() <= MESSAGE_BYTES);
     }
 }

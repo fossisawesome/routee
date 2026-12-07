@@ -173,6 +173,10 @@ pub enum Msg {
     /// routee → phone: entries of the watched session. `reset` replaces what's shown; otherwise
     /// they're added at the end.
     Transcript { session_id: String, entries: Vec<EntryItem>, reset: bool },
+    /// phone → routee: the entries before number `before`, to scroll back.
+    Older { session_id: String, before: u64 },
+    /// routee → phone: the answer, to go in front. Empty: there is nothing earlier.
+    Earlier { session_id: String, entries: Vec<EntryItem> },
     /// routee → phone: the end of the watched session's reply that is still being written; the
     /// whole of it each time, empty once its entry has arrived.
     Live { session_id: String, text: String },

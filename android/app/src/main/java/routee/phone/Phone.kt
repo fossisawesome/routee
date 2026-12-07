@@ -38,6 +38,7 @@ object Phone : LinkListener {
     private const val TAG = "routee"
     /** What this app understands, so routee sends it. */
     private val APP_FEATURES = 2u
+    private const val TRANSCRIPT_KEPT = 2000
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
 
@@ -92,6 +93,10 @@ object Phone : LinkListener {
     var watching: String? = null
         private set
     val transcript = ArrayList<EntryInfo>()
+    /** There's nothing before the first entry held. */
+    var atStart = false
+        private set
+    private var loadingOlder = false
     /** The end of the reply still being written there; empty when none. */
     var live = ""
         private set
@@ -212,6 +217,7 @@ object Phone : LinkListener {
             pendingSeen.clear()
             pcNew = false
             live = ""
+            loadingOlder = false
             if (callState != CallState.NONE) endCall("routee went offline", tellRoutee = false)
             changed()
             LinkService.linkEnded()
@@ -260,10 +266,21 @@ object Phone : LinkListener {
                 if (m.reset) {
                     transcript.clear()
                     live = ""
+                    atStart = false
+                    loadingOlder = false
                 }
                 val last = transcript.lastOrNull()?.n
                 transcript.addAll(m.entries.filter { last == null || it.n > last })
-                while (transcript.size > 300) transcript.removeAt(0)
+                while (transcript.size > TRANSCRIPT_KEPT) {
+                    transcript.removeAt(0)
+                    atStart = false
+                }
+            }
+            is Message.Earlier -> if (m.sessionId == watching) {
+                loadingOlder = false
+                if (m.entries.isEmpty()) atStart = true
+                val first = transcript.firstOrNull()?.n
+                transcript.addAll(0, m.entries.filter { first == null || it.n < first })
             }
             // Only for the chat on screen: a switch can pass one still on the way.
             is Message.Live -> if (m.sessionId == watching) live = m.text
@@ -281,7 +298,8 @@ object Phone : LinkListener {
             // Sent by the phone, never received.
             is Message.Dial, is Message.Answer, is Message.LockState, is Message.Seen, is Message.Spoken,
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
-            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat, is Message.Hello -> {}
+            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat, is Message.Hello,
+            is Message.Older -> {}
         }
         changed()
     }
@@ -400,8 +418,24 @@ object Phone : LinkListener {
         watching = id
         transcript.clear()
         live = ""
+        atStart = false
+        loadingOlder = false
         send(Message.Watch(id))
         changed()
+    }
+
+    /** Asks for the page before the first entry held. Nothing happens while one is on the way. */
+    fun older() {
+        val id = watching ?: return
+        val first = transcript.firstOrNull() ?: return
+        if (!pcNew || atStart || loadingOlder || link == null || transcript.size >= TRANSCRIPT_KEPT) return
+        if (first.n == 0UL) {
+            atStart = true
+            changed()
+            return
+        }
+        loadingOlder = true
+        send(Message.Older(id, first.n))
     }
 
     private fun request(make: (ULong) -> Message): ULong {
