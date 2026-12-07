@@ -893,6 +893,7 @@ pub fn run() {
             });
             // Poll the themes folder so custom themes reload on save.
             let e3 = engine.clone();
+            let h3 = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut last = themes::dir_stamp();
                 loop {
@@ -901,6 +902,8 @@ pub fn run() {
                     if now != last {
                         last = now;
                         e3.emit(UiEvent::Themes);
+                        // An edit to the active custom theme reaches paired phones too.
+                        h3.state::<phone::Phone>().push_theme(None);
                     }
                 }
             });

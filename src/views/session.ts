@@ -4,6 +4,7 @@ import { api, type Entry, type Session, type SessionSummary, type Task, type UiE
 import { ago, clear, duration, h, kfmt, span, toast } from "../dom";
 import { MODES, store } from "../state";
 import { button, dot, icon, segmented } from "../ui";
+import { chunkStart } from "../paging";
 import { finishThinking, liveThinkingEl, thinkingButton, thinkingEl } from "./common";
 import { Attachments, markSeen, ModelPicker, QueueBar, SlashMenu, statusIcon, type SlashItem } from "./composer";
 
@@ -482,10 +483,7 @@ export class SessionView {
 
   /** Where a chunk ending at `end` starts: PAGE entries back, never splitting a tool call from its result. */
   private chunkStart(end: number) {
-    const entries = this.session?.entries ?? [];
-    let i = Math.max(0, end - PAGE);
-    while (i > 0 && entries[i]?.kind === "tool_result") i--;
-    return i;
+    return chunkStart(this.session?.entries ?? [], end, PAGE);
   }
 
   private renderRange(from: number, to: number): DocumentFragment {

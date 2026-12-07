@@ -407,8 +407,8 @@ internal class PillButton(ctx: Context, label: String, look: Look) : TextView(ct
             Look.PLAIN -> Palette.fill to Palette.fg
             Look.PRIMARY, Look.SOLID -> Palette.accent to Palette.onAccent
             Look.DANGER -> Palette.fill to Palette.err
-            Look.OK_SOLID -> Palette.ok to 0xFFFFFFFF.toInt()
-            Look.ERR_SOLID -> Palette.err to 0xFFFFFFFF.toInt()
+            Look.OK_SOLID -> Palette.ok to Palette.on(Palette.ok)
+            Look.ERR_SOLID -> Palette.err to Palette.on(Palette.err)
         }
         val pill = context.dp(26).toFloat()
         val pressed = blend(fill, Palette.fg, 0.12f)
@@ -765,6 +765,9 @@ internal fun ViewGroup.statusLine(text: CharSequence, state: String, color: Int 
 /** A text field on a quiet fill with 12dp corners, like the desktop's prompt. [minLines] grows it for prompts. */
 internal fun ViewGroup.input(hint: String, minLines: Int = 1, topDp: Int = 10): android.widget.EditText =
     android.widget.EditText(context).apply {
+        // A stable id (from the hint) lets Android keep a half-typed draft when a theme change
+        // rebuilds the screen.
+        id = (("input:" + hint).hashCode() and 0x00FFFFFF) or 1
         this.hint = hint
         setHintTextColor(Palette.dim)
         setTextColor(Palette.fg)

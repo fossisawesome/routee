@@ -111,8 +111,12 @@ fn sanitize(mut th: Theme, fallback: &Theme) -> Theme {
 }
 
 fn is_monospace(font: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "mono", "consolas", "courier", "iosevka", "menlo", "monaco", "fira code", "source code", "hack",
+        "cascadia code", "inconsolata", "jetbrains", "code new roman", "victor", "hasklig", "terminus",
+    ];
     let f = font.to_ascii_lowercase();
-    f.contains("mono") || f.contains("consolas") || f.contains("courier")
+    NAMES.iter().any(|n| f.contains(n))
 }
 
 /// Reads a theme file. Keys it leaves out are filled in: `surface` from its own `panel`, fonts
@@ -271,6 +275,16 @@ mod tests {
     fn contrast(a: &str, b: &str) -> f32 {
         let (x, y) = (lum(a), lum(b));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn common_monospace_fonts_are_recognised() {
+        for f in ["Iosevka", "Menlo", "Fira Code", "Source Code Pro", "Hack", "Monaco", "SF Mono", "Cascadia Code", "Inconsolata"] {
+            assert!(is_monospace(f), "{f}");
+        }
+        for f in ["Inter", "Segoe UI", "Helvetica Neue", "system-ui"] {
+            assert!(!is_monospace(f), "{f}");
+        }
     }
 
     #[test]

@@ -43,7 +43,9 @@ object Palette {
     /** Quiet fills (secondary buttons, fields): the foreground at 10% over the background. */
     val fill: Int get() = blend(bg, fg, 0.10f)
     /** Text on an accent-coloured surface: black or white, whichever has more contrast (as on the desktop). */
-    val onAccent: Int get() = if (lum(accent) > 0.179) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+    val onAccent: Int get() = on(accent)
+    /** Black or white, whichever reads better on [fill]. */
+    fun on(fill: Int): Int = if (lum(fill) > 0.179) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
     /** True for light themes such as paper, where off switches get an outline to stay visible. */
     val light: Boolean get() = lum(bg) > 0.4
 

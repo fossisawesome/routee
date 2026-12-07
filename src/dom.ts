@@ -52,15 +52,23 @@ let stack: HTMLElement | null = null;
 
 interface Live { el: HTMLElement; left: number; started: number; timer: number | null }
 const live: Live[] = [];
+/** Timers stop while the pointer is over the toasts or the window is hidden; each reason is tracked
+ * on its own, so un-hiding the window under a hovering pointer keeps them stopped. */
+const why = { hover: false, hidden: false };
 let paused = false;
 
 function toastStack() {
   if (stack && stack.isConnected) return stack;
   stack = h("div", { class: "toasts", "aria-live": "polite", "aria-relevant": "additions" });
-  stack.addEventListener("pointerenter", () => setPaused(true));
-  stack.addEventListener("pointerleave", () => setPaused(false));
+  stack.addEventListener("pointerenter", () => pauseFor("hover", true));
+  stack.addEventListener("pointerleave", () => pauseFor("hover", false));
   document.body.appendChild(stack);
   return stack;
+}
+
+function pauseFor(reason: keyof typeof why, on: boolean) {
+  why[reason] = on;
+  setPaused(why.hover || why.hidden);
 }
 
 function setPaused(p: boolean) {
@@ -90,7 +98,7 @@ function dismiss(t: Live) {
   setTimeout(() => t.el.remove(), 150);
 }
 
-document.addEventListener("visibilitychange", () => setPaused(document.hidden));
+document.addEventListener("visibilitychange", () => pauseFor("hidden", document.hidden));
 
 export function toast(text: string, level: "ok" | "err" | "dim" = "dim") {
   const el = h("div", { class: `toast ${level} entering`, role: level === "err" ? "alert" : "status", title: level === "err" ? "Click to dismiss" : undefined },
