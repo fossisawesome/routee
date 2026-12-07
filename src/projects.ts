@@ -35,7 +35,7 @@ export function groupByProject(list: SessionSummary[]): Project[] {
   const count = new Map<string, number>();
   for (const p of out) count.set(p.name, (count.get(p.name) ?? 0) + 1);
   for (const p of out) {
-    const parent = parts(p.cwd).at(-2);
+    const parent = parts(p.cwd).slice(-2, -1)[0];
     if (p.key && count.get(p.name)! > 1 && parent) p.name = `${p.name} · ${parent}`;
   }
   return out;
