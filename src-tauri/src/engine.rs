@@ -277,6 +277,7 @@ impl Engine {
         let mut g = self.cfg.write().unwrap();
         let mut c = g.clone();
         f(&mut c);
+        config::clip_names(&mut c);
         config::save(&c)?;
         *g = c.clone();
         Ok(c)

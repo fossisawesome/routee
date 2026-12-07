@@ -580,6 +580,30 @@ pub fn load() -> Config {
     }
 }
 
+/// The longest name, alias or model id routee keeps. Longer ones are clipped when saved, so a
+/// pasted paragraph can't stretch every list it shows up in.
+pub const MAX_NAME: usize = 120;
+
+/// The first `max` characters of `s` (never splits a character).
+pub fn clip(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => s[..i].to_string(),
+        None => s.to_string(),
+    }
+}
+
+/// Clips every user-supplied name in the config to `MAX_NAME`.
+pub fn clip_names(cfg: &mut Config) {
+    let c = |s: &mut String| *s = clip(s, MAX_NAME);
+    cfg.accounts.iter_mut().for_each(|a| c(&mut a.name));
+    cfg.codex.accounts.iter_mut().for_each(|a| c(&mut a.name));
+    cfg.providers.iter_mut().for_each(|p| c(&mut p.name));
+    for m in cfg.router.catalog.iter_mut() {
+        c(&mut m.alias);
+        c(&mut m.id);
+    }
+}
+
 pub fn save(cfg: &Config) -> anyhow::Result<()> {
     let path = config_path();
     if let Some(parent) = path.parent() {
@@ -593,6 +617,30 @@ pub fn save(cfg: &Config) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_names_are_clipped_to_max_name() {
+        let long = "x".repeat(500);
+        let mut cfg = Config::default();
+        cfg.accounts[0].name = long.clone();
+        cfg.codex.accounts.push(CodexAccount { name: long.clone(), ..Default::default() });
+        cfg.providers.push(ApiProvider { name: long.clone(), ..Default::default() });
+        cfg.router.catalog[0].alias = long.clone();
+        cfg.router.catalog[0].id = format!("api/{long}");
+        clip_names(&mut cfg);
+        assert_eq!(cfg.accounts[0].name.len(), MAX_NAME);
+        assert_eq!(cfg.codex.accounts.last().unwrap().name.len(), MAX_NAME);
+        assert_eq!(cfg.providers.last().unwrap().name.len(), MAX_NAME);
+        assert_eq!(cfg.router.catalog[0].alias.len(), MAX_NAME);
+        assert_eq!(cfg.router.catalog[0].id.len(), MAX_NAME);
+    }
+
+    #[test]
+    fn clipping_respects_character_boundaries() {
+        assert_eq!(clip("ab", 120), "ab");
+        let s = "é".repeat(130);
+        assert_eq!(clip(&s, 120).chars().count(), 120);
+    }
 
     #[test]
     fn default_config_round_trips_through_toml() {
