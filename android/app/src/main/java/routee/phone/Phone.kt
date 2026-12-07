@@ -245,6 +245,8 @@ object Phone : LinkListener {
                 while (transcript.size > 300) transcript.removeAt(0)
             }
             is Message.ChatReply -> addChat(false, m.text)
+            // The desktop's theme: the open screens rebuild in it.
+            is Message.Theme -> Palette.apply(m, app)
             is Message.Done -> {
                 lastDone = m
                 if (m.req == openWhenMade) {

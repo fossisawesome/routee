@@ -78,7 +78,7 @@ class ScanActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        screen = Screen(this, "pair")
+        screen = Screen(this, "pair", live = false)
         if (!hasCamera()) askCamera.launch(Manifest.permission.CAMERA)
         show(Step.Scanning())
     }
@@ -115,7 +115,7 @@ class ScanActivity : ComponentActivity() {
         screen.status.text = "○ not paired"
         val box = screen.box("scan routee's code")
         if (!hasCamera()) {
-            box.line("routee needs the camera to read its pairing code. The camera is used for nothing else.", Tui.FG)
+            box.line("routee needs the camera to read its pairing code. The camera is used for nothing else.", Palette.fg)
             box.button(if (cameraDenied) "open settings" else "allow camera", Look.PRIMARY, topDp = 14) {
                 if (cameraDenied && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
@@ -130,15 +130,15 @@ class ScanActivity : ComponentActivity() {
             frame.addView(Corners(this))
             box.addView(frame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             box.line(spans {
-                add("on the pc: ", Tui.DIM)
-                add("phone tab", Tui.FG); add(" ▸ ", Tui.DIM)
-                add("pair a phone", Tui.FG); add(" ▸ ", Tui.DIM)
-                add("show pairing code", Tui.ACCENT)
+                add("on the pc: ", Palette.dim)
+                add("phone tab", Palette.fg); add(" ▸ ", Palette.dim)
+                add("pair a phone", Palette.fg); add(" ▸ ", Palette.dim)
+                add("show pairing code", Palette.accent)
             }, size = 13f, topDp = 12)
             found.set(false)
             startCamera(preview)
         }
-        scanNote = box.line(s.note ?: "", Tui.WARN, size = 13f, topDp = 10).apply {
+        scanNote = box.line(s.note ?: "", Palette.warn, size = 13f, topDp = 10).apply {
             visibility = if (s.note == null) View.GONE else View.VISIBLE
         }
         screen.body.addBlock(steps(1))
@@ -150,12 +150,12 @@ class ScanActivity : ComponentActivity() {
         screen.titleRight.text = "2/3 check"
         val fp = s.info.fingerprint
         val box = screen.box("check routee's key")
-        box.tone = Tui.ACCENT
-        box.line("routee shows its key under the code. The start should match exactly:", Tui.DIM, size = 13f)
-        box.line(group(fp.take(16)), Tui.ACCENT, size = 22f, bold = true, topDp = 12).apply {
+        box.tone = Palette.accent
+        box.line("routee shows its key under the code. The start should match exactly:", Palette.dim, size = 13f)
+        box.line(group(fp.take(16)), Palette.accent, size = 22f, bold = true, topDp = 12).apply {
             contentDescription = "key starts " + fp.take(16).toList().joinToString(" ")
         }
-        box.line(group(fp.drop(16)), Tui.DIM, size = 12f, topDp = 4)
+        box.line(group(fp.drop(16)), Palette.dim, size = 12f, topDp = 4)
         val kv = box.kv(topDp = 14)
         val relay = s.info.relay
         if (relay != null) kv.row("relay", relayHost(relay)) else kv.row("address", s.info.addrs.joinToString(", ") { "$it:${s.info.port}" })
@@ -167,7 +167,7 @@ class ScanActivity : ComponentActivity() {
                 rejectedWhy = "That code has expired. Make a new one in routee."
                 show(Step.Failed("the code expired", listOf("Make a new code in routee's phone tab and scan it again.")))
             }
-            spans { add("code expires in ", Tui.DIM); add("%d:%02d".format(left / 60, left % 60), if (left < 30) Tui.WARN else Tui.FG) }
+            spans { add("code expires in ", Palette.dim); add("%d:%02d".format(left / 60, left % 60), if (left < 30) Palette.warn else Palette.fg) }
         }.textSize = 13f
         val row = box.buttonRow(topDp = 18)
         row.half("no match", Look.DANGER) {
@@ -193,12 +193,12 @@ class ScanActivity : ComponentActivity() {
     private fun pairing(s: Step.Pairing): View {
         screen.titleRight.text = "3/3 pair"
         val box = screen.box("pairing")
-        box.tone = Tui.ACCENT
+        box.tone = Palette.accent
         val where = s.info.relay?.let { "routee via ${relayHost(it)}" } ?: s.info.addrs.firstOrNull()?.let { "$it:${s.info.port}" } ?: "routee"
         box.ticking(100) { t ->
-            spans { add(spinner(t), Tui.ACCENT); add("  connecting to $where", Tui.FG); add("  ${t / 10}s", Tui.DIM) }
+            spans { add(spinner(t), Palette.accent); add("  connecting to $where", Palette.fg); add("  ${t / 10}s", Palette.dim) }
         }
-        box.line("This takes a few seconds. Keep routee open on the PC.", Tui.DIM, size = 13f, topDp = 8)
+        box.line("This takes a few seconds. Keep routee open on the PC.", Palette.dim, size = 13f, topDp = 8)
         screen.status.text = "○ pairing…"
         screen.body.addBlock(steps(3))
         return box
@@ -206,9 +206,9 @@ class ScanActivity : ComponentActivity() {
 
     private fun failed(s: Step.Failed): View {
         val box = screen.box("pairing failed")
-        box.tone = Tui.ERR
-        box.line("✗ ${s.title}", Tui.ERR, size = 16f, bold = true)
-        s.lines.forEachIndexed { i, l -> box.line(l, if (l.startsWith("·")) Tui.FG else Tui.DIM, size = 13f, topDp = if (i == 0) 8 else 4) }
+        box.tone = Palette.err
+        box.line("✗ ${s.title}", Palette.err, size = 16f, bold = true)
+        s.lines.forEachIndexed { i, l -> box.line(l, if (l.startsWith("·")) Palette.fg else Palette.dim, size = 13f, topDp = if (i == 0) 8 else 4) }
         s.detail?.let { box.code(it, topDp = 12) }
         val row = box.buttonRow(topDp = 18)
         row.half("close", Look.PLAIN) { finish() }
@@ -220,16 +220,16 @@ class ScanActivity : ComponentActivity() {
     private fun done(s: Step.Done): View {
         screen.titleRight.text = "paired"
         val box = screen.box("paired")
-        box.tone = Tui.OK
-        box.line(spans { add("● ", Tui.OK); add("paired with routee", Tui.FG) }, size = 16f, bold = true)
-        box.line("This phone keeps a light link to routee, so routee can ring you while you're away from the PC.", Tui.DIM, size = 13f, topDp = 8)
+        box.tone = Palette.ok
+        box.line(spans { add("● ", Palette.ok); add("paired with routee", Palette.fg) }, size = 16f, bold = true)
+        box.line("This phone keeps a light link to routee, so routee can ring you while you're away from the PC.", Palette.dim, size = 13f, topDp = 8)
 
         val contact = screen.box("contact")
         if (RouteeContact.isAdded(this)) {
-            contact.line(spans { add("✓ ", Tui.OK); add("routee is in your contacts", Tui.FG) })
-            contact.line("Call it from your phone app like anyone else.", Tui.DIM, size = 13f, topDp = 4)
+            contact.line(spans { add("✓ ", Palette.ok); add("routee is in your contacts", Palette.fg) })
+            contact.line("Call it from your phone app like anyone else.", Palette.dim, size = 13f, topDp = 4)
         } else {
-            contact.line("Add routee to your contacts, so you can call it from your phone app.", Tui.FG, size = 13f)
+            contact.line("Add routee to your contacts, so you can call it from your phone app.", Palette.fg, size = 13f)
             contact.button("add to contacts", Look.PRIMARY, topDp = 12) {
                 if (RouteeContact.canWrite(this)) {
                     RouteeContact.add(this)
@@ -257,8 +257,8 @@ class ScanActivity : ComponentActivity() {
         names.forEachIndexed { i, n ->
             val k = i + 1
             col.line(spans {
-                add(if (k < current) "✓ " else "$k ", if (k < current) Tui.OK else if (k == current) Tui.ACCENT else Tui.DIM)
-                add(n, if (k == current) Tui.FG else Tui.DIM)
+                add(if (k < current) "✓ " else "$k ", if (k < current) Palette.ok else if (k == current) Palette.accent else Palette.dim)
+                add(n, if (k == current) Palette.fg else Palette.dim)
             }, size = 13f, topDp = if (i == 0) 0 else 2)
         }
         return col
@@ -414,7 +414,7 @@ private class SquareFrame(ctx: Context) : FrameLayout(ctx) {
 /** Corner brackets over the camera, in the accent colour: where to put the code. */
 private class Corners(ctx: Context) : View(ctx) {
     private val paint = Paint().apply {
-        color = Tui.ACCENT
+        color = Palette.accent
         style = Paint.Style.STROKE
         strokeWidth = ctx.dp(2).toFloat()
         strokeCap = Paint.Cap.SQUARE

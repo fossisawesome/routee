@@ -101,26 +101,26 @@ class MainActivity : ComponentActivity() {
     private fun linkLine(): Pair<CharSequence, Int> {
         val s = Phone.status
         return when {
-            Phone.link != null -> "● connected" to Tui.OK
-            s.startsWith("connecting") -> "○ $s" to Tui.ACCENT
-            s.contains("no longer knows") -> "✗ $s" to Tui.ERR
-            s.startsWith("routee is offline") -> "○ $s" to Tui.ERR
-            else -> "○ $s" to Tui.DIM
+            Phone.link != null -> "● connected" to Palette.ok
+            s.startsWith("connecting") -> "○ $s" to Palette.accent
+            s.contains("no longer knows") -> "✗ $s" to Palette.err
+            s.startsWith("routee is offline") -> "○ $s" to Palette.err
+            else -> "○ $s" to Palette.dim
         }
     }
 
     private fun unpaired() {
         screen.titleRight.text = "not paired"
         val box = screen.box("pair with routee")
-        box.tone = Tui.ACCENT
-        box.line("○ not paired", Tui.DIM)
+        box.tone = Palette.accent
+        box.line("○ not paired", Palette.dim)
         val steps = listOf(
-            spans { add("on the PC, open routee's ", Tui.FG); add("phone", Tui.ACCENT); add(" tab and turn calls on", Tui.FG) },
-            spans { add("press ", Tui.FG); add("show pairing code", Tui.ACCENT) },
-            spans { add("scan it with this phone", Tui.FG) },
+            spans { add("on the PC, open routee's ", Palette.fg); add("phone", Palette.accent); add(" tab and turn calls on", Palette.fg) },
+            spans { add("press ", Palette.fg); add("show pairing code", Palette.accent) },
+            spans { add("scan it with this phone", Palette.fg) },
         )
         steps.forEachIndexed { i, s ->
-            box.line(spans { add("${i + 1}  ", Tui.ACCENT); add(s) }, size = 13f, topDp = if (i == 0) 12 else 4)
+            box.line(spans { add("${i + 1}  ", Palette.accent); add(s) }, size = 13f, topDp = if (i == 0) 12 else 4)
         }
         box.button("scan pairing code", Look.SOLID, topDp = 16) { startActivity(Intent(this, ScanActivity::class.java)) }
         screen.actions.visibility = View.GONE
@@ -130,11 +130,11 @@ class MainActivity : ComponentActivity() {
     private fun paired(saved: SecureStore.Saved) {
         val (line, color) = linkLine()
         screen.titleRight.text = if (Phone.link != null) "online" else "offline"
-        screen.titleRight.setTextColor(if (Phone.link != null) Tui.OK else Tui.DIM)
+        screen.titleRight.setTextColor(if (Phone.link != null) Palette.ok else Palette.dim)
 
         val box = screen.box("link")
         if (Phone.link == null && Phone.status.startsWith("connecting")) {
-            box.ticking(100) { t -> spans { add(spinner(t) + " ", Tui.ACCENT); add(Phone.status, Tui.ACCENT) } }
+            box.ticking(100) { t -> spans { add(spinner(t) + " ", Palette.accent); add(Phone.status, Palette.accent) } }
         } else {
             box.line(line, color)
         }
@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
         kv.row("pc", saved.pcName)
         val relay = saved.credentials.relay
         if (relay != null) kv.row("relay", relayHost(relay)) else kv.row("port", saved.credentials.port.toString())
-        kv.row("key", saved.credentials.serverFingerprint.take(16).chunked(4).joinToString(" ") + " …", Tui.DIM)
+        kv.row("key", saved.credentials.serverFingerprint.take(16).chunked(4).joinToString(" ") + " …", Palette.dim)
         if (Phone.status.contains("no longer knows")) {
             box.button("pair again", Look.PRIMARY, topDp = 14) { startActivity(Intent(this, ScanActivity::class.java)) }
         }
@@ -173,11 +173,11 @@ class MainActivity : ComponentActivity() {
     private fun remote() {
         val box = screen.box("routee")
         val waiting = Phone.pending.size
-        if (waiting > 0) box.tone = Tui.ACCENT
+        if (waiting > 0) box.tone = Palette.accent
         val kv = box.kv()
         val busy = Phone.sessions.count { it.busy }
-        kv.row("sessions", "${Phone.sessions.size}" + if (busy > 0) " · $busy running" else "", if (busy > 0) Tui.ACCENT else Tui.FG)
-        kv.row("approvals", if (waiting > 0) "$waiting waiting" else "none", if (waiting > 0) Tui.ACCENT else Tui.DIM)
+        kv.row("sessions", "${Phone.sessions.size}" + if (busy > 0) " · $busy running" else "", if (busy > 0) Palette.accent else Palette.fg)
+        kv.row("approvals", if (waiting > 0) "$waiting waiting" else "none", if (waiting > 0) Palette.accent else Palette.dim)
         box.button(if (waiting > 0) "answer approvals" else "sessions", if (waiting > 0) Look.PRIMARY else Look.PLAIN, topDp = 12) {
             startActivity(Intent(this, SessionsActivity::class.java))
         }
@@ -187,15 +187,15 @@ class MainActivity : ComponentActivity() {
     private fun contact() {
         val box = screen.box("contact")
         if (contactAdded) {
-            box.line(spans { add("✓ ", Tui.OK); add("routee is in your contacts", Tui.FG) })
-            box.line("Call it from your phone app like anyone else.", Tui.DIM, size = 13f, topDp = 4)
+            box.line(spans { add("✓ ", Palette.ok); add("routee is in your contacts", Palette.fg) })
+            box.line("Call it from your phone app like anyone else.", Palette.dim, size = 13f, topDp = 4)
             return
         }
-        box.line("Add routee to your contacts, so you can call it from your phone app.", Tui.FG, size = 13f)
+        box.line("Add routee to your contacts, so you can call it from your phone app.", Palette.fg, size = 13f)
         val denied = askedContacts && !RouteeContact.canWrite(this) &&
             RouteeContact.PERMISSIONS.none { shouldShowRequestPermissionRationale(it) }
         if (denied) {
-            box.line("The contacts permission is off.", Tui.WARN, size = 13f, topDp = 8)
+            box.line("The contacts permission is off.", Palette.warn, size = 13f, topDp = 8)
             box.button("open settings", Look.PRIMARY, topDp = 12) { openAppSettings() }
         } else {
             box.button("add to contacts", Look.PRIMARY, topDp = 12) {
@@ -215,10 +215,10 @@ class MainActivity : ComponentActivity() {
         val box = screen.box("this phone")
         val kv = box.kv()
         val mic = granted(Manifest.permission.RECORD_AUDIO)
-        kv.row("microphone", if (mic) "● allowed" else "✗ off: routee can't hear you", if (mic) Tui.OK else Tui.ERR)
+        kv.row("microphone", if (mic) "● allowed" else "✗ off: routee can't hear you", if (mic) Palette.ok else Palette.err)
         if (Build.VERSION.SDK_INT >= 33) {
             val n = granted(Manifest.permission.POST_NOTIFICATIONS)
-            kv.row("notifications", if (n) "● allowed" else "✗ off: calls can't ring", if (n) Tui.OK else Tui.ERR)
+            kv.row("notifications", if (n) "● allowed" else "✗ off: calls can't ring", if (n) Palette.ok else Palette.err)
         }
         kv.row("name", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
         if (missingPermissions().isNotEmpty()) {
@@ -237,7 +237,7 @@ class MainActivity : ComponentActivity() {
             "Standing rules (always allow) are only made at the PC, never from a call.",
             "Outside a call, one tap approves while this phone is unlocked, and only once.",
         ).forEachIndexed { i, t ->
-            box.line(spans { add("· ", Tui.DIM); add(t, Tui.DIM) }, size = 13f, topDp = if (i == 0) 0 else 4)
+            box.line(spans { add("· ", Palette.dim); add(t, Palette.dim) }, size = 13f, topDp = if (i == 0) 0 else 4)
         }
     }
 
@@ -252,8 +252,8 @@ class MainActivity : ComponentActivity() {
             return
         }
         val box = screen.box("forget this pc?")
-        box.tone = Tui.ERR
-        box.line("The phone deletes its key and stops connecting. Revoke it in routee as well.", Tui.FG, size = 13f)
+        box.tone = Palette.err
+        box.line("The phone deletes its key and stops connecting. Revoke it in routee as well.", Palette.fg, size = 13f)
         val row = box.buttonRow(topDp = 14)
         row.half("cancel", Look.PLAIN) {
             confirmingForget = false
@@ -266,6 +266,8 @@ class MainActivity : ComponentActivity() {
             SecureStore(this).clear()
             RouteeContact.remove(this)
             contactAdded = false
+            // Unpaired: back to the default theme (this rebuilds the screen if it changes).
+            Palette.reset(this)
             render()
         }
         box.post { screen.scroll.smoothScrollTo(0, screen.body.height) }
