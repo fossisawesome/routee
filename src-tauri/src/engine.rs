@@ -34,7 +34,7 @@ use tokio::sync::{mpsc, oneshot};
 pub const EVENT: &str = "routee://event";
 
 /// The error `send` gives when the session already has a turn running.
-const ALREADY_RUNNING: &str = "this session is already running";
+const ALREADY_RUNNING: &str = "this chat is already running";
 
 /// `2026-12-07-a1b2c3`: the day it was made, and enough chance that two are never alike.
 fn scratch_name() -> String {
@@ -335,7 +335,7 @@ impl Engine {
         self.session(id)?;
         let out = {
             let mut map = self.sessions.lock().unwrap();
-            let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such session"))?;
+            let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such chat"))?;
             s.set_folder(cwd);
             s.clone()
         };
@@ -410,7 +410,7 @@ impl Engine {
         {
             // Not `edit`: a rename isn't activity, so the session keeps its place in the list.
             let mut map = self.sessions.lock().unwrap();
-            let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such session"))?;
+            let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such chat"))?;
             s.title = title;
             store::save(s)?;
         }
@@ -865,7 +865,7 @@ impl Engine {
                     engine.persist(&sid);
                     engine.emit(UiEvent::Busy { session_id: sid.clone(), busy: false });
                     engine.emit(UiEvent::Sessions);
-                    Some(format!("the turn crashed inside routee ({er}); the session is free again"))
+                    Some(format!("the turn crashed inside routee ({er}); the chat is free again"))
                 }
             };
             if let Some(text) = failed {
@@ -954,7 +954,7 @@ impl Engine {
     /// Runs one turn, then the next queued prompt if the turn ended normally.
     pub async fn send(self: Arc<Self>, session_id: String, raw_prompt: String, mode: String, opts: SendOpts) -> anyhow::Result<()> {
         let session = self.session(&session_id)?;
-        anyhow::ensure!(!session.cwd.trim().is_empty(), "choose a project folder for this session first");
+        anyhow::ensure!(!session.cwd.trim().is_empty(), "choose a project folder for this chat first");
         let cap = self.cfg().safety.max_day_usd;
         let spent = self.state().spent_today();
         anyhow::ensure!(
@@ -983,7 +983,7 @@ impl Engine {
         }
 
         let first_turn = !session.entries.iter().any(|e| matches!(e, Entry::User { .. }));
-        if first_turn && session.title == "new session" && !Self::is_assistant_dir(&session.cwd) {
+        if first_turn && matches!(session.title.as_str(), "new chat" | "new session") && !Self::is_assistant_dir(&session.cwd) {
             let shown = match raw_prompt.split_once("\nRequest:\n") {
                 Some((_, req)) if raw_prompt.starts_with("[routee design]") => format!("design · {req}"),
                 _ => raw_prompt.trim_start_matches('/').to_string(),
@@ -1109,7 +1109,7 @@ impl Engine {
                 .map(|s| s.name)
                 .collect();
             if !enabled.is_empty() {
-                self.notice(session_id, "dim", format!("skills loaded for this session: {}", enabled.join(", ")));
+                self.notice(session_id, "dim", format!("skills loaded for this chat: {}", enabled.join(", ")));
                 prompt = format!(
                     "[routee] Activate these skills now and follow them for the whole session: {}.\n\n{prompt}",
                     enabled.join(", ")
@@ -1787,7 +1787,7 @@ impl Engine {
         let session = self.session(session_id)?;
         let cwd = session.cwd.clone();
         if cwd.is_empty() {
-            anyhow::bail!("this session has no project folder");
+            anyhow::bail!("this chat has no project folder");
         }
 
         if cfg.compact.enabled && session.context_tokens >= cfg.compact.threshold_tokens && session.agent_log.len() > 2 {
@@ -3245,7 +3245,7 @@ impl Engine {
             t if t.starts_with("design_") => {
                 let cwd = self.session(session_id).map(|s| s.cwd).map_err(|e| e.to_string())?;
                 if cwd.is_empty() {
-                    return Err("this session has no project folder".into());
+                    return Err("this chat has no project folder".into());
                 }
                 let out = design_tool(&cwd, t, &args).map_err(|e| e.to_string());
                 if out.is_ok() && t != "design_overview" && t != "design_read" {

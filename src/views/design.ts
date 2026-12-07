@@ -48,7 +48,7 @@ export class DesignView {
   }) as HTMLTextAreaElement;
   private composer: HTMLElement;
 
-  constructor(private session: SessionView) {
+  constructor(private session: SessionView, private toChat: () => void) {
     this.viewport.appendChild(this.world);
     this.composer = h("div", { class: "prompt design-composer" },
       this.ask,
@@ -131,8 +131,8 @@ export class DesignView {
   private renderEmpty() {
     clear(this.el);
     this.el.append(h("div", { class: "design-empty" },
-      empty("Open a session to design in its folder", "Artboards are saved to <project>/.routee/design, and agents edit them with routee's design tools."),
-      button("Go to session", { kind: "primary", onclick: () => (document.querySelector('[data-view="session"]') as HTMLElement | null)?.click() })));
+      empty("Open a chat to design in its folder", "Artboards are saved to <project>/.routee/design, and agents edit them with routee's design tools."),
+      button("Go to chat", { kind: "primary", onclick: () => this.toChat() })));
   }
 
   private layout() {

@@ -151,7 +151,7 @@ impl Session {
         let t = now();
         Session {
             id: uuid::Uuid::new_v4().to_string(),
-            title: "new session".into(),
+            title: "new chat".into(),
             cwd,
             created: t,
             updated: t,
@@ -471,8 +471,8 @@ pub fn save(s: &Session) -> anyhow::Result<()> {
 /// Reads a session file, sealed or plain (older files are plain until they're saved again).
 fn read_session(bytes: &[u8]) -> anyhow::Result<Session> {
     if crate::seal::is_sealed(bytes) {
-        let key = crate::seal::key().ok_or_else(|| anyhow::anyhow!("this session is sealed and the keychain key can't be read"))?;
-        let plain = crate::seal::open(&key, bytes).ok_or_else(|| anyhow::anyhow!("this session can't be opened: wrong key, or the file was changed"))?;
+        let key = crate::seal::key().ok_or_else(|| anyhow::anyhow!("this chat is sealed and the keychain key can't be read"))?;
+        let plain = crate::seal::open(&key, bytes).ok_or_else(|| anyhow::anyhow!("this chat can't be opened: wrong key, or the file was changed"))?;
         Ok(serde_json::from_slice(&plain)?)
     } else {
         Ok(serde_json::from_slice(bytes)?)

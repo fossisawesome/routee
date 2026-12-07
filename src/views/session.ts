@@ -164,7 +164,7 @@ export class SessionView {
   private folder = new FolderPicker({
     current: () => this.session?.cwd ?? "",
     recent: () => recentFolders(this.sessions),
-    pick: (cwd) => this.setFolder(cwd, true),
+    pick: (cwd) => this.setFolder(cwd, true, this.session?.id),
     browse: () => this.pickFolder(),
     scratch: () => this.scratch(),
   });
@@ -334,30 +334,34 @@ export class SessionView {
 
   /** Chooses a folder with the system dialog. */
   private async pickFolder(): Promise<boolean> {
+    const id = this.session?.id;
     const picked = await open({
       directory: true,
       title: "Choose a project folder",
       defaultPath: this.session?.cwd || store.config.default_cwd || undefined,
     });
     if (!picked || Array.isArray(picked)) return false;
-    return this.setFolder(picked, true);
+    return this.setFolder(picked, true, id);
   }
 
   private async scratch() {
+    const id = this.session?.id;
     try {
       // Not remembered as the folder to start browsing from: it's a one-off.
-      await this.setFolder(await api.newScratchFolder(), false);
+      await this.setFolder(await api.newScratchFolder(), false, id);
     } catch (e) {
       toast(String(e), "err");
     }
   }
 
-  /** Puts the open chat in a folder, starting a chat there if none is open. */
-  private async setFolder(cwd: string, remember: boolean): Promise<boolean> {
+  /** Puts a chat in a folder, starting one there if there was none. `id` is the chat that was open
+   * when the folder was asked for: making or picking one takes a while. */
+  private async setFolder(cwd: string, remember: boolean, id: string | undefined): Promise<boolean> {
     try {
-      const s = this.session ? await api.setSessionCwd(this.session.id, cwd) : await api.newSession(cwd);
+      const s = id ? await api.setSessionCwd(id, cwd) : await api.newSession(cwd);
       if (remember) await store.saveConfig((c) => (c.default_cwd = cwd));
-      await this.open(s.id);
+      if (this.session?.id === id) await this.open(s.id);
+      else await this.refreshSessions();
     } catch (e) {
       toast(String(e), "err");
       return false;
@@ -952,6 +956,8 @@ export class SessionView {
     if (!text) return;
     const from = this.session?.id;
     if (await this.slash(text)) {
+      // Sent with the button, the command menu is still up.
+      this.slashMenu.close();
       // /new and /clear move to another session: the command mustn't stay behind as a draft.
       if (from && from !== this.session?.id) this.drafts.clearText(from);
       else this.input.value = "";

@@ -383,8 +383,8 @@ export class PhoneView {
       : this.status_("wait", "No model available: calls use fixed phrases until one is set up");
     return [
       h("div", { class: "dim" },
-        "A model understands what you say, picks sessions by meaning, answers questions and speaks replies in plain words. ",
-        "Your words, session titles and replies without their code go to it. Approvals never do: routee asks those itself, and only a plain yes or no counts."),
+        "A model understands what you say, picks chats by meaning, answers questions and speaks replies in plain words. ",
+        "Your words, chat titles and replies without their code go to it. Approvals never do: routee asks those itself, and only a plain yes or no counts."),
       h("div", { class: "form" }, ...this.select("phone-assistant", "Model", cfg.assistant, options, (p, v) => (p.assistant = v))),
       state,
       h("div", { class: "dim t-small" }, "Reply summaries always come from the provider that ran the turn."),

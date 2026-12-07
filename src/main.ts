@@ -32,7 +32,7 @@ const session = new SessionView(
 );
 const router = new RouterView();
 const phone = new PhoneView();
-const design = new DesignView(session);
+const design = new DesignView(session, () => show("chat"));
 const settings = new SettingsView({
   general: new GeneralView(),
   appearance: new ThemesView(),

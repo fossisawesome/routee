@@ -68,7 +68,7 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
     }
     case "new_session": {
       const t = Math.floor(Date.now() / 1000);
-      const s: Session = { id: `new${t}`, title: "new session", cwd: a.cwd ?? "", created: t, updated: t, claude_session_id: null, claude_account: null, entries: [], tasks: [], context_tokens: 0 };
+      const s: Session = { id: `new${t}`, title: "new chat", cwd: a.cwd ?? "", created: t, updated: t, claude_session_id: null, claude_account: null, entries: [], tasks: [], context_tokens: 0 };
       sessions.unshift(s);
       return clone(s);
     }

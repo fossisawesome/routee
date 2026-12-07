@@ -2,7 +2,7 @@
 
 A clean, minimal desktop harness for AI coding. Built with Tauri 2, TypeScript and a Rust backend.
 
-routee runs coding turns three ways, and one session can move between all of them:
+routee runs coding turns three ways, and one chat can move between all of them:
 
 - **Claude subscriptions** run through the **Claude Code CLI**, signed in by you. routee never touches
   subscription tokens.
@@ -14,7 +14,7 @@ routee runs coding turns three ways, and one session can move between all of the
 
 On top of these it adds a router, multi-account failover, an approval bridge and a model catalog.
 
-![routee session](docs/screenshots/1-session-agent-loop.jpg)
+![routee chat](docs/screenshots/1-session-agent-loop.jpg)
 
 ## What it does
 
@@ -29,8 +29,8 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     work (depth 0.75 and 0.9), and frontier needs broad work (breadth 0.55). A pick the scores don't
     back comes down a step, and the route line says "eased from …". `/xhigh`, `/max`, `/frontier` and
     the effort picker are never eased.
-  - The judge sees the last 12 messages of the session, with each prompt tagged with the model and
-    effort that answered it, and leans towards keeping the session on the model it already uses: a
+  - The judge sees the last 12 messages of the chat, with each prompt tagged with the model and
+    effort that answered it, and leans towards keeping the chat on the model it already uses: a
     switch makes the new model re-read the whole conversation.
 - **Model catalog.** Claude, Codex, opencode and API models compete on equal terms. Any enabled model
   that reaches the needed level can take a prompt. With "prefer free" on, free models with no token cap
@@ -64,7 +64,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     thinking, which is replayed across tool calls, and prompt caching).
   - Auto-compact, skills (listed in the system prompt and read when they fit), project instructions
     from `AGENTS.md`, `CLAUDE.md` or `.routee/instructions.md`, and the token saver.
-  - A session can switch runners mid-conversation. Whichever model comes next is told what the
+  - A chat can switch runners mid-conversation. Whichever model comes next is told what the
     others did since its last turn.
   - Add providers under accounts › model APIs, then add models to the catalog as
     `<provider>/<model>`, e.g. `anthropic/claude-opus-5-5` or `openrouter/qwen/qwen3-coder`.
@@ -73,7 +73,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   - Paid opencode models use Zen (`https://opencode.ai/zen/v1`) in this loop once
     `OPENCODE_API_KEY` is set. Free opencode models keep using the opencode CLI.
 - **Codex.** routee drives OpenAI's Codex CLI through `codex app-server`, so Codex asks routee
-  before commands and edits, and its commands, file changes, plan and replies show in the session.
+  before commands and edits, and its commands, file changes, plan and replies show in the chat.
   - Several ChatGPT accounts, each with its own `CODEX_HOME` (the first uses your normal `~/.codex`;
     added ones get a folder under `~/.routee/codex`). "sign in" opens ChatGPT's sign-in page in your
     browser; Codex stores the result in that folder. routee never reads Codex's credentials.
@@ -82,7 +82,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     works sandboxed in the project and asks to go outside it. Plan changes nothing. routee never
     gives Codex full access.
   - When an account hits its limit, routee reads the exact reset time from Codex's usage windows,
-    parks the account, and moves to the next one with a summary of the session (a thread can't
+    parks the account, and moves to the next one with a summary of the chat (a thread can't
     move between accounts' folders).
   - Older CLIs without app-server run through `codex exec`, which can't ask for approval: there
     manual and plan run read-only.
@@ -100,13 +100,16 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 - **Queue and stop.** A prompt sent while a turn runs waits in a queue and runs next. Esc stops the
   turn (also while the judge is still deciding) and puts queued prompts back in the prompt box; a
   failed turn or a clarifying question does the same. Esc on an approval denies it and stops.
+- **Layout.** The sidebar lists chats under the project folder they work in; the `+` beside a project
+  starts another there. The folder button under the prompt offers recent folders, the system dialog or
+  a new empty one in `~/routee-scratch`. Everything set once is in Settings (Ctrl+,).
 - **Windows.** Opening routee again (or Ctrl+Shift+N, or `/window`) opens another window of the same
-  running app, so every window shows the same sessions, turns and approvals live.
-- **Status and commands.** Icons beside session names show running, waiting for approval, a question,
+  running app, so every window shows the same chats, turns and approvals live.
+- **Status and commands.** Icons beside chat names show running, waiting for approval, a question,
   a failed turn, or new output since you last looked. Typing `/` lists routee's commands and the ones
   Claude Code offered on its last run.
 - **Thinking.** Thinking is always recorded and shown in its own small box that folds once done; the
-  "thinking shown/hidden" switch only changes whether you see it, so turning it on mid-session shows
+  switch in Settings only changes whether you see it, so turning it on mid-chat shows
   what was already thought.
 - **Clarify.** When the judge rates a prompt as too vague, routee shows its questions before running.
   You can answer them in the prompt or run the prompt as it is.
@@ -134,7 +137,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 - **Auto-compact.** routee runs Claude Code's `/compact` before a turn once the context passes a
   threshold (140k tokens by default).
 - **Skills.** Skills from `~/.routee/skills` and `~/.claude/skills` are passed to every account as a
-  plugin. Skills marked "on start" are activated on each session's first turn.
+  plugin. Skills marked "on start" are activated on each chat's first turn.
 - **MCPs.** Paste a command, URL, JSON block or `claude mcp add` line; routee works out the rest and can
   test the server. You can also import the servers from `~/.claude.json`.
 - **Token saver (experimental).** Strips filler from prompts (code is never touched) and asks models for
@@ -155,12 +158,12 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     are approved automatically because they only touch that folder. opencode edits the files
     directly. The canvas reloads whenever they change.
   - Previews run in a sandboxed frame with scripts off.
-- **Phone calls (off by default).** Pair an Android phone in the phone tab and routee rings it
-  when a session needs you while you're away: approve by saying yes (with the phone unlocked),
-  or call routee and start or continue a session by voice. It works over your LAN, a mesh VPN
+- **Phone calls (off by default).** Pair an Android phone in Settings, under Phone, and routee rings it
+  when a chat needs you while you're away: approve by saying yes (with the phone unlocked),
+  or call routee and start or continue a chat by voice. It works over your LAN, a mesh VPN
   such as Tailscale, or a relay you host yourself (for 5G, or a PC in a VM), always on an
   end-to-end post-quantum TLS link. Speech runs on the PC
-  (Whisper, Piper or Kokoro, downloaded from the phone tab). The app is in `android/`; it has
+  (Whisper, Piper or Kokoro, downloaded from the same page). The app is in `android/`; it has
   been built but not yet tried on a real phone. See [docs/phone.md](docs/phone.md).
 - **Themes.** Six built in: nothing (the default), ember, glacier, moss, paper and mono. Custom themes
   go in `~/.routee/themes/<name>.toml` and reload when you save the file. Keys: `bg`, `panel`,
@@ -263,7 +266,7 @@ Everything routee stores is in `~/.routee`:
 |---|---|
 | `config.toml` | all settings, including the model catalog |
 | `state.json` | per-account usage and limits |
-| `sessions/` | routee's own transcript of each session |
+| `sessions/` | routee's own transcript of each chat |
 | `accounts/<id>/` | extra Claude config folders |
 | `codex/<id>/` | extra Codex accounts' `CODEX_HOME` folders |
 | `router/judge.md`, `router/examples.jsonl` | judge prompt and learned examples |

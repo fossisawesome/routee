@@ -57,7 +57,7 @@ export class AccountsView {
 
       card("Failover",
           toggle("Switch automatically when a limit is hit", (c) => c.failover.auto_switch, (c, v) => (c.failover.auto_switch = v)),
-          toggle("Carry session context to the next account", (c) => c.failover.carry_context, (c, v) => (c.failover.carry_context = v)),
+          toggle("Carry chat context to the next account", (c) => c.failover.carry_context, (c, v) => (c.failover.carry_context = v)),
           toggle("Continue on other models when every account is limited", (c) => c.failover.opencode_fallback, (c, v) => (c.failover.opencode_fallback = v)),
           toggle("Wait for a limit to reset when nothing else can take the turn", (c) => c.failover.wait_for_reset, (c, v) => (c.failover.wait_for_reset = v)),
           h("div", { class: "form" },
@@ -163,7 +163,7 @@ export class AccountsView {
       h("div", { class: "dim t-small" },
         "routee runs the official Codex CLI (codex app-server) and never reads its credentials. Sign in opens ChatGPT's sign-in page in your browser, and Codex keeps the result in the account's own folder. ",
         "Codex asks routee before commands and edits: manual runs read-only and asks before edits, accept-edits takes edits inside the project, auto works sandboxed in the project and asks to go outside it, plan changes nothing. ",
-        "When an account hits its limit, the next one takes over with a summary of the session."));
+        "When an account hits its limit, the next one takes over with a summary of the chat."));
   }
 
   /** Model APIs that routee's own agent loop calls directly. */
