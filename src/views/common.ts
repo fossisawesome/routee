@@ -1,17 +1,12 @@
 // Small controls shared by the settings-style views.
 import type { Config } from "../api";
-import { h, span } from "../dom";
+import { h } from "../dom";
 import { store } from "../state";
+import { button, switchEl, switchRow } from "../ui";
 
-/** A `[x] label` toggle bound to a config value. */
+/** A switch bound to a config value, with its label and an optional hint. */
 export function toggle(label: string, get: (c: Config) => boolean, set: (c: Config, v: boolean) => void, hint?: string) {
-  const on = get(store.config);
-  return h("button", {
-    class: "check",
-    role: "switch",
-    "aria-checked": on ? "true" : "false",
-    onclick: () => store.saveConfig((c) => set(c, !get(c))),
-  }, span("mark", on ? "[x]" : "[ ]"), " ", label, hint ? span("dim", ` · ${hint}`) : null);
+  return switchRow(label, get(store.config), (v) => store.saveConfig((c) => set(c, v)), hint);
 }
 
 /** A labelled text or number field that saves on change. */
@@ -34,12 +29,16 @@ export function field(
   return [h("label", { for: id }, label), input];
 }
 
+function lineCount(text: string) {
+  const n = text.trim().split("\n").length;
+  return `${n} line${n === 1 ? "" : "s"}`;
+}
+
 /** A finished thinking block: folded to one line until opened. Hidden with the rest when thinking is off. */
 export function thinkingEl(text: string) {
-  const lines = text.trim().split("\n").length;
   return h("details", { class: "msg-thinking" },
-    h("summary", null, span("dim", `◇ thinking · ${lines} line${lines === 1 ? "" : "s"}`)),
-    h("div", { class: "thinking-body" }, text.trim()));
+    h("summary", null, h("span", null, "Thinking"), h("span", { class: "dim" }, ` · ${lineCount(text)}`)),
+    h("div", { class: "thinking-body", dir: "auto" }, text.trim()));
 }
 
 /** Thinking as it streams in: open, but foldable like a finished block. Replaced by
@@ -49,8 +48,8 @@ export function liveThinkingEl() {
     h("summary", {
       // Only the user's own clicks count (the toggle event also fires for the initial open).
       onclick: () => setTimeout(() => (el.dataset.touched = el.open ? "open" : "closed")),
-    }, span("dim", "◇ thinking…")),
-    h("div", { class: "thinking-body" }));
+    }, h("span", { class: "dot run" }), h("span", null, "Thinking…")),
+    h("div", { class: "thinking-body", dir: "auto" }));
   return el;
 }
 
@@ -62,27 +61,20 @@ export function finishThinking(live: HTMLElement, text: string) {
   live.replaceWith(done);
 }
 
-/** The composer button that turns thinking on and off (saved in config). */
+/** The composer switch that shows or hides the model's thinking (saved in config). */
 export function thinkingButton() {
-  const b = h("button", {
-    class: "mode-btn",
-    type: "button",
+  const sw = switchEl(!!store.config?.show_thinking, (v) => store.saveConfig((c) => (c.show_thinking = v)), "Show thinking");
+  const wrap = h("label", {
+    class: "mini-switch",
     title: "Show the model's thinking where it's given: Claude's thinking summaries and API models' reasoning",
-    onclick: () => store.saveConfig((c) => (c.show_thinking = !c.show_thinking)),
-  });
-  const render = () => {
-    const on = !!store.config?.show_thinking;
-    b.textContent = on ? "◇ thinking shown" : "◇ thinking hidden";
-    b.setAttribute("aria-pressed", on ? "true" : "false");
-    b.style.color = on ? "var(--accent2)" : "var(--dim)";
-  };
-  store.on(render);
-  render();
-  return b;
+    onclick: (e: Event) => { if (e.target !== sw) { e.preventDefault(); sw.click(); } },
+  }, h("span", null, "Thinking"), sw);
+  store.on(() => sw.setAttribute("aria-checked", store.config?.show_thinking ? "true" : "false"));
+  return wrap;
 }
 
 export function header(title: string, back: () => void) {
-  return h("div", { class: "row", style: { flexBasis: "100%" } },
-    span("bold", title), span("spacer"),
-    h("button", { class: "link", onclick: back }, "esc back"));
+  return h("div", { class: "page-head" },
+    h("h2", { class: "t-head" }, title), h("span", { class: "spacer" }),
+    button("Back", { kind: "plain", title: "Esc", onclick: back }));
 }

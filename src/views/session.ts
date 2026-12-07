@@ -1,8 +1,9 @@
-// The main work view: sessions, tasks and accounts on the left; transcript and prompt on the right.
+// The main work view: sessions and tasks in a column on the left; transcript and prompt on the right.
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { api, type Entry, type Session, type SessionSummary, type Task, type UiEvent } from "../api";
-import { ago, bar, box, clear, h, kfmt, span, toast } from "../dom";
+import { ago, clear, duration, h, kfmt, span, toast } from "../dom";
 import { MODES, store } from "../state";
+import { button, dot, icon, segmented } from "../ui";
 import { finishThinking, liveThinkingEl, thinkingButton, thinkingEl } from "./common";
 import { Attachments, markSeen, ModelPicker, QueueBar, SlashMenu, statusIcon, type SlashItem } from "./composer";
 
@@ -71,7 +72,7 @@ function diffLines(input: any): HTMLElement | null {
   const edits: { old_string?: string; new_string?: string }[] =
     input?.edits ?? (input?.old_string !== undefined ? [input] : input?.content !== undefined ? [{ new_string: input.content }] : []);
   if (!edits.length) return null;
-  const body = h("div", { class: "tool-body" });
+  const body = h("div", { class: "tool-body mono" });
   let shown = 0;
   for (const e of edits) {
     for (const l of String(e.old_string ?? "").split("\n").filter((x, i, a) => x || i < a.length - 1)) {
@@ -98,7 +99,7 @@ function countDiff(input: any) {
   return { add, del };
 }
 
-function collapsible(text: string, cls = "tool-body") {
+function collapsible(text: string, cls = "tool-body mono") {
   const lines = text.replace(/\s+$/, "").split("\n");
   if (!text.trim()) return null;
   const body = h("div", { class: cls });
@@ -113,31 +114,40 @@ function collapsible(text: string, cls = "tool-body") {
     body.appendChild(
       h("div", null,
         h("button", { class: "toggle-out", onclick: () => { openState = !openState; render(); } },
-          openState ? "▴ less" : `▾ ${lines.length - 2} more lines`)),
+          openState ? "Show less" : `Show ${lines.length - 2} more lines`)),
     );
   };
   render();
   return body;
 }
 
+const PAGE = 200;
+const SIDE_LIMIT = 30;
+
 export class SessionView {
   el: HTMLElement;
-  private sideSessions = h("div", { style: { display: "flex", flexDirection: "column", maxHeight: "40vh", overflow: "auto" } });
-  private sideTasks = h("div", { style: { display: "flex", flexDirection: "column" } });
-  private sideAccounts = h("div", { style: { display: "flex", flexDirection: "column" } });
-  private transcript = h("div", { class: "transcript", "aria-live": "polite" });
-  private folderBar = h("div", { class: "folder-bar" });
+  private col = h("aside", { class: "sess-col", "aria-label": "Sessions" });
+  private sideSessions = h("div", { class: "sess-list" });
+  private sideTasks = h("div", { class: "task-list" });
+  private filter = h("input", { class: "field sess-filter", type: "search", placeholder: "Filter", "aria-label": "Filter sessions" }) as HTMLInputElement;
+  private showAll = false;
+  private transcript = h("div", { class: "transcript" });
+  private thread = h("div", { class: "thread", "aria-live": "polite" });
+  private topSentinel = h("div", { class: "sentinel" });
+  private firstShown = 0;
+  private head = h("div", { class: "chat-head" });
   private trustBar = h("div", { class: "trust-bar" });
   private input = h("textarea", {
     class: "prompt-input",
     id: "prompt",
     rows: 1,
-    placeholder: "ask · / for commands and overrides (/opus /free /high /go)",
+    placeholder: "Ask anything · / for commands",
     "aria-label": "Prompt",
+    dir: "auto",
   }) as HTMLTextAreaElement;
-  private modeBtn = h("button", { class: "mode-btn", type: "button", title: "Shift+Tab cycles the permission mode" });
-  private routeHint = span("dim");
-  private busyEl = span("spin");
+  private modeSlot = h("span", { class: "mode-slot" });
+  private routeHint = span("dim t-small ellipsis");
+  private ctxEl = span("dim t-small");
   private picker = new ModelPicker("routee.code", () => true);
   private slashMenu: SlashMenu;
   private queueBar = new QueueBar((i) => this.session && api.unqueuePrompt(this.session.id, i));
@@ -154,31 +164,53 @@ export class SessionView {
   private toolEls = new Map<string, HTMLElement>();
   private history: string[] = JSON.parse(localStorage.getItem("routee.history") ?? "[]");
   private histPos = -1;
+  private trusted: { cwd: string; by: string | null } | null = null;
+  private moreObserver: IntersectionObserver;
 
   constructor(private nav: (view: string) => void) {
-    this.modeBtn.addEventListener("click", () => store.cycleMode());
     this.input.addEventListener("keydown", (e) => this.onKey(e));
     this.input.addEventListener("input", () => this.autosize());
     this.slashMenu = new SlashMenu(this.input, () => this.commands());
+    this.filter.addEventListener("input", () => this.renderSessionList());
 
-    const sidebar = h("aside", { class: "sidebar" },
-      box(h("span", null, "sessions ", h("button", { class: "link", onclick: () => this.newSession(), title: "Ctrl+N" }, "+ new")), null, this.sideSessions),
-      box("tasks", null, this.sideTasks),
-      box("accounts", null, this.sideAccounts),
+    this.col.append(
+      h("div", { class: "sess-col-head" },
+        h("h2", { class: "t-head" }, "Sessions"), h("span", { class: "spacer" }),
+        button("", { icon: "plus", title: "New session · Ctrl+N", onclick: () => this.newSession() })),
+      this.filter,
+      this.sideSessions,
+      h("div", { class: "label", style: { margin: "20px 0 6px 4px" } }, "Tasks"),
+      this.sideTasks,
     );
+    this.col.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && this.el.classList.contains("sheet-open")) { e.stopPropagation(); this.setSheet(false); }
+    });
+    const send = button("", { kind: "primary", icon: "send", title: "Send · Enter", onclick: () => this.submit() });
+    send.classList.add("send-btn");
     const composer = h("div", { class: "composer" },
-      this.queueBar.el,
-      this.attachments.el,
-      box("prompt", { class: "prompt-box" }, this.slashMenu.el, this.input),
-      h("div", { class: "row" }, this.modeBtn, this.picker.model, this.picker.effort, thinkingButton(), this.attachments.button, this.routeHint, this.busyEl, span("spacer"),
-        span("dim", "enter send (queues while busy) · / commands · ⇧tab mode · ^k palette · esc stop")),
-    );
-    this.el = h("div", { class: "session" }, sidebar, h("div", { class: "chat" }, this.folderBar, this.trustBar, this.transcript, composer));
+      h("div", { class: "composer-inner" },
+        this.queueBar.el,
+        this.attachments.el,
+        h("div", { class: "prompt" }, this.slashMenu.el, this.input, h("div", { class: "prompt-actions" }, this.attachments.button, h("span", { class: "spacer" }), send)),
+        h("div", { class: "composer-meta" }, this.modeSlot, this.picker.model, this.picker.effort, thinkingButton(), h("span", { class: "spacer" }), this.routeHint, this.ctxEl)));
+    const scrim = h("div", { class: "sheet-scrim", onclick: () => this.setSheet(false) });
+    this.transcript.append(this.topSentinel, this.thread);
+    this.el = h("div", { class: "session" }, this.col, scrim, h("div", { class: "chat" }, this.head, this.trustBar, this.transcript, composer));
+    // Older entries load as the top of the transcript scrolls into view.
+    this.moreObserver = new IntersectionObserver((es) => {
+      if (es.some((x) => x.isIntersecting)) this.showEarlier();
+    }, { root: this.transcript, rootMargin: "400px 0px 0px 0px" });
+    this.moreObserver.observe(this.topSentinel);
     store.on(() => {
       this.picker.render();
-      this.picker.render();
-    this.renderChrome();
+      this.renderChrome();
     });
+  }
+
+  /** Below 860px the sessions column is a sheet over the transcript. */
+  private setSheet(open: boolean) {
+    this.el.classList.toggle("sheet-open", open);
+    if (open) (this.filter as HTMLElement).focus();
   }
 
   async show() {
@@ -200,15 +232,27 @@ export class SessionView {
 
   async refreshSessions() {
     this.sessions = await api.listSessions();
+    this.renderSessionList();
+  }
+
+  private renderSessionList() {
     clear(this.sideSessions);
-    if (!this.sessions.length) this.sideSessions.appendChild(span("dim", "no sessions yet"));
-    for (const s of this.sessions.slice(0, 30)) {
+    const q = this.filter.value.toLowerCase().trim();
+    const list = q ? this.sessions.filter((s) => s.title.toLowerCase().includes(q) || s.cwd.toLowerCase().includes(q)) : this.sessions;
+    if (!list.length) this.sideSessions.appendChild(h("div", { class: "dim t-small side-none" }, q ? "No matches" : "No sessions yet"));
+    const shown = this.showAll || q ? list : list.slice(0, SIDE_LIMIT);
+    for (const s of shown) {
       const cur = s.id === this.session?.id;
       if (cur && s.status !== "running" && s.status !== "waiting") markSeen(s.id);
+      // The full title and the folder on hover: the row itself ellipsises.
+      const tip = [s.title, s.cwd || "No folder yet"].join("\n");
       this.sideSessions.appendChild(
-        h("button", { class: "sess-item", "aria-current": cur ? "true" : "false", onclick: () => this.open(s.id), title: s.cwd || "no folder yet" },
-          span(cur ? "acc" : "dim", cur ? "▸" : " "), statusIcon(s, cur), span("t", s.title), span("dim", ago(s.updated))),
+        h("button", { class: "sess-item", "aria-current": cur ? "true" : "false", title: tip, onclick: () => { this.setSheet(false); this.open(s.id); } },
+          statusIcon(s, cur), h("span", { class: "t", dir: "auto" }, s.title || "Untitled"), span("when", ago(s.updated).replace(" ago", ""))),
       );
+    }
+    if (shown.length < list.length) {
+      this.sideSessions.appendChild(h("button", { class: "sess-more", onclick: () => { this.showAll = true; this.renderSessionList(); } }, `Show all (${list.length})`));
     }
   }
 
@@ -288,37 +332,38 @@ export class SessionView {
     return true;
   }
 
-  /** The folder row above the transcript: shows the folder and lets the user choose or change it. */
-  private renderFolder() {
-    clear(this.folderBar);
+  /** The bar above the transcript: sessions toggle (narrow windows), folder, trust, and turn state. */
+  private renderHead() {
+    clear(this.head);
     const s = this.session;
-    if (!s) return;
-    const cwd = s.cwd;
-    if (!cwd) {
-      this.folderBar.appendChild(
-        h("div", { class: "row" },
-          span("dim", "folder"),
-          span("warn", "not chosen"),
-          h("button", { class: "btn primary", onclick: () => this.pickFolder() }, "choose folder"),
-          span("dim", "or send a prompt and pick one")),
-      );
-      return;
+    this.head.appendChild(button("", { kind: "plain", icon: "sidebar", title: "Sessions", onclick: () => this.setSheet(!this.el.classList.contains("sheet-open")) }));
+    this.head.lastElementChild!.classList.add("sheet-toggle");
+    if (s) {
+      if (!s.cwd) {
+        this.head.appendChild(button("Choose folder", { kind: "primary", icon: "folder", onclick: () => this.pickFolder() }));
+      } else {
+        const name = s.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || s.cwd;
+        this.head.appendChild(h("button", { class: "folder-btn", title: `${s.cwd}\nClick to change`, onclick: () => this.pickFolder() },
+          icon("folder", 15), h("span", { class: "ellipsis" }, name)));
+        const t = this.trusted;
+        if (t && t.cwd === s.cwd) {
+          const via = t.by && t.by !== s.cwd ? ` through ${t.by}` : "";
+          this.head.appendChild(h("button", { class: "trust-pill", title: `Trusted${via}. Click to revoke.`, onclick: () => this.untrust(s.cwd, t.by) }, dot("ok"), "Trusted"));
+        }
+      }
     }
-    const name = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || cwd;
-    this.folderBar.appendChild(
-      h("div", { class: "row", title: cwd },
-        span("dim", "folder"),
-        h("button", { class: "link", onclick: () => this.pickFolder() }, name),
-        span("dim path", cwd),
-        h("button", { class: "link", onclick: () => this.pickFolder() }, "change")),
-    );
+    this.head.appendChild(h("span", { class: "spacer" }));
+    if (this.busy) {
+      this.head.appendChild(h("span", { class: "busy" }, dot(this.stopping ? "wait" : "run"), this.stopping ? "Stopping…" : "Working", this.stopping ? null : h("kbd", { class: "kbd" }, "Esc")));
+    }
   }
 
-  /** Untrusted folders get a banner explaining the read-only limits, with a way to trust them. */
+  /** Untrusted folders get a one-line notice explaining the read-only limits, with a way to trust them. */
   private async renderTrust() {
     clear(this.trustBar);
+    this.trusted = null;
     const cwd = this.session?.cwd;
-    if (!cwd) return;
+    if (!cwd) return this.renderHead();
     let t;
     try {
       t = await api.folderTrust(cwd);
@@ -327,23 +372,22 @@ export class SessionView {
     }
     if (cwd !== this.session?.cwd) return;
     if (t.trusted) {
-      const via = t.by && t.by !== cwd ? ` (via ${t.by})` : "";
-      this.trustBar.appendChild(
-        h("div", { class: "row dim" }, span("ok", "✓ trusted folder"), via,
-          h("button", { class: "link", onclick: () => this.untrust(cwd, t!.by) }, "revoke")),
-      );
+      this.trusted = { cwd, by: t.by };
+      this.renderHead();
       return;
     }
-    this.trustBar.appendChild(
-      box("untrusted folder · read-only", { class: "focus" },
-        h("div", null,
-          "routee hasn't been told to trust this folder, so every turn runs in plan mode: models can read and plan, ",
-          "but nothing edits files or runs commands, and the folder's own hooks, MCP servers, plugins and ",
-          "AGENTS.md / CLAUDE.md instructions are not loaded. Codex and the opencode CLI are skipped here."),
-        h("div", { class: "dim" }, "Only trust folders whose contents you trust: a repo can carry settings that run code as soon as an agent starts in it."),
-        h("div", { class: "row" },
-          h("button", { class: "btn primary", onclick: () => this.trust(cwd) }, "trust this folder…"))),
-    );
+    this.renderHead();
+    const details = h("div", { class: "trust-details", hidden: true },
+      h("p", null,
+        "routee hasn't been told to trust this folder, so every turn runs in plan mode: models can read and plan, ",
+        "but nothing edits files or runs commands, and the folder's own hooks, MCP servers, plugins and ",
+        "AGENTS.md / CLAUDE.md instructions are not loaded. Codex and the opencode CLI are skipped here."),
+      h("p", { class: "dim" }, "Only trust folders whose contents you trust: a repo can carry settings that run code as soon as an agent starts in it."));
+    const more = button("Details", { kind: "plain", onclick: () => { details.hidden = !details.hidden; more.textContent = details.hidden ? "Details" : "Hide"; } });
+    this.trustBar.appendChild(h("div", { class: "trust-note" },
+      h("div", { class: "trust-line" }, dot("wait"), h("span", { class: "ellipsis" }, "This folder isn't trusted, so turns run read-only."),
+        h("span", { class: "spacer" }), more, button("Trust…", { kind: "primary", onclick: () => this.trust(cwd) })),
+      details));
   }
 
   private async trust(cwd: string) {
@@ -358,7 +402,7 @@ export class SessionView {
     if (!ok) return;
     try {
       const stored = await api.trustFolder(cwd);
-      toast(`trusted ${stored}`, "ok");
+      toast(`Trusted ${stored}`, "ok");
     } catch (e) {
       toast(String(e), "err");
     }
@@ -377,7 +421,7 @@ export class SessionView {
     }
     try {
       await api.untrustFolder(cwd);
-      toast("trust revoked: new turns here run read-only", "ok");
+      toast("Trust revoked: new turns here run read-only", "ok");
     } catch (e) {
       toast(String(e), "err");
     }
@@ -385,72 +429,92 @@ export class SessionView {
   }
 
   private renderEmpty() {
-    clear(this.transcript);
-    clear(this.folderBar);
+    clear(this.thread);
     clear(this.trustBar);
+    this.firstShown = 0;
     this.renderTasks([]);
+    this.renderHead();
     const t = store.tools;
-    this.transcript.appendChild(
-      h("div", { class: "empty" },
-        h("div", { class: "acc bold" }, "routee"),
-        h("div", null, "Start a session, then choose the project folder it works in. You can also type a prompt and pick a folder first."),
-        h("div", null, h("button", { class: "btn primary", onclick: () => this.newSession() }, "new session  ^n")),
-        t && !t.claude_path ? h("div", { class: "err" }, "Claude Code CLI not found. Install it, or set its path under accounts.") : null,
-        t && !t.opencode_path ? h("div", { class: "dim" }, "opencode not found: free models, the judge and subagents are off until it is installed.") : null,
+    this.thread.appendChild(
+      h("div", { class: "empty session-empty" },
+        h("div", { class: "brand display" }, "routee"),
+        h("div", { class: "empty-title" }, "Start a session"),
+        h("div", null, "Then choose the folder it works in. You can also type a prompt first and pick a folder when you send it."),
+        h("div", { style: { marginTop: "12px" } }, button(["New session", h("kbd", { class: "kbd" }, "Ctrl N")], { kind: "primary", onclick: () => this.newSession() })),
+        t && !t.claude_path ? h("div", { class: "notice err", style: { marginTop: "16px" } }, "Claude Code CLI not found. Install it, or set its path under Accounts.") : null,
+        t && !t.opencode_path ? h("div", { class: "dim t-small", style: { marginTop: "8px" } }, "opencode isn't installed: free models, the judge and subagents are off until it is.") : null,
       ),
     );
   }
 
   private renderChrome() {
-    const m = MODES.find((x) => x.id === store.mode)!;
-    this.modeBtn.textContent = `${m.icon} ${m.label}`;
-    this.modeBtn.style.color = m.colour;
-    this.busyEl.textContent = !this.busy ? "" : this.stopping ? "● stopping…" : "● working · esc to stop";
-    this.renderFolder();
-    clear(this.sideAccounts);
-    for (const a of store.accounts) {
-      const limited = !!a.limited_until;
-      const pct = a.pct ?? 0;
-      this.sideAccounts.appendChild(
-        h("div", null,
-          span(limited ? "err" : a.active ? "acc" : "", (a.active ? "▸ " : "  ") + a.account.name), " ",
-          span(limited ? "err" : pct > 80 ? "warn" : "ok", bar(limited ? 100 : pct)), " ",
-          span("dim", limited ? "limit" : a.pct !== null ? `${pct}%` : kfmt(a.window_tokens))),
-      );
-    }
-    const oc = store.tools?.opencode_path;
-    this.sideAccounts.appendChild(h("div", null, span("", "  opencode "), span("dim", oc ? "free · ready" : "not installed")));
+    clear(this.modeSlot);
+    this.modeSlot.appendChild(segmented(MODES.map((m) => ({ value: m.id, label: m.label[0].toUpperCase() + m.label.slice(1), title: "Shift+Tab cycles the mode" })), store.mode, (v) => store.setMode(v)));
+    const ctx = this.session?.context_tokens ?? 0;
+    this.ctxEl.textContent = ctx ? `${kfmt(ctx)} context` : "";
+    this.renderHead();
   }
 
   private renderTasks(tasks: Task[]) {
     clear(this.sideTasks);
-    if (!tasks.length) this.sideTasks.appendChild(span("dim", "none yet"));
+    if (!tasks.length) this.sideTasks.appendChild(h("div", { class: "dim t-small side-none" }, "None yet"));
     for (const t of tasks) {
-      const [mark, cls] = t.status === "completed" ? ["[x]", "ok"] : t.status === "in_progress" ? ["[~]", "acc"] : ["[ ]", ""];
-      this.sideTasks.appendChild(h("div", { class: cls }, `${mark} ${t.content}`));
+      const state = t.status === "completed" ? "done" : t.status === "in_progress" ? "doing" : "todo";
+      this.sideTasks.appendChild(h("div", { class: `task ${state}`, dir: "auto" }, h("span", { class: "task-mark", "aria-label": state === "done" ? "Done" : state === "doing" ? "In progress" : "To do" }), h("span", { class: "wrap-any" }, t.content)));
     }
   }
 
   private renderTranscript() {
-    clear(this.transcript);
+    clear(this.thread);
     this.toolEls.clear();
     this.live = null;
     this.liveText = "";
     this.liveThink = null;
     if (!this.session) return this.renderEmpty();
-    if (this.session.cwd) this.transcript.appendChild(h("div", { class: "dim" }, this.session.cwd));
-    const marks = new Set((this.session.checkpoints ?? []).map((c) => c.entry));
-    this.session.entries.forEach((e, i) => {
-      this.appendEntry(e, false);
-      if (e.kind === "user" && marks.has(i)) this.transcript.appendChild(this.rewindEl(i));
-    });
+    const entries = this.session.entries;
+    // Long sessions render their last entries; earlier ones load as you scroll up.
+    this.firstShown = this.chunkStart(entries.length);
+    this.thread.appendChild(this.renderRange(this.firstShown, entries.length));
+    const lastRoute = [...entries].reverse().find((e) => e.kind === "route");
+    this.routeHint.textContent = lastRoute && lastRoute.kind === "route" ? `${lastRoute.decision.alias} · ${lastRoute.decision.effort}` : "";
     this.scroll(true);
+  }
+
+  /** Where a chunk ending at `end` starts: PAGE entries back, never splitting a tool call from its result. */
+  private chunkStart(end: number) {
+    const entries = this.session?.entries ?? [];
+    let i = Math.max(0, end - PAGE);
+    while (i > 0 && entries[i]?.kind === "tool_result") i--;
+    return i;
+  }
+
+  private renderRange(from: number, to: number): DocumentFragment {
+    const frag = document.createDocumentFragment();
+    const s = this.session!;
+    const marks = new Set((s.checkpoints ?? []).map((c) => c.entry));
+    for (let i = from; i < to; i++) {
+      const e = s.entries[i];
+      const el = this.entryEl(e);
+      if (el) frag.appendChild(el);
+      if (e.kind === "user" && marks.has(i)) frag.appendChild(this.rewindEl(i));
+    }
+    return frag;
+  }
+
+  private showEarlier() {
+    if (!this.session || this.firstShown <= 0) return;
+    const from = this.chunkStart(this.firstShown);
+    const t = this.transcript;
+    const before = t.scrollHeight;
+    this.thread.prepend(this.renderRange(from, this.firstShown));
+    this.firstShown = from;
+    t.scrollTop += t.scrollHeight - before;
   }
 
   /** A link under a prompt that puts the project's files back as they were before it. */
   private rewindEl(entry: number): HTMLElement {
-    return h("div", { class: "dim" },
-      h("button", { class: "btn", title: "put the files back as they were before this prompt", onclick: () => this.rewind(entry) }, "↶ rewind files to before this"));
+    return h("div", { class: "rewind" },
+      button("Rewind files to before this", { kind: "plain", title: "Put the files back as they were before this prompt", onclick: () => this.rewind(entry) }));
   }
 
   private async rewind(entry: number) {
@@ -474,7 +538,8 @@ export class SessionView {
 
   private appendEntry(e: Entry, scroll = true) {
     const el = this.entryEl(e);
-    if (el) this.transcript.appendChild(el);
+    if (el) this.thread.appendChild(el);
+    if (e.kind === "route") this.routeHint.textContent = `${e.decision.alias} · ${e.decision.effort}`;
     if (scroll) this.scroll();
   }
 
@@ -483,19 +548,15 @@ export class SessionView {
       case "user": {
         // Design-tab prompts carry a long brief; show only what the user asked.
         const req = designRequest(e.text);
-        return req !== null
-          ? h("div", { class: "msg-user" }, span("acc2", "design · "), req)
-          : h("div", { class: "msg-user" }, e.text);
+        return h("div", { class: "msg-user" },
+          h("div", { class: "bubble", dir: "auto" }, req !== null ? [h("span", { class: "bubble-tag" }, "Design"), req] : e.text));
       }
       case "route": {
         const d = e.decision;
-        const src = d.source === "judge" ? `judge ${store.config.router.judge_model.split("/").pop()}` : d.source;
-        this.routeHint.textContent = `${d.alias} · ${d.effort}`;
-        return h("div", { class: "msg-route" },
-          "◆ router  ", span("dim", `${src} · ${d.level} →`), ` ${d.alias} `, d.free ? span("ok", "free ") : null,
-          span("dim", "· effort"), ` ${d.effort} `,
-          e.account ? [span("dim", "· acct"), ` ${e.account} `] : null,
-          span("dim", `· ${d.why}${d.elapsed_ms ? ` · ${(d.elapsed_ms / 1000).toFixed(1)}s` : ""}`));
+        const src = d.source === "judge" ? `judge ${(d.judged_by ?? store.config.router.judge_model).split("/").pop()}` : d.source;
+        const tip = [`${src} · ${d.level}`, d.why, d.elapsed_ms ? `decided in ${duration(d.elapsed_ms)}` : ""].filter(Boolean).join("\n");
+        return h("div", { class: "msg-route", title: tip },
+          h("span", null, d.alias), h("span", null, d.effort), d.free ? h("span", null, "free") : null, e.account ? h("span", null, e.account) : null);
       }
       case "assistant":
         if (this.live) {
@@ -503,7 +564,7 @@ export class SessionView {
           this.live = null;
           this.liveText = "";
         }
-        return h("div", { class: "msg-ai" }, e.text);
+        return h("div", { class: "msg-ai", dir: "auto" }, e.text);
       case "thinking": {
         const done = thinkingEl(e.text);
         if (this.liveThink?.dataset.touched === "open") done.setAttribute("open", "");
@@ -515,11 +576,11 @@ export class SessionView {
         if (e.name === "TodoWrite") return null;
         const isEdit = ["Edit", "MultiEdit", "Write"].includes(e.name);
         const c = isEdit ? countDiff(e.input) : null;
-        const dot = span("dot run", "●");
-        const wrap = h("div", { class: "tool" },
-          h("div", { class: "tool-head" }, dot, span(e.subagent ? "dim" : "", toolLabel(e.name)),
-            span("dim", toolSummary(e.name, e.input)),
-            c && (c.add || c.del) ? [span("ok", `+${c.add}`), c.del ? span("err", `−${c.del}`) : null] : null),
+        const summary = toolSummary(e.name, e.input);
+        const wrap = h("div", { class: `tool ${e.subagent ? "sub" : ""}` },
+          h("div", { class: "tool-head" }, dot("run"), h("span", { class: "tool-name" }, toolLabel(e.name)),
+            h("span", { class: "tool-sum mono ellipsis", title: summary }, summary),
+            c && (c.add || c.del) ? h("span", { class: "tool-diff mono" }, span("ok", `+${c.add}`), c.del ? span("err", ` −${c.del}`) : null) : null),
           isEdit ? diffLines(e.input) : null);
         this.toolEls.set(e.id, wrap);
         return wrap;
@@ -527,37 +588,40 @@ export class SessionView {
       case "tool_result": {
         const wrap = this.toolEls.get(e.tool_use_id);
         if (wrap) {
-          const dot = wrap.querySelector(".dot");
-          if (dot) dot.className = e.is_error ? "dot bad" : "dot";
+          const d = wrap.querySelector(".dot");
+          if (d) d.className = e.is_error ? "dot err" : "dot ok";
           const isEdit = !!wrap.querySelector(".diff-add, .diff-del");
           if (!isEdit || e.is_error) {
-            const body = collapsible(e.content, e.is_error ? "tool-body err" : "tool-body");
+            const body = collapsible(e.content, e.is_error ? "tool-body mono err" : "tool-body mono");
             if (body) wrap.appendChild(body);
           }
           return null;
         }
         return collapsible(e.content);
       }
-      case "subagent":
+      case "subagent": {
+        const first = e.prompt.split("\n")[0];
         return h("div", { class: "tool" },
-          h("div", { class: "tool-head" }, span("acc2", "◇"), "subagent", span("dim", e.model),
-            span(e.ok ? "ok" : "err", e.ok ? "done" : "failed"), span("dim", `${(e.elapsed_ms / 1000).toFixed(0)}s · "${e.prompt.split("\n")[0].slice(0, 80)}"`)),
+          h("div", { class: "tool-head" }, dot(e.ok ? "ok" : "err"), h("span", { class: "tool-name" }, "Subagent"),
+            h("span", { class: "tool-sum mono ellipsis", title: first }, `${e.model} · ${duration(e.elapsed_ms)} · ${first}`)),
           collapsible(e.output));
+      }
       case "notice":
-        if (e.level === "attach") return h("div", { class: "notice attach" }, `+ attached ${e.text.split("\n").join(" · ")}`);
-        return h("div", { class: `notice ${e.level}` }, e.level === "warn" ? `⚠ ${e.text}` : e.text);
+        if (e.level === "attach") return h("div", { class: "notice dim t-small" }, `Attached ${e.text.split("\n").join(" · ")}`);
+        return h("div", { class: `notice ${e.level}`, dir: "auto" }, e.text);
       case "clarify":
-        return box("needs more context", { class: "focus" },
-          h("div", { class: "dim" }, "For the best result, answer these first (or run as is):"),
-          e.questions.map((q) => h("div", null, "? ", q)),
-          h("div", { class: "row", style: { marginTop: "6px" } },
-            h("button", { class: "btn primary", onclick: () => this.answer(e.prompt, e.questions) }, "answer in prompt"),
-            h("button", { class: "btn", onclick: () => this.runAnyway(e.prompt) }, "run as is")));
+        return h("div", { class: "clarify" },
+          h("div", { class: "bold" }, "A few questions first"),
+          h("div", { class: "dim" }, "For the best result, answer these, or run it as it is."),
+          h("ul", null, e.questions.map((q) => h("li", { dir: "auto" }, q))),
+          h("div", { class: "row-flex" },
+            button("Answer in prompt", { kind: "primary", onclick: () => this.answer(e.prompt, e.questions) }),
+            button("Run as is", { onclick: () => this.runAnyway(e.prompt) })));
       case "turn_done": {
         const parts = [];
         if (e.account) parts.push(e.account);
         if (e.input_tokens || e.output_tokens) parts.push(`${kfmt(e.input_tokens)} in · ${kfmt(e.output_tokens)} out`);
-        return parts.length ? h("div", { class: "dim" }, `─ ${parts.join(" · ")}`) : null;
+        return parts.length ? h("div", { class: "turn-done" }, parts.join(" · ")) : null;
       }
     }
   }
@@ -587,8 +651,8 @@ export class SessionView {
         break;
       case "delta":
         if (!this.live) {
-          this.live = h("div", { class: "msg-ai" });
-          this.transcript.appendChild(this.live);
+          this.live = h("div", { class: "msg-ai", dir: "auto" });
+          this.thread.appendChild(this.live);
         }
         this.liveText += e.text;
         this.live.textContent = this.liveText;
@@ -597,7 +661,7 @@ export class SessionView {
       case "thinking_delta": {
         if (!this.liveThink) {
           this.liveThink = liveThinkingEl();
-          this.transcript.appendChild(this.liveThink);
+          this.thread.appendChild(this.liveThink);
         }
         const body = this.liveThink.querySelector(".thinking-body")!;
         body.textContent = (body.textContent ?? "") + e.text;
@@ -706,11 +770,11 @@ export class SessionView {
   /** Sends a prompt from another view (design tab) into the current session. */
   async sendFrom(prompt: string, mode = store.mode) {
     if (!this.session) {
-      toast("open a session first", "err");
+      toast("Open a session first", "err");
       return false;
     }
     if (this.busy) {
-      toast("session is busy", "err");
+      toast("This session is busy", "err");
       return false;
     }
     await api.sendPrompt(this.session.id, prompt, mode);
@@ -755,7 +819,7 @@ export class SessionView {
     const attachments = this.attachments.take();
     try {
       // While a turn runs, the engine queues the prompt and runs it next.
-      if (await api.sendPrompt(this.session.id, text, store.mode, { ...this.picker.value, attachments })) toast("queued · runs when this turn ends", "dim");
+      if (await api.sendPrompt(this.session.id, text, store.mode, { ...this.picker.value, attachments })) toast("Queued · runs when this turn ends", "dim");
     } catch (err) {
       this.attachments.add(attachments);
       toast(String(err), "err");
