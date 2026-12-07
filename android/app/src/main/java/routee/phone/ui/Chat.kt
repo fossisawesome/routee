@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownTypography
+import com.mikepenz.markdown.model.rememberMarkdownState
 import routee.phone.Phone
 import routee.phone.logic.ChatItem
 import routee.phone.logic.chatItems
@@ -193,10 +194,12 @@ private fun Reply(text: String) {
         }
     }
     fun heading(size: Int) = TextStyle(fontSize = size.sp, fontWeight = FontWeight.SemiBold, color = androidx.compose.ui.graphics.Color.Unspecified)
+    // Parsed here and now: in the background, text still being written would blink out each time.
+    val parsed = rememberMarkdownState(text, immediate = true)
     CompositionLocalProvider(LocalUriHandler provides https) {
         SelectionContainer {
             Markdown(
-                content = text,
+                parsed,
                 typography = markdownTypography(
                     h1 = heading(21), h2 = heading(19), h3 = heading(17), h4 = heading(16), h5 = heading(15), h6 = heading(15),
                 ),
