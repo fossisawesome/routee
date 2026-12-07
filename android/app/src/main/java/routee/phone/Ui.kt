@@ -144,6 +144,9 @@ internal class Screen(private val activity: Activity, section: String, live: Boo
             ellipsize = TextUtils.TruncateAt.END
         }
         root.addView(status)
+        // Before the window calls below: this creates the decor view, and on Android 15+
+        // getInsetsController throws without one.
+        activity.setContentView(root)
 
         activity.window.statusBarColor = android.graphics.Color.TRANSPARENT
         activity.window.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -170,7 +173,6 @@ internal class Screen(private val activity: Activity, section: String, live: Boo
                 override fun onViewDetachedFromWindow(v: View) { Palette.listeners.remove(rebuild) }
             })
         }
-        activity.setContentView(root)
     }
 
     fun box(label: String): Card = Card(ctx, label).also { body.addBlock(it) }
