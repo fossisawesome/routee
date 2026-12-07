@@ -111,12 +111,12 @@ jobs:
           workspaces: phone-android
       - run: cargo install cargo-ndk --locked
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build and lint the APK
+      - name: Build, test and lint the APK
         working-directory: android
         # The wrapper may lose its executable bit when committed from Windows.
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug lintDebug --console=plain
+          ./gradlew assembleDebug testDebugUnitTest lintDebug --console=plain
       - name: Check the Rust core is in the APK
         run: unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -q lib/arm64-v8a/libroutee_phone.so
       - uses: actions/upload-artifact@v4
