@@ -1,4 +1,4 @@
-// Router: test a prompt against the judge, edit the model catalog and routing settings.
+// The Models page: test a prompt against the judge, edit the model catalog and routing settings.
 import { api, type Decision, type Effort, type Level, type ModelEntry } from "../api";
 import { clear, duration, h, toast } from "../dom";
 import { store } from "../state";
@@ -57,10 +57,10 @@ export class RouterView {
     clear(this.el);
     for (const p of Object.keys(this.parts) as Part[]) this.rerender(p);
     this.el.append(h("div", { class: "page-inner" },
-      pageHeader("Router", h("span", { class: "dim" }, store.config.router.enabled ? `Judge · ${store.config.router.judge_model.split("/").pop()}` : "Off")),
+      pageHeader("Models", h("span", { class: "dim" }, store.config.router.enabled ? `Judge · ${store.config.router.judge_model.split("/").pop()}` : "Off")),
       h("div", { class: "cols" },
         h("div", { class: "stack-lg" }, this.parts.judge, this.parts.matrix, this.parts.decisions),
-        h("div", { class: "stack-lg" }, this.settingsBox(), this.extrasBox())),
+        h("div", { class: "stack-lg" }, this.settingsBox())),
       this.parts.catalog,
       this.promptBox()));
     this.el.scrollTop = top;
@@ -160,33 +160,6 @@ export class RouterView {
         ...field("judge-timeout", "Timeout (ms)", c.router.judge_timeout_ms, (x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000)), { type: "number", width: "120px" }),
         ...field("skip-short", "Skip under (chars)", c.router.skip_short_chars, (x, v) => (x.router.skip_short_chars = Math.max(0, Number(v) || 0)), { type: "number", width: "120px" }),
         ...field("unclear", "Ask at ambiguity ≥", c.router.unclear_threshold, (x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7))), { type: "number", width: "120px" })),
-    );
-  }
-
-  private extrasBox() {
-    const c = store.config;
-    const sub = (t: string) => h("div", { class: "label sub" }, t);
-    return card("Context and safety",
-      toggle("Auto-compact long sessions", (x) => x.compact.enabled, (x, v) => (x.compact.enabled = v)),
-      h("div", { class: "form" },
-        ...field("compact-at", "Compact at (tokens)", c.compact.threshold_tokens, (x, v) => (x.compact.threshold_tokens = Math.max(10000, Number(v) || 140000)), { type: "number", width: "120px" })),
-      sub("Token saver · experimental"),
-      toggle("On", (x) => x.optimize.enabled, (x, v) => (x.optimize.enabled = v)),
-      toggle("Strip filler from prompts", (x) => x.optimize.compress_prompts, (x, v) => (x.optimize.compress_prompts = v), "Code is left untouched"),
-      toggle("Ask for terse, caveman-style replies", (x) => x.optimize.terse_replies, (x, v) => (x.optimize.terse_replies = v)),
-      sub("Safety filter"),
-      toggle("Retry on the next model when a turn is declined", (x) => x.safety.fallback_on_refusal, (x, v) => (x.safety.fallback_on_refusal = v)),
-      toggle("Allow that retry to go to opencode", (x) => x.safety.allow_opencode_downgrade, (x, v) => (x.safety.allow_opencode_downgrade = v)),
-      sub("Spend caps · US$, 0 = no limit"),
-      h("div", { class: "form" },
-        ...field("cap-turn", "Most per Claude turn", c.safety.max_turn_usd, (x, v) => (x.safety.max_turn_usd = Math.max(0, Number(v) || 0)), { type: "number", width: "120px" }),
-        ...field("cap-day", "Most per day", c.safety.max_day_usd, (x, v) => (x.safety.max_day_usd = Math.max(0, Number(v) || 0)), { type: "number", width: "120px" })),
-      sub("opencode"),
-      toggle("opencode on", (x) => x.opencode.enabled, (x, v) => (x.opencode.enabled = v)),
-      toggle("Claude may hand side tasks to opencode subagents", (x) => x.opencode.allow_subagent, (x, v) => (x.opencode.allow_subagent = v)),
-      toggle("Send effort as a model variant (#high)", (x) => x.opencode.use_variants, (x, v) => (x.opencode.use_variants = v)),
-      h("div", { class: "form" },
-        ...field("oc-key", "API key (paid models)", c.opencode.api_key ?? "", (x, v) => (x.opencode.api_key = v.trim() || null), { type: "password", placeholder: "Or set OPENCODE_API_KEY" })),
     );
   }
 

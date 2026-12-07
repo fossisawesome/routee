@@ -28,7 +28,7 @@ export class ThemesView {
         miniature(t),
         h("span", { class: "theme-name" }, h("span", { class: "ellipsis" }, t.name), t.builtin ? null : h("span", { class: "dim t-small" }, "Custom")))));
     this.el.append(h("div", { class: "page-inner" },
-      pageHeader("Themes",
+      pageHeader("Appearance",
         button("New from current", { onclick: () => { const t = store.themes.find((x) => x.name === store.config.theme) ?? store.themes[0]; if (t) this.saveAs(t); } }),
         button("Open folder", { icon: "folder", onclick: () => store.tools && api.openPath(`${store.tools.routee_home}/themes`) })),
       grid,
