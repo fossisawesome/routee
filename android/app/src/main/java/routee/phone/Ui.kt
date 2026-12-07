@@ -258,9 +258,6 @@ internal class Card(ctx: Context, label: String) : LinearLayout(ctx) {
     }
 }
 
-/** The old name for [Card], kept for the screens that still say Box. */
-internal typealias Box = Card
-
 // ---------- text ----------
 
 internal fun ViewGroup.line(
@@ -445,9 +442,6 @@ internal class PillButton(ctx: Context, label: String, look: Look) : TextView(ct
 
     override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
 }
-
-/** The old name for [PillButton], kept for the screens that still say TuiButton. */
-internal typealias TuiButton = PillButton
 
 internal fun ViewGroup.button(label: String, look: Look = Look.PLAIN, topDp: Int = 10, onClick: () -> Unit): PillButton =
     PillButton(context, label, look).apply { setOnClickListener { onClick() } }.also {
@@ -715,6 +709,45 @@ internal fun ViewGroup.listRow(
     val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     lp.topMargin = context.dp(topDp)
     addView(it, lp)
+}
+
+/** What you said, as a bubble on the right (`.bubble` in the desktop transcript). Selectable. */
+internal fun ViewGroup.bubble(text: CharSequence, topDp: Int = 12): TextView = TextView(context).apply {
+    this.text = text
+    textSize = 15f
+    typeface = Palette.sans
+    setTextColor(Palette.fg)
+    setLineSpacing(0f, 1.2f)
+    background = rounded(Palette.fill, context.dp(18).toFloat())
+    setPadding(context.dp(14), context.dp(9), context.dp(14), context.dp(9))
+    maxWidth = (resources.displayMetrics.widthPixels * 0.78f).roundToInt()
+    textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+    setTextIsSelectable(true)
+}.also {
+    val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    lp.gravity = Gravity.END
+    lp.topMargin = context.dp(topDp)
+    addView(it, lp)
+}
+
+/** A status dot and a sentence, like "Connected" with a green dot (`.status-line`). Returns the text. */
+internal fun ViewGroup.statusLine(text: CharSequence, state: String, color: Int = Palette.fg, size: Float = 15f, topDp: Int = 0): TextView {
+    val wrap = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    wrap.addView(StatusDot(context, state), LinearLayout.LayoutParams(context.dp(8), context.dp(8)).apply { rightMargin = context.dp(10) })
+    val t = TextView(context).apply {
+        this.text = text
+        textSize = size
+        typeface = Palette.sans
+        setTextColor(color)
+    }
+    wrap.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    lp.topMargin = context.dp(topDp)
+    addView(wrap, lp)
+    return t
 }
 
 // ---------- input ----------

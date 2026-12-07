@@ -111,8 +111,8 @@ class ScanActivity : ComponentActivity() {
     }
 
     private fun scanning(s: Step.Scanning): View {
-        screen.titleRight.text = "1/3 scan"
-        screen.status.text = "○ not paired"
+        screen.titleRight.text = "1/3"
+        screen.status.text = "Not paired"
         val box = screen.box("scan routee's code")
         if (!hasCamera()) {
             box.line("routee needs the camera to read its pairing code. The camera is used for nothing else.", Palette.fg)
@@ -130,10 +130,10 @@ class ScanActivity : ComponentActivity() {
             frame.addView(Corners(this))
             box.addView(frame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             box.line(spans {
-                add("on the pc: ", Palette.dim)
-                add("phone tab", Palette.fg); add(" ▸ ", Palette.dim)
-                add("pair a phone", Palette.fg); add(" ▸ ", Palette.dim)
-                add("show pairing code", Palette.accent)
+                add("On the PC: ", Palette.dim)
+                add("Phone", Palette.fg); add(" · ", Palette.dim)
+                add("Pair a phone", Palette.fg); add(" · ", Palette.dim)
+                add("Show pairing code", Palette.accent)
             }, size = 13f, topDp = 12)
             found.set(false)
             startCamera(preview)
@@ -147,18 +147,19 @@ class ScanActivity : ComponentActivity() {
     }
 
     private fun confirm(s: Step.Confirm): View {
-        screen.titleRight.text = "2/3 check"
+        screen.titleRight.text = "2/3"
         val fp = s.info.fingerprint
         val box = screen.box("check routee's key")
         box.tone = Palette.accent
         box.line("routee shows its key under the code. The start should match exactly:", Palette.dim, size = 13f)
-        box.line(group(fp.take(16)), Palette.accent, size = 22f, bold = true, topDp = 12).apply {
+        box.line(group(fp.take(16)), Palette.fg, size = 24f, topDp = 12).apply {
+            typeface = Palette.display(this@ScanActivity)
             contentDescription = "key starts " + fp.take(16).toList().joinToString(" ")
         }
-        box.line(group(fp.drop(16)), Palette.dim, size = 12f, topDp = 4)
+        box.line(group(fp.drop(16)), Palette.dim, size = 12f, topDp = 4).typeface = Palette.mono
         val kv = box.kv(topDp = 14)
         val relay = s.info.relay
-        if (relay != null) kv.row("relay", relayHost(relay)) else kv.row("address", s.info.addrs.joinToString(", ") { "$it:${s.info.port}" })
+        if (relay != null) kv.row("Relay", relayHost(relay)) else kv.row("Address", s.info.addrs.joinToString(", ") { "$it:${s.info.port}" })
         val expiresAt = s.info.expires.toLong() * 1000
         box.ticking(1000, topDp = 4) {
             val left = max(0L, (expiresAt - System.currentTimeMillis()) / 1000)
@@ -167,7 +168,7 @@ class ScanActivity : ComponentActivity() {
                 rejectedWhy = "That code has expired. Make a new one in routee."
                 show(Step.Failed("the code expired", listOf("Make a new code in routee's phone tab and scan it again.")))
             }
-            spans { add("code expires in ", Palette.dim); add("%d:%02d".format(left / 60, left % 60), if (left < 30) Palette.warn else Palette.fg) }
+            spans { add("Code expires in ", Palette.dim); add("%d:%02d".format(left / 60, left % 60), if (left < 30) Palette.warn else Palette.fg) }
         }.textSize = 13f
         val row = box.buttonRow(topDp = 18)
         row.half("no match", Look.DANGER) {
@@ -184,22 +185,22 @@ class ScanActivity : ComponentActivity() {
             )
         }
         row.half("it matches", Look.SOLID) { doPair(s.qr, s.info) }
-        screen.status.text = "○ not paired · checking routee's key"
+        screen.status.text = "Not paired · checking routee's key"
         screen.body.addBlock(steps(2))
         cancelAction()
         return box
     }
 
     private fun pairing(s: Step.Pairing): View {
-        screen.titleRight.text = "3/3 pair"
+        screen.titleRight.text = "3/3"
         val box = screen.box("pairing")
         box.tone = Palette.accent
         val where = s.info.relay?.let { "routee via ${relayHost(it)}" } ?: s.info.addrs.firstOrNull()?.let { "$it:${s.info.port}" } ?: "routee"
-        box.ticking(100) { t ->
-            spans { add(spinner(t), Palette.accent); add("  connecting to $where", Palette.fg); add("  ${t / 10}s", Palette.dim) }
+        box.ticking(400) { t ->
+            spans { add("Connecting to $where ", Palette.fg); add(spinner(t), Palette.accent); add("  ${t * 4 / 10}s", Palette.dim) }
         }
         box.line("This takes a few seconds. Keep routee open on the PC.", Palette.dim, size = 13f, topDp = 8)
-        screen.status.text = "○ pairing…"
+        screen.status.text = "Pairing…"
         screen.body.addBlock(steps(3))
         return box
     }
@@ -207,26 +208,26 @@ class ScanActivity : ComponentActivity() {
     private fun failed(s: Step.Failed): View {
         val box = screen.box("pairing failed")
         box.tone = Palette.err
-        box.line("✗ ${s.title}", Palette.err, size = 16f, bold = true)
+        box.statusLine(s.title.replaceFirstChar { it.uppercase() }, "err", Palette.err, size = 16f)
         s.lines.forEachIndexed { i, l -> box.line(l, if (l.startsWith("·")) Palette.fg else Palette.dim, size = 13f, topDp = if (i == 0) 8 else 4) }
         s.detail?.let { box.code(it, topDp = 12) }
         val row = box.buttonRow(topDp = 18)
         row.half("close", Look.PLAIN) { finish() }
         row.half("scan again", Look.SOLID) { show(Step.Scanning()) }
-        screen.status.text = "✗ not paired"
+        screen.status.text = "Not paired"
         return box
     }
 
     private fun done(s: Step.Done): View {
-        screen.titleRight.text = "paired"
+        screen.titleRight.text = ""
         val box = screen.box("paired")
         box.tone = Palette.ok
-        box.line(spans { add("● ", Palette.ok); add("paired with routee", Palette.fg) }, size = 16f, bold = true)
+        box.statusLine("Paired with routee", "ok", size = 16f)
         box.line("This phone keeps a light link to routee, so routee can ring you while you're away from the PC.", Palette.dim, size = 13f, topDp = 8)
 
         val contact = screen.box("contact")
         if (RouteeContact.isAdded(this)) {
-            contact.line(spans { add("✓ ", Palette.ok); add("routee is in your contacts", Palette.fg) })
+            contact.statusLine("routee is in your contacts", "ok")
             contact.line("Call it from your phone app like anyone else.", Palette.dim, size = 13f, topDp = 4)
         } else {
             contact.line("Add routee to your contacts, so you can call it from your phone app.", Palette.fg, size = 13f)
@@ -241,7 +242,7 @@ class ScanActivity : ComponentActivity() {
         }
         screen.actions.visibility = View.VISIBLE
         screen.actions.button("done", Look.SOLID, topDp = 12) { finish() }
-        screen.status.text = "● paired · ${s.info.relay?.let { "via ${relayHost(it)}" } ?: s.info.addrs.firstOrNull() ?: "routee"}"
+        screen.status.text = "Paired · ${s.info.relay?.let { "via ${relayHost(it)}" } ?: s.info.addrs.firstOrNull() ?: "routee"}"
         return box
     }
 
@@ -252,14 +253,11 @@ class ScanActivity : ComponentActivity() {
 
     /** The three steps, the current one in the accent colour. */
     private fun steps(current: Int): View {
-        val names = listOf("scan routee's code", "check routee's key", "pair")
+        val names = listOf("Scan routee's code", "Check routee's key", "Pair")
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         names.forEachIndexed { i, n ->
             val k = i + 1
-            col.line(spans {
-                add(if (k < current) "✓ " else "$k ", if (k < current) Palette.ok else if (k == current) Palette.accent else Palette.dim)
-                add(n, if (k == current) Palette.fg else Palette.dim)
-            }, size = 13f, topDp = if (i == 0) 0 else 2)
+            col.statusLine(n, if (k < current) "ok" else if (k == current) "run" else "idle", if (k == current) Palette.fg else Palette.dim, size = 14f, topDp = if (i == 0) 0 else 6)
         }
         return col
     }

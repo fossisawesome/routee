@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- routee's desktop palette (src/styles.css). The screens use the same values from Tui in Ui.kt. -->
+<!-- The "nothing" theme: what the window shows before a screen draws, and the launcher icon's
+     background. Screens take their colours from Palette (Palette.kt), which follows the desktop. -->
 <resources>
-    <color name="routee_bg">#0D0F12</color>
-    <color name="routee_fg">#D6DAE0</color>
-    <color name="routee_dim">#8B93A1</color>
-    <color name="routee_accent">#E5A54B</color>
+    <color name="routee_bg">#000000</color>
+    <color name="routee_fg">#F2F2F2</color>
+    <color name="routee_dim">#8C8C8C</color>
+    <color name="routee_accent">#D71921</color>
 </resources>

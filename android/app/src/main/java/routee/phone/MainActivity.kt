@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import uniffi.routee_phone.relayHost
@@ -98,51 +99,51 @@ class MainActivity : ComponentActivity() {
         if (saved != null) forget()
     }
 
-    private fun linkLine(): Pair<CharSequence, Int> {
-        val s = Phone.status
+    /** The link as a sentence, a dot state and a text colour. */
+    private fun linkLine(): Triple<String, String, Int> {
+        val s = Phone.status.replaceFirstChar { it.uppercase() }
         return when {
-            Phone.link != null -> "● connected" to Palette.ok
-            s.startsWith("connecting") -> "○ $s" to Palette.accent
-            s.contains("no longer knows") -> "✗ $s" to Palette.err
-            s.startsWith("routee is offline") -> "○ $s" to Palette.err
-            else -> "○ $s" to Palette.dim
+            Phone.link != null -> Triple("Connected", "ok", Palette.fg)
+            Phone.status.startsWith("connecting") -> Triple(s, "run", Palette.fg)
+            Phone.status.contains("no longer knows") -> Triple(s, "err", Palette.err)
+            Phone.status.startsWith("routee is offline") -> Triple(s, "err", Palette.fg)
+            else -> Triple(s, "idle", Palette.dim)
         }
     }
 
     private fun unpaired() {
-        screen.titleRight.text = "not paired"
+        screen.titleRight.text = ""
         val box = screen.box("pair with routee")
-        box.tone = Palette.accent
-        box.line("○ not paired", Palette.dim)
+        box.statusLine("Not paired", "idle", Palette.dim)
         val steps = listOf(
-            spans { add("on the PC, open routee's ", Palette.fg); add("phone", Palette.accent); add(" tab and turn calls on", Palette.fg) },
-            spans { add("press ", Palette.fg); add("show pairing code", Palette.accent) },
-            spans { add("scan it with this phone", Palette.fg) },
+            spans { add("On the PC, open routee's ", Palette.fg); add("Phone", Palette.accent); add(" page and turn calls on", Palette.fg) },
+            spans { add("Press ", Palette.fg); add("Show pairing code", Palette.accent) },
+            spans { add("Scan it with this phone", Palette.fg) },
         )
         steps.forEachIndexed { i, s ->
-            box.line(spans { add("${i + 1}  ", Palette.accent); add(s) }, size = 13f, topDp = if (i == 0) 12 else 4)
+            box.listRow(s, lead = TextView(this).apply {
+                text = "${i + 1}"
+                typeface = Palette.display(this@MainActivity)
+                textSize = 18f
+                setTextColor(Palette.accent)
+            }, topDp = if (i == 0) 8 else 0)
         }
         box.button("scan pairing code", Look.SOLID, topDp = 16) { startActivity(Intent(this, ScanActivity::class.java)) }
         screen.actions.visibility = View.GONE
-        screen.status.text = "○ not paired"
+        screen.status.text = "Not paired"
     }
 
     private fun paired(saved: SecureStore.Saved) {
-        val (line, color) = linkLine()
-        screen.titleRight.text = if (Phone.link != null) "online" else "offline"
-        screen.titleRight.setTextColor(if (Phone.link != null) Palette.ok else Palette.dim)
+        val (line, state, color) = linkLine()
+        screen.titleRight.text = ""
 
         val box = screen.box("link")
-        if (Phone.link == null && Phone.status.startsWith("connecting")) {
-            box.ticking(100) { t -> spans { add(spinner(t) + " ", Palette.accent); add(Phone.status, Palette.accent) } }
-        } else {
-            box.line(line, color)
-        }
+        box.statusLine(line, state, color)
         val kv = box.kv(topDp = 10)
-        kv.row("pc", saved.pcName)
+        kv.row("PC", saved.pcName)
         val relay = saved.credentials.relay
-        if (relay != null) kv.row("relay", relayHost(relay)) else kv.row("port", saved.credentials.port.toString())
-        kv.row("key", saved.credentials.serverFingerprint.take(16).chunked(4).joinToString(" ") + " …", Palette.dim)
+        if (relay != null) kv.row("Relay", relayHost(relay)) else kv.row("Port", saved.credentials.port.toString())
+        kv.row("Key", saved.credentials.serverFingerprint.take(16).chunked(4).joinToString(" ") + " …", Palette.dim)
         if (Phone.status.contains("no longer knows")) {
             box.button("pair again", Look.PRIMARY, topDp = 14) { startActivity(Intent(this, ScanActivity::class.java)) }
         }
@@ -176,8 +177,8 @@ class MainActivity : ComponentActivity() {
         if (waiting > 0) box.tone = Palette.accent
         val kv = box.kv()
         val busy = Phone.sessions.count { it.busy }
-        kv.row("sessions", "${Phone.sessions.size}" + if (busy > 0) " · $busy running" else "", if (busy > 0) Palette.accent else Palette.fg)
-        kv.row("approvals", if (waiting > 0) "$waiting waiting" else "none", if (waiting > 0) Palette.accent else Palette.dim)
+        kv.row("Sessions", "${Phone.sessions.size}" + if (busy > 0) " · $busy running" else "", if (busy > 0) Palette.accent else Palette.fg)
+        kv.row("Approvals", if (waiting > 0) "$waiting waiting" else "None", if (waiting > 0) Palette.accent else Palette.dim)
         box.button(if (waiting > 0) "answer approvals" else "sessions", if (waiting > 0) Look.PRIMARY else Look.PLAIN, topDp = 12) {
             startActivity(Intent(this, SessionsActivity::class.java))
         }
@@ -187,8 +188,8 @@ class MainActivity : ComponentActivity() {
     private fun contact() {
         val box = screen.box("contact")
         if (contactAdded) {
-            box.line(spans { add("✓ ", Palette.ok); add("routee is in your contacts", Palette.fg) })
-            box.line("Call it from your phone app like anyone else.", Palette.dim, size = 13f, topDp = 4)
+            box.statusLine("routee is in your contacts", "ok")
+            box.line("Call it from your phone app like anyone else.", Palette.dim, size = 13f, topDp = 6)
             return
         }
         box.line("Add routee to your contacts, so you can call it from your phone app.", Palette.fg, size = 13f)
@@ -213,14 +214,13 @@ class MainActivity : ComponentActivity() {
 
     private fun thisPhone() {
         val box = screen.box("this phone")
-        val kv = box.kv()
         val mic = granted(Manifest.permission.RECORD_AUDIO)
-        kv.row("microphone", if (mic) "● allowed" else "✗ off: routee can't hear you", if (mic) Palette.ok else Palette.err)
+        box.listRow("Microphone", if (mic) "Allowed" else "Off: routee can't hear you", lead = StatusDot(this, if (mic) "ok" else "err"))
         if (Build.VERSION.SDK_INT >= 33) {
             val n = granted(Manifest.permission.POST_NOTIFICATIONS)
-            kv.row("notifications", if (n) "● allowed" else "✗ off: calls can't ring", if (n) Palette.ok else Palette.err)
+            box.listRow("Notifications", if (n) "Allowed" else "Off: calls can't ring", lead = StatusDot(this, if (n) "ok" else "err"))
         }
-        kv.row("name", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+        box.listRow("Name", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
         if (missingPermissions().isNotEmpty()) {
             box.button("allow", Look.PRIMARY, topDp = 12) {
                 val wanted = missingPermissions()
@@ -237,13 +237,13 @@ class MainActivity : ComponentActivity() {
             "Standing rules (always allow) are only made at the PC, never from a call.",
             "Outside a call, one tap approves while this phone is unlocked, and only once.",
         ).forEachIndexed { i, t ->
-            box.line(spans { add("· ", Palette.dim); add(t, Palette.dim) }, size = 13f, topDp = if (i == 0) 0 else 4)
+            box.line(t, Palette.dim, size = 14f, topDp = if (i == 0) 0 else 8)
         }
     }
 
     private fun forget() {
         if (!confirmingForget) {
-            screen.body.addBlock(TuiButton(this, "forget this pc", Look.DANGER).apply {
+            screen.body.addBlock(PillButton(this, "forget this pc", Look.DANGER).apply {
                 setOnClickListener {
                     confirmingForget = true
                     render()
@@ -253,7 +253,7 @@ class MainActivity : ComponentActivity() {
         }
         val box = screen.box("forget this pc?")
         box.tone = Palette.err
-        box.line("The phone deletes its key and stops connecting. Revoke it in routee as well.", Palette.fg, size = 13f)
+        box.line("The phone deletes its key and stops connecting. Revoke it in routee as well.", Palette.fg, size = 14f)
         val row = box.buttonRow(topDp = 14)
         row.half("cancel", Look.PLAIN) {
             confirmingForget = false
