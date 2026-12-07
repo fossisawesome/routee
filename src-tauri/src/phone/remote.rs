@@ -3,8 +3,8 @@
 //! The app lists sessions and approvals, shows a session's transcript, and sends prompts,
 //! stops, new sessions and approval taps. Every rule is checked here, in routee, whatever the
 //! app claims:
-//! - Sending a prompt, starting a session and approving need the phone unlocked. Stopping and
-//!   denying always work.
+//! - Sending a prompt, starting, renaming or deleting a session and approving need the phone
+//!   unlocked. Stopping and denying always work. A running session can't be deleted.
 //! - A prompt goes only to a session routee listed, in a known mode, and isn't too long. The
 //!   mode is mapped as on a call ("default" asks for every change), and untrusted folders still
 //!   run read-only in plan mode (the engine sees to that).
@@ -23,6 +23,8 @@ use crate::store::{clip, Entry};
 use routee_phone_core::proto::{EntryItem, ModelItem, Msg, PendingItem, SessionItem};
 use std::collections::{HashMap, HashSet};
 
+/// Longest name the app may give a session, in characters.
+const MAX_TITLE: usize = 120;
 /// Longest prompt the app may send, in characters.
 pub const MAX_PROMPT: usize = 16_000;
 /// Most entries sent when the app opens a session.
@@ -57,6 +59,8 @@ pub trait Desk {
     /// `mode` is the engine's name for it.
     fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String>;
     fn stop(&mut self, session_id: &str);
+    fn rename(&mut self, session_id: &str, title: &str) -> Result<(), String>;
+    fn delete(&mut self, session_id: &str) -> Result<(), String>;
     fn decide(&mut self, request_id: &str, allow: bool) -> Resolved;
 }
 
@@ -188,6 +192,41 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
                 Err(e) => done(*req, false, &e, None),
             }
         }
+        Msg::Rename { req, session_id, title } => {
+            let (req, title) = (*req, title.trim());
+            if !phone.unlocked {
+                return Some(done(req, false, "Unlock your phone first.", None));
+            }
+            let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
+                return Some(done(req, false, "That chat is gone.", None));
+            };
+            if title.is_empty() {
+                return Some(done(req, false, "Give it a name.", Some(s.id)));
+            }
+            if title.chars().count() > MAX_TITLE {
+                return Some(done(req, false, "That name is too long.", Some(s.id)));
+            }
+            match desk.rename(&s.id, title) {
+                Ok(()) => done(req, true, "Renamed.", Some(s.id)),
+                Err(e) => done(req, false, &e, Some(s.id)),
+            }
+        }
+        Msg::Delete { req, session_id } => {
+            let req = *req;
+            if !phone.unlocked {
+                return Some(done(req, false, "Unlock your phone first.", None));
+            }
+            let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
+                return Some(done(req, false, "That chat is gone.", None));
+            };
+            if s.busy {
+                return Some(done(req, false, "That chat is still working. Stop it first.", Some(s.id)));
+            }
+            match desk.delete(&s.id) {
+                Ok(()) => done(req, true, "Deleted.", Some(s.id)),
+                Err(e) => done(req, false, &e, Some(s.id)),
+            }
+        }
         Msg::Decide { req, request_id, allow } => {
             let (req, allow) = (*req, *allow);
             let Some(p) = desk.pending().into_iter().find(|p| &p.request_id == request_id) else {
@@ -271,6 +310,8 @@ mod tests {
         sent: Vec<(String, String, String)>,
         picked: Vec<(Option<String>, Option<Effort>)>,
         stopped: Vec<String>,
+        renamed: Vec<(String, String)>,
+        deleted: Vec<String>,
         decided: Vec<(String, bool)>,
         made: Vec<String>,
         busy: bool,
@@ -318,6 +359,14 @@ mod tests {
         fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String> {
             self.sent.push((session_id.into(), text.into(), mode.into()));
             self.picked.push((model.map(String::from), effort));
+            Ok(())
+        }
+        fn rename(&mut self, session_id: &str, title: &str) -> Result<(), String> {
+            self.renamed.push((session_id.into(), title.into()));
+            Ok(())
+        }
+        fn delete(&mut self, session_id: &str) -> Result<(), String> {
+            self.deleted.push(session_id.into());
             Ok(())
         }
         fn stop(&mut self, session_id: &str) {
@@ -457,6 +506,28 @@ mod tests {
             let m = Msg::Earlier { session_id: "s".into(), entries };
             assert!(serde_json::to_vec(&m).unwrap().len() < 250_000);
         }
+    }
+
+    #[test]
+    fn renaming_and_deleting_need_an_unlocked_phone_and_a_listed_chat() {
+        let mut d = FakeDesk::default();
+        let rename = |id: &str, title: &str| Msg::Rename { req: 1, session_id: id.into(), title: title.into() };
+        let delete = |id: &str| Msg::Delete { req: 1, session_id: id.into() };
+        assert_eq!(run(rename("s1", "x"), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        assert_eq!(run(delete("s1"), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        assert_eq!(run(rename("nope", "x"), true, &[], &mut d), (false, "That chat is gone.".into()));
+        assert_eq!(run(delete("nope"), true, &[], &mut d), (false, "That chat is gone.".into()));
+        assert_eq!(run(rename("s1", "  "), true, &[], &mut d), (false, "Give it a name.".into()));
+        assert_eq!(run(rename("s1", &"x".repeat(121)), true, &[], &mut d), (false, "That name is too long.".into()));
+        d.busy = true;
+        assert_eq!(run(delete("s1"), true, &[], &mut d), (false, "That chat is still working. Stop it first.".into()));
+        assert!(d.renamed.is_empty() && d.deleted.is_empty());
+        // A running chat can be renamed.
+        assert!(run(rename("s1", " flaky test "), true, &[], &mut d).0);
+        d.busy = false;
+        assert!(run(delete("s1"), true, &[], &mut d).0);
+        assert_eq!(d.renamed, [("s1".into(), "flaky test".into())]);
+        assert_eq!(d.deleted, ["s1"]);
     }
 
     #[test]

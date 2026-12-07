@@ -809,7 +809,7 @@ impl Phone {
                 }
             }
             Msg::Chat { req, text } => self.on_chat(device_id, req, text),
-            m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Decide { .. }) => {
+            m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Rename { .. } | Msg::Delete { .. } | Msg::Decide { .. }) => {
                 let reply = {
                     let rt = self.rt.lock().unwrap();
                     let Some(c) = rt.conns.get(device_id) else { return };
@@ -2044,6 +2044,14 @@ impl remote::Desk for RemoteDesk<'_> {
 
     fn stop(&mut self, session_id: &str) {
         talk::Talk::stop(&mut EngineTalk(self.engine), session_id)
+    }
+
+    fn rename(&mut self, session_id: &str, title: &str) -> Result<(), String> {
+        self.engine.rename_session(session_id, title).map_err(|e| e.to_string())
+    }
+
+    fn delete(&mut self, session_id: &str) -> Result<(), String> {
+        self.engine.delete_session(session_id).map_err(|e| e.to_string())
     }
 
     fn decide(&mut self, request_id: &str, allow: bool) -> Resolved {

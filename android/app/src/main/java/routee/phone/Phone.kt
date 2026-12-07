@@ -299,7 +299,7 @@ object Phone : LinkListener {
             is Message.Dial, is Message.Answer, is Message.LockState, is Message.Seen, is Message.Spoken,
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
             is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat, is Message.Hello,
-            is Message.Older -> {}
+            is Message.Older, is Message.Rename, is Message.Delete -> {}
         }
         changed()
     }
@@ -455,6 +455,10 @@ object Phone : LinkListener {
     fun newSession(folder: String) {
         openWhenMade = request { Message.NewSession(it, folder) }
     }
+
+    fun rename(sessionId: String, title: String): ULong = request { Message.Rename(it, sessionId, title) }
+
+    fun delete(sessionId: String): ULong = request { Message.Delete(it, sessionId) }
 
     fun decide(requestId: String, allow: Boolean): ULong = request { Message.Decide(it, requestId, allow) }
 

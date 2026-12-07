@@ -256,6 +256,16 @@ export class SessionView {
       this.session!.title = mine.title;
       this.renderHead();
     }
+    // Deleted elsewhere (the phone). Asked again, since a list read just before a new chat was
+    // made lacks it too.
+    const open = this.session;
+    if (open && !mine && (await api.getSession(open.id).then(() => false, () => true)) && this.session === open) {
+      this.session = null;
+      this.input.value = "";
+      this.attachments.take();
+      store.setSession(null);
+      await this.show();
+    }
   }
 
   /** Refreshes the session list soon, once, however many events ask for it. */

@@ -197,6 +197,10 @@ pub enum Msg {
     StopTurn { req: u64, session_id: String },
     /// phone → routee: start a session in one of the offered folders. Needs the phone unlocked.
     NewSession { req: u64, folder: String },
+    /// phone → routee: name a session. Needs the phone unlocked.
+    Rename { req: u64, session_id: String, title: String },
+    /// phone → routee: delete a session that isn't running. Needs the phone unlocked.
+    Delete { req: u64, session_id: String },
     /// phone → routee: answer an approval with a tap. Approving needs the phone unlocked (and
     /// [`Msg::Seen`] first for a flagged one), is only ever once, and is refused for untrusted
     /// folders. Denying always works.
