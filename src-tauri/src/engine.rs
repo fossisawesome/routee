@@ -465,15 +465,45 @@ impl Engine {
         cfg.opencode.enabled && proc_util::resolve_program(&cfg.opencode_path).is_some() && !self.opencode_limited()
     }
 
-    /// The model that judges while opencode is at its limit: Claude's Haiku, or the Codex default
-    /// when no Claude account is usable.
-    fn judge_fallback_model(&self, cfg: &Config) -> Option<&'static str> {
-        if self.claude_available(cfg) {
-            Some("haiku")
+    /// Whether the judge model goes through opencode. Ids from `opencode models` need not be in
+    /// the catalog.
+    fn judges_on_opencode(cfg: &Config, model: &str) -> bool {
+        match cfg.router.catalog.iter().find(|m| m.id == model) {
+            Some(m) => m.provider == "opencode",
+            None => model.split_once('/').is_some_and(|(p, _)| p != "codex" && !cfg.providers.iter().any(|x| x.id == p)),
+        }
+    }
+
+    /// The model that judges right now: the chosen one, or while it can't run, Claude's Haiku,
+    /// then the Codex default, then a free opencode model.
+    fn judge_pick(&self, cfg: &Config) -> Option<String> {
+        let chosen = &cfg.router.judge_model;
+        let runs = if Self::judges_on_opencode(cfg, chosen) {
+            let paid_with_key = !Self::model_entry(cfg, chosen).free && opencode::api_key(cfg).is_some();
+            !self.opencode_limited() && (self.opencode_available(cfg) || paid_with_key)
+        } else {
+            self.can_ask(cfg, chosen)
+        };
+        if runs {
+            Some(chosen.clone())
+        } else if self.claude_available(cfg) {
+            Some("haiku".into())
         } else if self.codex_available(cfg) {
-            Some("codex/default")
+            Some("codex/default".into())
+        } else if self.opencode_available(cfg) {
+            cfg.router.catalog.iter().find(|m| m.enabled && m.free && m.provider == "opencode").map(|m| m.id.clone())
         } else {
             None
+        }
+    }
+
+    /// One question to a judge model. A CLI takes a while to start, so Claude, Codex and API
+    /// judges get at least 30 seconds.
+    async fn ask_judge(&self, cfg: &Config, model: &str, input: &str, timeout: Duration, max_tokens: u32) -> anyhow::Result<String> {
+        if Self::judges_on_opencode(cfg, model) {
+            opencode::ask(cfg, model, input, timeout, max_tokens).await
+        } else {
+            self.ask_once(model, "Answer exactly as the instructions say.", input, timeout.max(Duration::from_secs(30))).await
         }
     }
 
@@ -559,10 +589,10 @@ impl Engine {
         }
     }
 
-    /// Decides model and effort for a prompt. Never fails: heuristics back up the judge.
+    /// Decides model and effort for a prompt. Never fails: without a judgment it takes a fixed pick.
     /// Returns the decision, the prompt with overrides stripped, and whether `/go` was given.
-    pub async fn route(&self, raw_prompt: &str, mode: &str, open_tasks: usize) -> (Decision, String, bool) {
-        self.route_for(raw_prompt, mode, open_tasks, None, None).await
+    pub async fn route(&self, raw_prompt: &str, mode: &str) -> (Decision, String, bool) {
+        self.route_for(raw_prompt, mode, None, None, None).await
     }
 
     /// `route` for a session. `pin` is a model picked in the picker and `effort_pin` its effort
@@ -572,11 +602,19 @@ impl Engine {
         &self,
         raw_prompt: &str,
         mode: &str,
-        open_tasks: usize,
         pin: Option<&str>,
         effort_pin: Option<Effort>,
+        session: Option<&crate::store::Session>,
     ) -> (Decision, String, bool) {
         let cfg = self.cfg();
+        // Recent turns, and the model that answered the last one (it holds the conversation).
+        // The prompt being routed is already the session's last user entry: leave it out.
+        let before = session.map(|s| {
+            let upto = s.entries.iter().rposition(|e| matches!(e, crate::store::Entry::User { .. })).unwrap_or(s.entries.len());
+            &s.entries[..upto]
+        });
+        let history = before.map(|e| router::history(e, 12, 400, 4000)).unwrap_or_default();
+        let last = session.and_then(|s| router::last_model(&s.entries));
         let catalog = &cfg.router.catalog;
         // Design-tab prompts wrap the user's request in a long brief; route on the request alone
         // (overrides like /opus included) and put the brief back around it afterwards.
@@ -595,13 +633,7 @@ impl Engine {
             prompt.clone()
         };
         let opencode_ok = self.opencode_available(&cfg);
-        // With opencode out (usage limit), the judge runs on Claude's Haiku, or Codex when no
-        // Claude account is usable.
-        let judge_fallback = if opencode_ok || !self.opencode_limited() { None } else { self.judge_fallback_model(&cfg) };
-        let judge_available = opencode_ok || judge_fallback.is_some();
         let ctx = RouteContext {
-            mode: mode.into(),
-            open_tasks,
             opencode_available: opencode_ok,
             claude_available: self.claude_available(&cfg),
             codex_available: self.codex_available(&cfg),
@@ -610,36 +642,42 @@ impl Engine {
         let opts = ChooseOpts { prefer_free: cfg.router.prefer_free, free_only: ov.free_only };
         let started = Instant::now();
 
-        let heur = router::heuristic_axes(&prompt, &ctx);
-        let (mut level, mut effort) = router::pick(&heur, cfg.router.bias);
-        let (mut axes, mut why, mut source, mut questions, mut judge_error) =
-            (heur, format!("heuristics · breadth {:.2} · depth {:.2}", heur.breadth(), heur.depth()), Source::Heuristic, vec![], None);
+        // What a prompt gets without a judgment.
+        let (mut level, mut effort) = (Level::Strong, Effort::Medium);
+        let (mut axes, mut source, mut questions) = (router::Axes::default(), Source::Default, vec![]);
+        let mut why: String;
+        let (mut judge_error, mut judged_by) = (None, None);
 
         let fully_overridden = ov.model.is_some() && (ov.effort.is_some() || effort_pin.is_some());
         if !cfg.router.enabled {
-            level = Level::Strong;
-            effort = Effort::Medium;
             why = "router off".into();
-        } else if !fully_overridden
-            && cfg.router.judge_enabled
-            && judge_available
-            && prompt.chars().count() >= cfg.router.skip_short_chars
-            && !prompt.starts_with('/')
-        {
-            let input = router::judge_input(&Self::judge_prompt(), &Self::learned_examples(), mode, &judged);
-            let asked = match judge_fallback {
-                Some(model) => {
-                    let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500)).max(Duration::from_secs(30));
-                    self.ask_once(model, "Answer exactly as the instructions say.", &input, timeout).await
-                }
-                None => opencode::judge(&cfg, &input).await,
-            };
+        } else if fully_overridden {
+            why = "not judged".into();
+        } else if !cfg.router.judge_enabled {
+            why = "judge off".into();
+        } else if prompt.starts_with('/') {
+            why = "slash command, not judged".into();
+        } else if prompt.chars().count() < cfg.router.skip_short_chars {
+            level = Level::Mid;
+            why = "short prompt, not judged".into();
+        } else if let Some(model) = self.judge_pick(&cfg) {
+            let current = last.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| format!("{} ({})", m.alias, m.level.as_str()));
+            let input = router::judge_input(&Self::judge_prompt(), &Self::learned_examples(), mode, &judged, &history, current.as_deref());
+            let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
+            let asked = self.ask_judge(&cfg, &model, &input, timeout, 400).await;
             match asked.map_err(|e| e.to_string()).and_then(|t| router::parse_judge(&t)) {
                 Ok(j) => {
                     (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
+                    judged_by = Some(model);
                 }
-                Err(e) => judge_error = Some(e),
+                Err(e) => {
+                    why = "judge failed".into();
+                    judge_error = Some(e);
+                }
             }
+        } else {
+            why = "no judge model can run".into();
+            judge_error = Some(why.clone());
         }
         // The judge overestimates: an xhigh, max or frontier pick its own scores don't back up
         // comes down a step. What the user picks below is never tempered.
@@ -649,6 +687,13 @@ impl Engine {
                 why = format!("{why} · eased from {} {}", level.as_str(), effort.as_str());
                 (level, effort) = (l, e);
             }
+        }
+
+        // Stay on the session's model when it can do the work: switching makes the new model
+        // re-read the whole conversation. Only for automatic picks, judged or not.
+        let mut sticky: Option<String> = None;
+        if cfg.router.enabled && !ov.any_choice() && ov.model.is_none() && pin.is_none() {
+            sticky = router::sticky_pick(level, last.as_deref(), catalog, &ctx);
         }
 
         // The effort picker: chosen, not learned from (a `/effort` in the prompt wins).
@@ -671,7 +716,8 @@ impl Engine {
             why = format!("override · {why}");
         }
 
-        let mut d = router::decide(level, effort, axes, why.clone(), source, catalog, &ctx, &opts, ov.model.as_deref())
+        let forced = ov.model.as_deref().or(sticky.as_deref());
+        let mut d = router::decide(level, effort, axes, why.clone(), source, catalog, &ctx, &opts, forced)
             .unwrap_or_else(|| Decision {
                 level,
                 effort,
@@ -684,6 +730,7 @@ impl Engine {
                 source,
                 elapsed_ms: 0,
                 judge_error: None,
+                judged_by: None,
                 questions: vec![],
                 fallbacks: vec![],
             });
@@ -696,6 +743,7 @@ impl Engine {
             }
         }
         d.judge_error = judge_error;
+        d.judged_by = judged_by;
         d.questions = questions;
         d.elapsed_ms = started.elapsed().as_millis() as u64;
         (d, full_prompt, ov.go)
@@ -945,11 +993,11 @@ impl Engine {
         cancelled: &Arc<AtomicBool>,
     ) -> anyhow::Result<()> {
         let cfg = self.cfg();
-        let session = self.session(session_id)?;
-        let open_tasks = session.open_tasks().len();
+        self.session(session_id)?;
         // The judge can take seconds; a stop during it ends the turn at once (dropping the
         // judge's run kills it).
-        let routed = self.route_for(raw_prompt, mode, open_tasks, opts.pin.as_deref(), opts.effort);
+        let snapshot = self.session(session_id).ok();
+        let routed = self.route_for(raw_prompt, mode, opts.pin.as_deref(), opts.effort, snapshot.as_ref());
         tokio::pin!(routed);
         let (decision, mut prompt, go) = loop {
             tokio::select! {
@@ -963,7 +1011,7 @@ impl Engine {
             }
         };
         if let Some(err) = &decision.judge_error {
-            self.notice(session_id, "dim", format!("judge unavailable ({}), used heuristics", clip(err, 120)));
+            self.notice(session_id, "dim", format!("judge unavailable ({}), used {} · {}", clip(err, 120), decision.level.as_str(), decision.effort.as_str()));
         }
         if cancelled.load(Ordering::SeqCst) {
             return Ok(());
@@ -1010,7 +1058,7 @@ impl Engine {
         let request = prompt.clone();
         let mut waits = 0;
         loop {
-            let blocked = self.clone().try_models(session_id, &decision, &prompt, mode, open_tasks, cancelled).await?;
+            let blocked = self.clone().try_models(session_id, &decision, &prompt, mode, cancelled).await?;
             let Some((skipped, why)) = blocked else { return Ok(()) };
             let cfg = self.cfg();
             let reset = if cfg.failover.wait_for_reset && waits < 3 { self.earliest_reset(&cfg, &skipped) } else { None };
@@ -1038,7 +1086,6 @@ impl Engine {
         decision: &Decision,
         prompt: &str,
         mode: &str,
-        open_tasks: usize,
         cancelled: &Arc<AtomicBool>,
     ) -> anyhow::Result<Option<(HashSet<String>, String)>> {
         let cfg = self.cfg();
@@ -1124,8 +1171,6 @@ impl Engine {
                                 &cfg.router.catalog,
                                 decision.level,
                                 &RouteContext {
-                                    mode: mode.into(),
-                                    open_tasks,
                                     opencode_available: false,
                                     claude_available: !skipped.contains("claude") && self.claude_available(&cfg),
                                     codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
@@ -1153,8 +1198,6 @@ impl Engine {
                             &cfg.router.catalog,
                             decision.level,
                             &RouteContext {
-                                mode: mode.into(),
-                                open_tasks,
                                 opencode_available: self.opencode_available(&cfg),
                                 claude_available: !skipped.contains("claude") && self.claude_available(&cfg),
                                 codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
@@ -3036,22 +3079,14 @@ impl Engine {
             report.ranked = to_rank.len();
             let judged = if !cfg.router.judge_enabled {
                 Err("the AI judge is off".to_string())
-            } else if self.opencode_limited() && self.judge_fallback_model(&cfg).is_some() {
-                // opencode is at its usage limit: Haiku (or Codex) ranks instead.
+            } else if let Some(model) = self.judge_pick(&cfg) {
                 let prompt = ranking::rank_prompt(&to_rank, &stats);
-                let model = self.judge_fallback_model(&cfg).unwrap_or("haiku");
-                self.ask_once(model, "Answer exactly as the instructions say.", &prompt, Duration::from_secs(180))
+                self.ask_judge(&cfg, &model, &prompt, Duration::from_secs(180), 3000)
                     .await
                     .map_err(|e| e.to_string())
                     .and_then(|t| ranking::parse_ranks(&t))
-            } else if !self.opencode_available(&cfg) && opencode::api_key(&cfg).is_none() {
-                Err("the judge needs the opencode CLI or an opencode API key".to_string())
             } else {
-                let prompt = ranking::rank_prompt(&to_rank, &stats);
-                opencode::ask(&cfg, &cfg.router.judge_model, &prompt, Duration::from_secs(180), 3000)
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|t| ranking::parse_ranks(&t))
+                Err("no judge model can run".to_string())
             };
             let result = match judged {
                 Ok(ranks) => self.update_cfg(|c| {
