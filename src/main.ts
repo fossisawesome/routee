@@ -6,12 +6,13 @@ import type { SettingsPage } from "./projects";
 import { button } from "./ui";
 import { MODES, store } from "./state.svelte";
 import { applyTheme } from "./theme";
-import { AccountsView } from "./views/accounts";
 import { DesignView } from "./views/design";
 import Themes from "./views/Themes.svelte";
 import Tools from "./views/Tools.svelte";
 import { PhoneView } from "./views/phone";
-import { logRoute, RouterView } from "./views/router";
+import { logRoute } from "./routes";
+import Accounts from "./views/Accounts.svelte";
+import Models from "./views/Models.svelte";
 import { SessionView } from "./views/session";
 import { sveltePage } from "./svelte-page";
 import Advanced from "./views/Advanced.svelte";
@@ -32,14 +33,14 @@ const session = new SessionView(
   (to) => (to === "design" ? show("design") : showSettings(to)),
   (list, current) => sidebar.render(list, current),
 );
-const router = new RouterView();
+const models = sveltePage(Models);
 const phone = new PhoneView();
 const design = new DesignView(session, () => show("chat"));
 const settings = new SettingsView({
   general: sveltePage(General),
   appearance: sveltePage(Themes),
-  accounts: new AccountsView(),
-  models: router,
+  accounts: sveltePage(Accounts),
+  models,
   tools: sveltePage(Tools),
   phone,
   advanced: sveltePage(Advanced),
@@ -291,7 +292,7 @@ function onEvent(e: UiEvent) {
         store.notify();
         // Only engine changes (a re-rank) re-render: a save from the Models page itself would
         // otherwise rebuild the form under the cursor.
-        if (active === "settings" && settings.page === "models" && e.summary) router.render();
+        if (active === "settings" && settings.page === "models" && e.summary) models.show();
         if (e.summary) toast(`catalog · ${e.summary}`, "ok");
       });
       return;

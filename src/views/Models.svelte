@@ -1,0 +1,164 @@
+<!-- The Models page: test a prompt against the judge, edit the model catalog and routing settings. -->
+<script lang="ts" module>
+  import { api, type Decision } from "../api";
+
+  // Kept between visits.
+  let preview = $state.raw<Decision | null>(null);
+  let testText = $state("");
+  let ocModels: string[] = [];
+  let showAll = $state(false);
+</script>
+
+<script lang="ts">
+  import { untrack } from "svelte";
+  import type { Effort, Level } from "../api";
+  import Button from "../components/Button.svelte";
+  import Card from "../components/Card.svelte";
+  import Empty from "../components/Empty.svelte";
+  import Field from "../components/Field.svelte";
+  import Meter from "../components/Meter.svelte";
+  import PageHeader from "../components/PageHeader.svelte";
+  import Catalog from "../components/settings/Catalog.svelte";
+  import Toggle from "../components/Toggle.svelte";
+  import { toast } from "../dom";
+  import { duration } from "../format";
+  import { rebuild } from "../rebuild";
+  import { routes } from "../routes";
+  import { store } from "../state.svelte";
+
+  const LEVELS: Level[] = ["light", "mid", "strong", "frontier"];
+  const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+  const AXES = ["scope", "reasoning", "ambiguity", "risk", "context", "verify"] as const;
+
+  const c = untrack(() => store.config);
+  const judgeOpts = Array.from(new Set([c.router.judge_model, ...c.router.catalog.filter((m) => m.enabled).map((m) => m.id), ...ocModels]));
+  api.opencodeModels().then((m) => (ocModels = m));
+
+  const all = routes();
+  const last = all[all.length - 1];
+  const today = all.filter((r) => new Date(r.ts).toDateString() === new Date().toDateString());
+  const recent = all.slice(-8).reverse();
+
+  let judging = $state(false);
+  let rev = $state(0);
+  const refresh = () => rebuild(() => rev++);
+
+  async function run() {
+    if (!testText.trim() || judging) return;
+    judging = true;
+    try {
+      preview = await api.routePreview(testText, store.mode);
+    } catch (e) {
+      toast(String(e), "err");
+    }
+    judging = false;
+  }
+
+  const aliasOf = (id: string) => store.config.router.catalog.find((m) => m.id === id)?.alias ?? id;
+
+  let judgePrompt = $state("");
+  api.getJudgePrompt().then((t) => (judgePrompt = t));
+  const savePrompt = () => api.saveJudgePrompt(judgePrompt).then(() => toast("Judge prompt saved", "ok"));
+  const resetPrompt = () => api.saveJudgePrompt("").then(() => api.getJudgePrompt()).then((t) => { judgePrompt = t; toast("Reset to default", "ok"); });
+</script>
+
+<div class="page-inner">
+  <PageHeader title="Models">
+    <span class="dim">{c.router.enabled ? `Judge · ${c.router.judge_model.split("/").pop()}` : "Off"}</span>
+  </PageHeader>
+  <div class="cols">
+    <div class="stack-lg">
+      <div class="part">
+        <Card title="Test a prompt">
+          <div class="row-flex">
+            <input id="test-prompt" class="field" placeholder="Type a prompt to see where it routes" aria-label="Prompt to test" bind:value={testText} onkeydown={(e) => e.key === "Enter" && run()} />
+            <Button kind="primary" disabled={judging} onclick={run}>{judging ? "Judging…" : "Test"}</Button>
+          </div>
+          {#if preview}
+            {@const d = preview}
+            <div class="pick">
+              <div><div class="dim t-small">Model</div><div class="t-head">{d.alias}{#if d.free}<span class="tag">free</span>{/if}</div></div>
+              <div><div class="dim t-small">Level</div><div class="t-body bold">{d.level}</div></div>
+              <div><div class="dim t-small">Effort</div><div class="t-body bold">{d.effort}</div></div>
+              <div><div class="dim t-small">Took</div><div class="t-body bold">{duration(d.elapsed_ms)}</div></div>
+            </div>
+            <div class="axes">
+              {#each AXES as k (k)}
+                {@const v = d.axes ? d.axes[k] : 0}
+                <div class="axis"><span class="dim">{k[0].toUpperCase() + k.slice(1)}</span><Meter pct={v * 100} tone={v > 0.6 ? "warn" : undefined} label={k} /><span class="mono t-small">{v.toFixed(2)}</span></div>
+              {/each}
+            </div>
+            <div class="dim wrap-any">{d.why} · via {d.source}</div>
+            {#if d.fallbacks.length}<div class="dim t-small wrap-any">Fallbacks: {d.fallbacks.map(aliasOf).join(" → ")}</div>{/if}
+            {#if d.judge_error}<div class="notice wrap-any">Judge: {d.judge_error}</div>{/if}
+            {#if d.questions.length}<div class="notice wrap-any">Would ask: {d.questions.join(" · ")}</div>{/if}
+          {:else}
+            <div class="dim t-small">Level follows breadth, effort follows depth. They're picked separately.</div>
+          {/if}
+        </Card>
+      </div>
+      <div class="part">
+        <Card title="Routes today">
+          <div class="scroll-x">
+            <div class="matrix">
+              <div></div>
+              {#each EFFORTS as e (e)}<div class="mx-head">{e === "medium" ? "med" : e}</div>{/each}
+              {#each LEVELS as l (l)}
+                <div class="mx-row">{l}</div>
+                {#each EFFORTS as e (e)}
+                  {@const n = today.filter((r) => r.level === l && r.effort === e).length}
+                  {@const cur = last && last.level === l && last.effort === e}
+                  <div class={["mx-cell", !n && "zero", cur && "cur"]} title={cur ? "Last route" : undefined}>{n || "·"}</div>
+                {/each}
+              {/each}
+            </div>
+          </div>
+          <div class="dim t-small">Levels are capability, not vendor: any model that reaches a level can take it.</div>
+        </Card>
+      </div>
+      <div class="part">
+        <Card title="Recent decisions">
+          {#if recent.length}
+            <div class="decisions">
+              {#each recent as r}
+                <span class={["ellipsis", r.free && "ok"]} title="{r.alias} · {r.effort}">{r.alias} · {r.effort}</span>
+                <span class="dim ellipsis" dir="auto" title={r.prompt}>{r.prompt}</span>
+              {/each}
+            </div>
+          {:else}
+            <Empty title="Nothing routed yet" hint="Decisions show here as prompts are sent." />
+          {/if}
+        </Card>
+      </div>
+    </div>
+    <div class="stack-lg">
+      <Card title="Routing">
+        <Toggle label="Router on" get={(x) => x.router.enabled} set={(x, v) => (x.router.enabled = v)} />
+        <Toggle label="AI judge ranks prompts" get={(x) => x.router.judge_enabled} set={(x, v) => (x.router.judge_enabled = v)} hint="Strong · medium when off or failing" />
+        <Toggle label="Prefer free models when one is good enough" get={(x) => x.router.prefer_free} set={(x, v) => (x.router.prefer_free = v)} />
+        <Toggle label="Ask for more context when a prompt is vague" get={(x) => x.router.ask_when_unclear} set={(x, v) => (x.router.ask_when_unclear = v)} />
+        <Toggle label="Learn from overrides" get={(x) => x.router.learn_from_overrides} set={(x, v) => (x.router.learn_from_overrides = v)} hint="Your /picks become judge examples" />
+        <div class="form">
+          <label for="judge-model">Judge model</label>
+          <select id="judge-model" class="field" value={c.router.judge_model} onchange={(e) => { const v = e.currentTarget.value; store.saveConfig((x) => (x.router.judge_model = v)); }}>
+            {#each judgeOpts as m (m)}<option value={m}>{m}</option>{/each}
+          </select>
+          <Field id="judge-timeout" label="Timeout (ms)" value={c.router.judge_timeout_ms} save={(x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000))} type="number" width="120px" />
+          <Field id="skip-short" label="Skip under (chars)" value={c.router.skip_short_chars} save={(x, v) => (x.router.skip_short_chars = Math.max(0, Number(v) || 0))} type="number" width="120px" />
+          <Field id="unclear" label="Ask at ambiguity ≥" value={c.router.unclear_threshold} save={(x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7)))} type="number" width="120px" />
+        </div>
+      </Card>
+    </div>
+  </div>
+  <div class="part">
+    {#key rev}<Catalog models={() => ocModels} {showAll} onshowall={() => { showAll = true; refresh(); }} {refresh} />{/key}
+  </div>
+  <Card title="Judge prompt">
+    <div class="dim t-small">~/.routee/router/judge.md · the judge scores six axes and replies with JSON: axes, level, effort, why, questions.</div>
+    <textarea id="judge-prompt" class="field mono" rows="14" spellcheck="false" aria-label="Judge system prompt" bind:value={judgePrompt}></textarea>
+    <div class="row-flex">
+      <Button kind="primary" onclick={savePrompt}>Save</Button>
+      <Button onclick={resetPrompt}>Reset to default</Button>
+    </div>
+  </Card>
+</div>

@@ -8,7 +8,7 @@ import type {
   AccountView, ApiProvider, CodexStatus, Config, DesignState, Entry, McpServer, ModelEntry, PhoneIface,
   PhoneStatus, ProviderStatus, Session, SessionSummary, Skill, Theme, ToolStatus,
 } from "../api";
-import type { RouteLog } from "../views/router";
+import type { RouteLog } from "../routes";
 
 export type Mode = "demo" | "worst" | "empty" | "one" | "huge";
 export const MODES: { id: Mode; label: string }[] = [

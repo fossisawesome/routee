@@ -9,8 +9,10 @@ export function sveltePage(component: Component): { el: HTMLElement; show(): voi
   return {
     el,
     show() {
+      const top = el.scrollTop;
       if (live) unmount(live);
       live = mount(component, { target: el });
+      el.scrollTop = top;
     },
   };
 }
