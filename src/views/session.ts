@@ -2,13 +2,14 @@
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { api, type Entry, type Session, type SessionSummary, type Task, type UiEvent } from "../api";
 import { clear, duration, h, kfmt, span, toast } from "../dom";
+import { FolderPicker } from "./folderpicker";
 import { MODES, sessionKey, store } from "../state";
-import { button, dot, icon, segmented } from "../ui";
+import { button, dot, segmented } from "../ui";
 import { chunkStart } from "../paging";
 import { Drafts } from "../drafts";
 import { renderMarkdown } from "../markdown";
-import type { SettingsPage } from "../projects";
-import { finishThinking, liveThinkingEl, thinkingButton, thinkingEl } from "./common";
+import { recentFolders, showContext, type SettingsPage } from "../projects";
+import { finishThinking, liveThinkingEl, thinkingEl } from "./common";
 import { Attachments, markSeen, ModelPicker, QueueBar, SlashMenu, type SlashItem } from "./composer";
 
 /** routee's own session commands, for the "/" menu (anything else goes to Claude Code). */
@@ -159,8 +160,14 @@ export class SessionView {
     dir: "auto",
   }) as HTMLTextAreaElement;
   private modeSlot = h("span", { class: "mode-slot" });
-  private routeHint = span("dim t-small ellipsis");
   private ctxEl = span("dim t-small");
+  private folder = new FolderPicker({
+    current: () => this.session?.cwd ?? "",
+    recent: () => recentFolders(this.sessions),
+    pick: (cwd) => this.setFolder(cwd, true),
+    browse: () => this.pickFolder(),
+    scratch: () => this.scratch(),
+  });
   private picker = new ModelPicker(() => true);
   private slashMenu: SlashMenu;
   private queueBar = new QueueBar((i) => this.session && api.unqueuePrompt(this.session.id, i));
@@ -196,7 +203,7 @@ export class SessionView {
         this.queueBar.el,
         this.attachments.el,
         h("div", { class: "prompt" }, this.slashMenu.el, this.input, h("div", { class: "prompt-actions" }, this.attachments.button, h("span", { class: "spacer" }), send)),
-        h("div", { class: "composer-meta" }, this.modeSlot, this.picker.model, this.picker.effort, thinkingButton(), h("span", { class: "spacer" }), this.routeHint, this.ctxEl)));
+        h("div", { class: "composer-meta" }, this.folder.el, this.modeSlot, this.picker.model, this.picker.effort, h("span", { class: "spacer" }), this.ctxEl)));
     this.transcript.append(this.topSentinel, this.thread);
     // A link in a message opens in the browser; followed here it would replace the app.
     const follow = (e: Event) => {
@@ -325,18 +332,31 @@ export class SessionView {
     this.input.focus();
   }
 
-  /** Chooses the session's project folder, or moves it to another one. */
+  /** Chooses a folder with the system dialog. */
   private async pickFolder(): Promise<boolean> {
-    if (!this.session) return false;
     const picked = await open({
       directory: true,
       title: "Choose a project folder",
-      defaultPath: this.session.cwd || store.config.default_cwd || undefined,
+      defaultPath: this.session?.cwd || store.config.default_cwd || undefined,
     });
     if (!picked || Array.isArray(picked)) return false;
+    return this.setFolder(picked, true);
+  }
+
+  private async scratch() {
     try {
-      const s = await api.setSessionCwd(this.session.id, picked);
-      await store.saveConfig((c) => (c.default_cwd = picked));
+      // Not remembered as the folder to start browsing from: it's a one-off.
+      await this.setFolder(await api.newScratchFolder(), false);
+    } catch (e) {
+      toast(String(e), "err");
+    }
+  }
+
+  /** Puts the open chat in a folder, starting a chat there if none is open. */
+  private async setFolder(cwd: string, remember: boolean): Promise<boolean> {
+    try {
+      const s = this.session ? await api.setSessionCwd(this.session.id, cwd) : await api.newSession(cwd);
+      if (remember) await store.saveConfig((c) => (c.default_cwd = cwd));
       await this.open(s.id);
     } catch (e) {
       toast(String(e), "err");
@@ -355,12 +375,7 @@ export class SessionView {
     if (s) {
       this.head.appendChild(h("button", { class: "folder-btn title-btn", title: `${s.title}\nClick to rename`, onclick: () => this.rename() },
         h("span", { class: "ellipsis", dir: "auto" }, s.title || "Untitled")));
-      if (!s.cwd) {
-        this.head.appendChild(button("Choose folder", { kind: "primary", icon: "folder", onclick: () => this.pickFolder() }));
-      } else {
-        const name = s.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || s.cwd;
-        this.head.appendChild(h("button", { class: "folder-btn quiet", title: `${s.cwd}\nClick to change`, onclick: () => this.pickFolder() },
-          icon("folder", 15), h("span", { class: "ellipsis" }, name)));
+      if (s.cwd) {
         const t = this.trusted;
         if (t && t.cwd === s.cwd) {
           const via = t.by && t.by !== s.cwd ? ` through ${t.by}` : "";
@@ -528,8 +543,10 @@ export class SessionView {
   private renderChrome() {
     clear(this.modeSlot);
     this.modeSlot.appendChild(segmented(MODES.map((m) => ({ value: m.id, label: m.label[0].toUpperCase() + m.label.slice(1), title: "Shift+Tab cycles the mode" })), store.mode, (v) => store.setMode(v)));
+    // Only worth saying as auto-compact gets close.
     const ctx = this.session?.context_tokens ?? 0;
-    this.ctxEl.textContent = ctx ? `${kfmt(ctx)} context` : "";
+    this.ctxEl.textContent = showContext(ctx, store.config.compact.threshold_tokens) ? `${kfmt(ctx)} context` : "";
+    this.folder.render();
     this.renderHead();
   }
 
@@ -554,8 +571,6 @@ export class SessionView {
     // Long sessions render their last entries; earlier ones load as you scroll up.
     this.firstShown = this.chunkStart(entries.length);
     this.thread.appendChild(this.renderRange(this.firstShown, entries.length));
-    const lastRoute = [...entries].reverse().find((e) => e.kind === "route");
-    this.routeHint.textContent = lastRoute && lastRoute.kind === "route" ? `${lastRoute.decision.alias} · ${lastRoute.decision.effort}` : "";
     this.scroll(true);
   }
 
@@ -674,7 +689,6 @@ export class SessionView {
       this.liveThink = null;
     }
     if (el) this.thread.appendChild(el);
-    if (e.kind === "route") this.routeHint.textContent = `${e.decision.alias} · ${e.decision.effort}`;
     if (scroll) this.scroll();
   }
 

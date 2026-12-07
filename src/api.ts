@@ -468,6 +468,8 @@ export const api = {
   newSession: (cwd?: string) => invoke<Session>("new_session", { cwd: cwd ?? null }),
   /** Attaches a project folder to a session, or moves it to another one. */
   setSessionCwd: (id: string, cwd: string) => invoke<Session>("set_session_cwd", { id, cwd }),
+  /** Makes a new empty folder to work in, trusted, and returns its path. */
+  newScratchFolder: () => invoke<string>("new_scratch_folder"),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   /** Opens a link in the user's browser (https only). */
   openLink: (url: string) => invoke<void>("open_link", { url }),

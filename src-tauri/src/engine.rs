@@ -36,6 +36,11 @@ pub const EVENT: &str = "routee://event";
 /// The error `send` gives when the session already has a turn running.
 const ALREADY_RUNNING: &str = "this session is already running";
 
+/// `2026-12-07-a1b2c3`: the day it was made, and enough chance that two are never alike.
+fn scratch_name() -> String {
+    format!("{}-{}", chrono::Local::now().format("%Y-%m-%d"), &uuid::Uuid::new_v4().simple().to_string()[..6])
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {
@@ -346,6 +351,27 @@ impl Engine {
             return routee_home().join("workspace");
         }
         dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from(".")).join("routee-assistant")
+    }
+
+    /// A new empty folder for a chat that isn't about an existing project. routee made it and
+    /// nothing is in it, so it's trusted: that one folder, not the one holding them.
+    pub fn new_scratch_folder(&self) -> anyhow::Result<String> {
+        let home = if std::env::var_os("ROUTEE_HOME").is_some() {
+            routee_home()
+        } else {
+            dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."))
+        };
+        let base = home.join("routee-scratch");
+        std::fs::create_dir_all(&base)?;
+        let dir = base.join(scratch_name());
+        // Not create_dir_all: a folder that's already there is never trusted by this.
+        std::fs::create_dir(&dir)?;
+        let cwd = dir.to_string_lossy().into_owned();
+        let mut stored = Err(String::new());
+        self.update_cfg(|c| stored = trust::trust(c, &cwd))?;
+        stored.map_err(|e| anyhow::anyhow!(e))?;
+        self.emit(UiEvent::Trust);
+        Ok(cwd)
     }
 
     pub fn is_assistant_dir(cwd: &str) -> bool {
@@ -3545,5 +3571,19 @@ mod handoff_tests {
         let (h, continued) = Engine::opencode_handoff(&s, true);
         assert!(!continued);
         assert!(h.contains("add the retry"), "{h}");
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    #[test]
+    fn a_scratch_folder_is_named_for_the_day_and_never_twice_alike() {
+        let (a, b) = (scratch_name(), scratch_name());
+        assert_ne!(a, b);
+        assert_eq!(a.len(), "2026-12-07-a1b2c3".len(), "{a}");
+        assert!(chrono::NaiveDate::parse_from_str(&a[..10], "%Y-%m-%d").is_ok(), "{a}");
+        assert!(a[11..].chars().all(|c| c.is_ascii_hexdigit()), "{a}");
     }
 }

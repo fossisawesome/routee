@@ -80,6 +80,7 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
       return clone(s);
     }
     case "open_link": window.open(a.url, "_blank", "noopener"); return null;
+    case "new_scratch_folder": return `C:/Users/sam/routee-scratch/2026-12-07-${Math.random().toString(16).slice(2, 8)}`;
     case "rename_session": { const s = find(a.id); if (s) s.title = a.title; return null; }
     case "rewind_session": {
       const s = find(a.id);

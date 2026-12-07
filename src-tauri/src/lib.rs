@@ -121,6 +121,11 @@ fn set_session_cwd(e: Eng, id: String, cwd: String) -> Res<store::Session> {
 }
 
 #[tauri::command]
+fn new_scratch_folder(e: Eng) -> Res<String> {
+    e.new_scratch_folder().map_err(err)
+}
+
+#[tauri::command]
 fn delete_session(e: Eng, id: String) -> Res<()> {
     e.delete_session(&id).map_err(err)
 }
@@ -938,6 +943,7 @@ pub fn run() {
             get_session,
             new_session,
             set_session_cwd,
+            new_scratch_folder,
             delete_session,
             rename_session,
             is_busy,
