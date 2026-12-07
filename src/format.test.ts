@@ -1,7 +1,7 @@
 // Run with `npm test` (node's built-in runner; excluded from tsc).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ago, cost, duration, kfmt, until } from "./format.ts";
+import { ago, cost, duration, kfmt, meterCells, until } from "./format.ts";
 
 const NOW = Date.UTC(2026, 11, 6, 12, 0, 0) / 1000;
 
@@ -46,4 +46,14 @@ test("cost shows sub-cent values instead of $0.000", () => {
 test("until is unchanged", () => {
   assert.equal(until(NOW + 2 * 3600 + 5 * 60, NOW), "in 2h 05m");
   assert.equal(until(NOW + 7 * 60, NOW), "in 7m");
+});
+
+test("meterCells shows at least one cell for any value above zero, capped at full", () => {
+  assert.equal(meterCells(0), 0);
+  assert.equal(meterCells(1), 1);
+  assert.equal(meterCells(50), 5);
+  assert.equal(meterCells(100), 10);
+  assert.equal(meterCells(150), 10);
+  assert.equal(meterCells(-5), 0);
+  assert.equal(meterCells(99.9, 20), 20);
 });

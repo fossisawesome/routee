@@ -38,6 +38,12 @@ export function kfmt(n: number): string {
   return String(n);
 }
 
+/** How many of `cells` to fill for a percentage. Anything above zero fills at least one. */
+export function meterCells(pct: number, cells = 10): number {
+  if (!(pct > 0)) return 0;
+  return Math.min(cells, Math.max(1, Math.round((pct / 100) * cells)));
+}
+
 /** "$0", "<$0.001", "$0.012", "$1.50". */
 export function cost(usd: number): string {
   if (usd <= 0) return "$0";
