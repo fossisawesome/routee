@@ -80,6 +80,9 @@ object Phone : LinkListener {
         private set
     var folders: List<String> = emptyList()
         private set
+    /** routee has sent its chats since the app started. */
+    var listed = false
+        private set
     var pending: List<PendingInfo> = emptyList()
         private set
     /** Flagged approvals whose details were shown while unlocked ([looked]). */
@@ -110,8 +113,6 @@ object Phone : LinkListener {
     /** Screens showing remote state; routee pushes changes while there is one. */
     private var subscribers = 0
     private var nextReq = 1UL
-    /** A new session asked for from this request: open it when routee says it's made. */
-    var openWhenMade: ULong? = null
 
     private val watchers = CopyOnWriteArraySet<() -> Unit>()
     private var audio: CallAudio? = null
@@ -263,6 +264,7 @@ object Phone : LinkListener {
             is Message.Sessions -> {
                 sessions = m.items
                 folders = m.folders
+                listed = true
             }
             is Message.Pending -> {
                 pending = m.items.map { it.copy(detail = visibleText(it.detail, "lookalike" in it.flags)) }
@@ -295,10 +297,6 @@ object Phone : LinkListener {
             is Message.Theme -> Palette.apply(m, app)
             is Message.Done -> {
                 lastDone = m
-                if (m.req == openWhenMade) {
-                    openWhenMade = null
-                    if (m.ok) m.sessionId?.let { opened?.invoke(it) }
-                }
                 if (!m.ok && m.req == chatReq) addChat(false, m.message)
             }
             // Sent by the phone, never received.
@@ -407,8 +405,6 @@ object Phone : LinkListener {
 
     // ----- remote control -----
 
-    /** Set by the sessions screen: opens a session routee just made for this phone. */
-    var opened: ((String) -> Unit)? = null
     private var chatReq = 0UL
 
     /** A remote screen opened (true) or closed (false). */
@@ -444,6 +440,23 @@ object Phone : LinkListener {
         send(Message.Older(id, first.n))
     }
 
+    /** Drops everything the forgotten PC sent. */
+    fun forgetLists() {
+        sessions = emptyList()
+        folders = emptyList()
+        listed = false
+        pending = emptyList()
+        pendingSeen.clear()
+        models = emptyList()
+        pcNew = false
+        watching = null
+        transcript.clear()
+        live = ""
+        chat.clear()
+        lastDone = null
+        changed()
+    }
+
     private fun request(make: (ULong) -> Message): ULong {
         val req = nextReq++
         reportLock()
@@ -458,9 +471,7 @@ object Phone : LinkListener {
 
     fun stopTurn(sessionId: String): ULong = request { Message.StopTurn(it, sessionId) }
 
-    fun newSession(folder: String) {
-        openWhenMade = request { Message.NewSession(it, folder) }
-    }
+    fun newSession(folder: String): ULong = request { Message.NewSession(it, folder) }
 
     fun rename(sessionId: String, title: String): ULong = request { Message.Rename(it, sessionId, title) }
 

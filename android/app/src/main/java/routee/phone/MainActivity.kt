@@ -3,63 +3,112 @@ package routee.phone
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.View
-import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import uniffi.routee_phone.relayHost
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import routee.phone.ui.App
+import routee.phone.ui.Composer
+import routee.phone.ui.Host
+import routee.phone.ui.Nav
+import routee.phone.ui.Route
 
 /**
- * Home: the link to routee, its sessions and approvals, the assistant chat, "call routee",
- * routee as a contact, permissions, forgetting the PC.
+ * The app: chats on the PC, the assistant and settings (ui/). It never shows over the lock
+ * screen, so sending and approving here always happen on an unlocked phone. routee checks every
+ * rule itself; these screens only keep their buttons honest.
  */
-class MainActivity : ComponentActivity() {
-    private lateinit var screen: Screen
-    private val refresh = { render() }
-    /** What the screen was last built from: it's only rebuilt when this changes. */
-    private var shownFor: List<Any?>? = null
-    /** Read when the screen starts and after adding, not on every change (it's a contacts query). */
-    private var contactAdded = false
-    /** "forget this pc" was pressed once: the box asks to confirm. */
-    private var confirmingForget = false
-    /** Asked once this session already, so a refusal leads to Settings instead. */
+class MainActivity : ComponentActivity(), Host {
+    private var saved by mutableStateOf<SecureStore.Saved?>(null)
+    override var microphone by mutableStateOf(false)
+        private set
+    override var notifications by mutableStateOf(false)
+        private set
+    override var contactAdded by mutableStateOf(false)
+        private set
+    override var contactDenied by mutableStateOf(false)
+        private set
+    /** Asked for contacts once already, so a refusal leads to Android's settings. */
     private var askedContacts = false
 
-    private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        render(force = true)
-    }
+    private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { look() }
 
     private val askContacts = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (RouteeContact.canWrite(this)) RouteeContact.add(this)
-        contactAdded = RouteeContact.isAdded(this)
-        render(force = true)
+        look()
     }
+
+    private val themed = { bars() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        screen = Screen(this, "phone")
-        askForPermissions()
+        bars()
+        Palette.listeners.add(themed)
+        Nav.restore(this)
+        saved = SecureStore(this).load()
+        setContent { App(saved, this) }
+        openAsked(intent)
+        val wanted = missingPermissions()
+        if (savedInstanceState == null && wanted.isNotEmpty()) askPermissions.launch(wanted.toTypedArray())
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openAsked(intent)
+    }
+
+    override fun onDestroy() {
+        Palette.listeners.remove(themed)
+        super.onDestroy()
     }
 
     override fun onStart() {
         super.onStart()
-        Phone.watch(refresh)
         Phone.subscribe(true)
+        saved = SecureStore(this).load()
         // Starting from the foreground always works; the service is a no-op if it's running.
-        if (SecureStore(this).load() != null) LinkService.start(this)
-        contactAdded = RouteeContact.isAdded(this)
-        render(force = true)
+        if (saved != null) LinkService.start(this)
+        Phone.watchSession(Nav.chat)
+        look()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Phone.reportLock()
     }
 
     override fun onStop() {
-        Phone.unwatch(refresh)
+        Phone.watchSession(null)
         Phone.subscribe(false)
-        confirmingForget = false
         super.onStop()
+    }
+
+    /** A notification asks for its chat. */
+    private fun openAsked(intent: Intent) {
+        val chat = intent.getStringExtra(EXTRA_CHAT) ?: return
+        intent.removeExtra(EXTRA_CHAT)
+        Nav.open(this, chat)
+    }
+
+    /** The theme behind the window and under the system bars. */
+    private fun bars() {
+        val style = if (Palette.light) {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(style, style)
+        window.setBackgroundDrawable(ColorDrawable(Palette.bg))
     }
 
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -69,207 +118,61 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }.filter { !granted(it) }
 
-    private fun askForPermissions() {
-        val wanted = missingPermissions()
-        if (wanted.isNotEmpty()) askPermissions.launch(wanted.toTypedArray())
+    /** Reads what Android allows now (the contact is a query, so not on every change). */
+    private fun look() {
+        microphone = granted(Manifest.permission.RECORD_AUDIO)
+        notifications = Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS)
+        contactAdded = RouteeContact.isAdded(this)
+        contactDenied = askedContacts && !RouteeContact.canWrite(this) &&
+            RouteeContact.PERMISSIONS.none { shouldShowRequestPermissionRationale(it) }
     }
 
-    private fun openAppSettings() {
+    // ---------- Host ----------
+
+    override fun scan() {
+        startActivity(Intent(this, ScanActivity::class.java))
+    }
+
+    override fun call() {
+        if (Phone.callState == Phone.CallState.NONE) Phone.dial()
+        startActivity(Intent(this, CallActivity::class.java))
+    }
+
+    override fun allow() {
+        val wanted = missingPermissions()
+        if (wanted.any { shouldShowRequestPermissionRationale(it) }) askPermissions.launch(wanted.toTypedArray()) else appSettings()
+    }
+
+    override fun addContact() {
+        if (RouteeContact.canWrite(this)) {
+            RouteeContact.add(this)
+            look()
+        } else {
+            askedContacts = true
+            askContacts.launch(RouteeContact.PERMISSIONS)
+        }
+    }
+
+    override fun appSettings() {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }
 
-    // ---------- render ----------
-
-    private fun render(force: Boolean = false) {
-        val saved = SecureStore(this).load()
-        // Phone state changes for many reasons; rebuild only when something shown here changed,
-        // so a press isn't lost to a rebuild.
-        val key = listOf(
-            saved?.pcName, Phone.link != null, Phone.status, Phone.callState, confirmingForget, contactAdded, missingPermissions(),
-            Phone.sessions.count { it.busy }, Phone.sessions.size, Phone.pending.size,
-        )
-        if (!force && key == shownFor) return
-        shownFor = key
-        screen.body.removeAllViews()
-        screen.actions.removeAllViews()
-
-        if (saved == null) unpaired() else paired(saved)
-        thisPhone()
-        about()
-        if (saved != null) forget()
+    override fun forget() {
+        LinkService.stop(this)
+        Phone.disconnect("not paired")
+        Phone.forgetLists()
+        SecureStore(this).clear()
+        RouteeContact.remove(this)
+        // Unpaired: back to the default theme.
+        Palette.reset(this)
+        Nav.open(this, null)
+        Nav.route = Route.CHAT
+        Composer.clear()
+        saved = null
+        look()
     }
 
-    /** The link as a sentence, a dot state and a text colour. */
-    private fun linkLine(): Triple<String, String, Int> {
-        val s = Phone.status.replaceFirstChar { it.uppercase() }
-        return when {
-            Phone.link != null -> Triple("Connected", "ok", Palette.fg)
-            Phone.status.startsWith("connecting") -> Triple(s, "run", Palette.fg)
-            Phone.status.contains("no longer knows") -> Triple(s, "err", Palette.err)
-            Phone.status.startsWith("routee is offline") -> Triple(s, "err", Palette.fg)
-            else -> Triple(s, "idle", Palette.dim)
-        }
-    }
-
-    private fun unpaired() {
-        screen.titleRight.text = ""
-        val box = screen.box("pair with routee")
-        box.statusLine("Not paired", "idle", Palette.dim)
-        val steps = listOf(
-            spans { add("On the PC, open routee's ", Palette.fg); add("Phone", Palette.accent); add(" page and turn calls on", Palette.fg) },
-            spans { add("Press ", Palette.fg); add("Show pairing code", Palette.accent) },
-            spans { add("Scan it with this phone", Palette.fg) },
-        )
-        steps.forEachIndexed { i, s ->
-            box.listRow(s, lead = TextView(this).apply {
-                text = "${i + 1}"
-                typeface = Palette.display(this@MainActivity)
-                textSize = 18f
-                setTextColor(Palette.accent)
-            }, topDp = if (i == 0) 8 else 0)
-        }
-        box.button("scan pairing code", Look.SOLID, topDp = 16) { startActivity(Intent(this, ScanActivity::class.java)) }
-        screen.actions.visibility = View.GONE
-        screen.status.text = "Not paired"
-    }
-
-    private fun paired(saved: SecureStore.Saved) {
-        val (line, state, color) = linkLine()
-        screen.titleRight.text = ""
-
-        val box = screen.box("link")
-        box.statusLine(line, state, color)
-        val kv = box.kv(topDp = 10)
-        kv.row("PC", saved.pcName)
-        val relay = saved.credentials.relay
-        if (relay != null) kv.row("Relay", relayHost(relay)) else kv.row("Port", saved.credentials.port.toString())
-        kv.row("Key", saved.credentials.serverFingerprint.take(16).chunked(4).joinToString(" ") + " …", Palette.dim)
-        if (Phone.status.contains("no longer knows")) {
-            box.button("pair again", Look.PRIMARY, topDp = 14) { startActivity(Intent(this, ScanActivity::class.java)) }
-        }
-
-        if (Phone.link != null) remote()
-        contact()
-
-        // The call button sits above the status bar, where a thumb reaches it.
-        screen.actions.visibility = View.VISIBLE
-        if (Phone.callState != Phone.CallState.NONE) {
-            screen.actions.button("return to call", Look.OK_SOLID, topDp = 12) {
-                startActivity(Intent(this, CallActivity::class.java))
-            }
-        } else {
-            screen.actions.button("call routee", Look.SOLID, topDp = 12) {
-                screen.root.confirmTap()
-                Phone.dial()
-                startActivity(Intent(this, CallActivity::class.java))
-            }.isEnabled = Phone.link != null
-        }
-        screen.status.text = buildString {
-            append(line)
-            append(if (relay != null) " · via ${relayHost(relay)}" else " · ${saved.pcName}:${saved.credentials.port}")
-        }
-    }
-
-    /** Sessions and approvals on the PC, and the assistant by text. */
-    private fun remote() {
-        val box = screen.box("routee")
-        val waiting = Phone.pending.size
-        if (waiting > 0) box.tone = Palette.accent
-        val kv = box.kv()
-        val busy = Phone.sessions.count { it.busy }
-        kv.row("Sessions", "${Phone.sessions.size}" + if (busy > 0) " · $busy running" else "", if (busy > 0) Palette.accent else Palette.fg)
-        kv.row("Approvals", if (waiting > 0) "$waiting waiting" else "None", if (waiting > 0) Palette.accent else Palette.dim)
-        box.button(if (waiting > 0) "answer approvals" else "sessions", if (waiting > 0) Look.PRIMARY else Look.PLAIN, topDp = 12) {
-            startActivity(Intent(this, SessionsActivity::class.java))
-        }
-        box.button("chat with the assistant", Look.PLAIN) { startActivity(Intent(this, ChatActivity::class.java)) }
-    }
-
-    private fun contact() {
-        val box = screen.box("contact")
-        if (contactAdded) {
-            box.statusLine("routee is in your contacts", "ok")
-            box.line("Call it from your phone app like anyone else.", Palette.dim, size = 13f, topDp = 6)
-            return
-        }
-        box.line("Add routee to your contacts, so you can call it from your phone app.", Palette.fg, size = 13f)
-        val denied = askedContacts && !RouteeContact.canWrite(this) &&
-            RouteeContact.PERMISSIONS.none { shouldShowRequestPermissionRationale(it) }
-        if (denied) {
-            box.line("The contacts permission is off.", Palette.warn, size = 13f, topDp = 8)
-            box.button("open settings", Look.PRIMARY, topDp = 12) { openAppSettings() }
-        } else {
-            box.button("add to contacts", Look.PRIMARY, topDp = 12) {
-                if (RouteeContact.canWrite(this)) {
-                    RouteeContact.add(this)
-                    contactAdded = RouteeContact.isAdded(this)
-                    render()
-                } else {
-                    askedContacts = true
-                    askContacts.launch(RouteeContact.PERMISSIONS)
-                }
-            }
-        }
-    }
-
-    private fun thisPhone() {
-        val box = screen.box("this phone")
-        val mic = granted(Manifest.permission.RECORD_AUDIO)
-        box.listRow("Microphone", if (mic) "Allowed" else "Off: routee can't hear you", lead = StatusDot(this, if (mic) "ok" else "err"))
-        if (Build.VERSION.SDK_INT >= 33) {
-            val n = granted(Manifest.permission.POST_NOTIFICATIONS)
-            box.listRow("Notifications", if (n) "Allowed" else "Off: calls can't ring", lead = StatusDot(this, if (n) "ok" else "err"))
-        }
-        box.listRow("Name", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
-        if (missingPermissions().isNotEmpty()) {
-            box.button("allow", Look.PRIMARY, topDp = 12) {
-                val wanted = missingPermissions()
-                if (wanted.any { shouldShowRequestPermissionRationale(it) }) askForPermissions() else openAppSettings()
-            }
-        }
-    }
-
-    private fun about() {
-        val box = screen.box("how calls work")
-        listOf(
-            "routee rings this phone when a session needs you and you're away from the PC.",
-            "A spoken yes to an approval only counts while this phone is unlocked.",
-            "Standing rules (always allow) are only made at the PC, never from a call.",
-            "Outside a call, one tap approves while this phone is unlocked, and only once.",
-        ).forEachIndexed { i, t ->
-            box.line(t, Palette.dim, size = 14f, topDp = if (i == 0) 0 else 8)
-        }
-    }
-
-    private fun forget() {
-        if (!confirmingForget) {
-            screen.body.addBlock(PillButton(this, "forget this pc", Look.DANGER).apply {
-                setOnClickListener {
-                    confirmingForget = true
-                    render()
-                }
-            })
-            return
-        }
-        val box = screen.box("forget this pc?")
-        box.tone = Palette.err
-        box.line("The phone deletes its key and stops connecting. Revoke it in routee as well.", Palette.fg, size = 14f)
-        val row = box.buttonRow(topDp = 14)
-        row.half("cancel", Look.PLAIN) {
-            confirmingForget = false
-            render()
-        }
-        row.half("forget", Look.ERR_SOLID) {
-            confirmingForget = false
-            LinkService.stop(this)
-            Phone.disconnect("not paired")
-            SecureStore(this).clear()
-            RouteeContact.remove(this)
-            contactAdded = false
-            // Unpaired: back to the default theme (this rebuilds the screen if it changes).
-            Palette.reset(this)
-            render()
-        }
-        box.post { screen.scroll.smoothScrollTo(0, screen.body.height) }
+    companion object {
+        const val EXTRA_CHAT = "chat"
     }
 }
