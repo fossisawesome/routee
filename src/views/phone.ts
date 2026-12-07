@@ -2,23 +2,28 @@
 // when routee rings you. Spec: docs/phone.md.
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, type PhoneConfig, type PhoneIface, type PhoneModel, type PhonePairing, type PhoneStatus } from "../api";
-import { ago, box, clear, h, span, toast } from "../dom";
+import { ago, clear, h, toast } from "../dom";
 import { store } from "../state";
+import { button, card, dot, group, pageHeader, row, switchEl, switchRow } from "../ui";
 
 const KIND_LABEL: Record<PhoneIface["kind"], string> = {
   tailscale: "Tailscale",
   zerotier: "ZeroTier",
   wireguard: "WireGuard",
   lan: "LAN",
-  loopback: "this PC only",
+  loopback: "This PC only",
 };
 
+type Child = Node | string | null | false;
+
 export class PhoneView {
-  el = h("div", { class: "view" });
+  el = h("div", { class: "page" });
   private status: PhoneStatus | null = null;
   private ifaces: PhoneIface[] = [];
   private pairing: PhonePairing | null = null;
   private timer: number | null = null;
+  /** Ticks the pairing countdown each second, writing only its text. */
+  private countdown: number | null = null;
   private visible = false;
   /** A re-render held back while a field has focus (it would close a dropdown or wipe typing). */
   private held = false;
@@ -27,6 +32,7 @@ export class PhoneView {
   private relayInvite = "";
   private joining = false;
   private callLinesEl: HTMLElement | null = null;
+  private callCountEl: HTMLElement | null = null;
   private callSeen = 0;
   private transcriptStick = true;
   private transcriptScrollTop = 0;
@@ -52,12 +58,13 @@ export class PhoneView {
     this.visible = true;
     await this.refresh(true);
     if (this.timer === null) {
-      // Idle time and the pairing countdown change on their own.
+      // Idle time and device state change on their own.
       this.timer = window.setInterval(() => {
         if (!document.body.contains(this.el)) {
           this.visible = false;
           window.clearInterval(this.timer!);
           this.timer = null;
+          this.stopCountdown();
           return;
         }
         this.refresh(false);
@@ -83,21 +90,21 @@ export class PhoneView {
     if (!this.status.call.lines.some((l) => l.n === e.n)) {
       this.status.call.lines.push({ speaker: e.speaker, text: e.text, n: e.n });
     }
+    if (!this.callLinesEl) { this.render(); return; }
     this.appendLine(e.speaker, e.text);
+    if (this.callCountEl) this.callCountEl.textContent = String(this.status.call.lines.length);
   }
 
   private appendLine(speaker: string, text: string) {
     if (!this.callLinesEl) return;
-    const who = speaker === "you" ? "you" : "routee";
-    this.callLinesEl.appendChild(this.lineRow(who, text));
+    this.callLinesEl.appendChild(this.lineRow(speaker === "you" ? "you" : "routee", text));
     if (this.transcriptStick) this.callLinesEl.scrollTop = this.callLinesEl.scrollHeight;
   }
 
-  private lineRow(who: string, text: string) {
-    const mine = who === "you";
-    return h("div", { style: { display: "flex", alignItems: "flex-start", gap: "8px", padding: "2px 0" } },
-      span(mine ? "acc" : "ok", mine ? "you" : "routee"),
-      h("span", { style: { whiteSpace: "pre-wrap", flex: "1 1 auto", minWidth: "0" } }, text));
+  private lineRow(who: "you" | "routee", text: string) {
+    return h("div", { class: `call-line ${who}` },
+      h("span", { class: "call-who" }, who === "you" ? "You" : "routee"),
+      h("span", { class: "call-text", dir: "auto" }, text));
   }
 
   private async refresh(withIfaces: boolean) {
@@ -107,7 +114,7 @@ export class PhoneView {
       this.ifaces = ifaces;
       if (this.pairing && (!status.pairing_open || this.pairing.expires * 1000 < Date.now())) this.pairing = null;
     } catch (e) {
-      toast(`phone: ${e}`, "err");
+      toast(`Phone: ${e}`, "err");
     }
     if (this.editing()) this.held = true;
     else this.render();
@@ -130,16 +137,11 @@ export class PhoneView {
     await this.refresh(false);
   }
 
-  private check(label: string, on: boolean, flip: () => void, hint?: string) {
-    return h("button", { class: "check", role: "switch", "aria-checked": on ? "true" : "false", onclick: flip },
-      span("mark", on ? "[x]" : "[ ]"), " ", label, hint ? span("dim", ` · ${hint}`) : null);
-  }
-
   private num(id: string, label: string, value: number, min: number, max: number, set: (p: PhoneConfig, v: number) => void) {
     return [
       h("label", { for: id }, label),
       h("input", {
-        id, class: "field", type: "number", min, max, value: String(value), style: { width: "90px" },
+        id, class: "field", type: "number", min, max, value: String(value), style: { width: "96px" },
         onchange: (e: Event) => {
           const v = Math.round(Number((e.target as HTMLInputElement).value));
           if (Number.isFinite(v)) this.save((p) => set(p, Math.min(max, Math.max(min, v))));
@@ -152,20 +154,35 @@ export class PhoneView {
     return [
       h("label", { for: id }, label),
       h("input", {
-        id, class: "field", type: "time", value, style: { width: "120px" },
+        id, class: "field", type: "time", value, style: { width: "128px" },
         onchange: (e: Event) => this.save((p) => set(p, (e.target as HTMLInputElement).value)),
       }),
     ];
   }
 
-  private callBox() {
+  private select(id: string, label: string, value: string, options: [string, string][], set: (p: PhoneConfig, v: string) => void) {
+    return [
+      h("label", { for: id }, label),
+      h("select", {
+        id, class: "field",
+        onchange: (e: Event) => {
+          const sel = e.target as HTMLSelectElement;
+          sel.blur(); // so the models below update at once
+          this.save((p) => set(p, sel.value));
+        },
+      }, ...options.map(([v, text]) => h("option", { value: v, selected: value === v ? "" : undefined }, text))),
+    ];
+  }
+
+  /** One status line: a dot and a sentence, with optional dim detail. */
+  private status_(state: "ok" | "run" | "wait" | "err" | "idle", text: string, detail?: string | null) {
+    return h("div", { class: `status-line ${state}` }, dot(state), h("span", null, text, detail ? h("span", { class: "dim" }, ` · ${detail}`) : null));
+  }
+
+  private callCard() {
     const call = this.status?.call;
     if (!call || (call.lines.length === 0 && !call.active)) return null;
-    const title = call.active ? "live call" : "last call";
-    const status = call.active ? span("ok", "● on call") : span("dim", "ended");
-    const lines = h("div", {
-      style: { maxHeight: "220px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "2px", padding: "4px 0" },
-    });
+    const lines = h("div", { class: "call-lines" });
     this.callLinesEl = lines;
     this.callSeen = 0;
     for (const line of call.lines) {
@@ -178,8 +195,12 @@ export class PhoneView {
       if (this.callLinesEl !== lines) return;
       lines.scrollTop = stick ? lines.scrollHeight : top;
     });
-    return box(title, null,
-      h("div", { class: "row", style: { marginBottom: "6px" } }, status, span("dim", ` · ${call.lines.length} line${call.lines.length === 1 ? "" : "s"}`)),
+    this.callCountEl = h("span", { class: "display" }, String(call.lines.length));
+    return card(call.active ? "Live call" : "Last call",
+      h("div", { class: "call-head" },
+        call.active ? this.status_("ok", "On call") : this.status_("idle", "Ended"),
+        h("span", { class: "spacer" }),
+        h("span", { class: "dim t-small" }, this.callCountEl, call.lines.length === 1 ? " line" : " lines")),
       call.lines.length ? lines : h("div", { class: "dim" }, call.active ? "Listening…" : "No transcript."));
   }
 
@@ -188,8 +209,11 @@ export class PhoneView {
       this.transcriptStick = this.callLinesEl.scrollTop + this.callLinesEl.clientHeight >= this.callLinesEl.scrollHeight - 20;
       this.transcriptScrollTop = this.callLinesEl.scrollTop;
     }
+    const scroll = this.el.scrollTop;
     clear(this.el);
     this.callLinesEl = null;
+    this.callCountEl = null;
+    this.stopCountdown();
     const cfg = this.cfg;
     const st = this.status;
     if (!cfg || !st) return;
@@ -197,118 +221,109 @@ export class PhoneView {
     // Addresses: this machine's private addresses, plus saved ones it no longer has.
     const known = new Set(this.ifaces.map((i) => i.addr));
     const missing = cfg.bind_addrs.filter((a) => !known.has(a));
+    const addrRow = (addr: string, detail: string) => row({
+      label: addr, detail, title: `${addr} · ${detail}`,
+      trailing: switchEl(cfg.bind_addrs.includes(addr), () => this.toggleAddr(addr), `Listen on ${addr}`),
+    });
     const addrRows = [
-      ...this.ifaces.map((i) => this.check(`${i.addr}`, cfg.bind_addrs.includes(i.addr), () => this.toggleAddr(i.addr), `${KIND_LABEL[i.kind]} · ${i.name}`)),
-      ...missing.map((a) => this.check(a, true, () => this.toggleAddr(a), "not on this PC right now")),
+      ...this.ifaces.map((i) => addrRow(i.addr, `${KIND_LABEL[i.kind]} · ${i.name}`)),
+      ...missing.map((a) => addrRow(a, "Not on this PC right now")),
     ];
 
     const listening = st.listening.length
-      ? h("div", { class: "ok" }, `● listening on ${st.listening.join(", ")}`)
-      : h("div", { class: "dim" }, !cfg.enabled ? "○ off: nothing is listening" : cfg.relay_url ? "○ not listening: phones use the relay" : "○ not listening");
+      ? this.status_("ok", `Listening on ${st.listening.join(", ")}`)
+      : this.status_("idle", !cfg.enabled ? "Off: nothing is listening" : cfg.relay_url ? "Not listening: phones use the relay" : "Not listening");
 
-    const setup = box("phone calls", null,
-      this.check("turn on phone calls", cfg.enabled, () => this.save((p) => (p.enabled = !p.enabled))),
-      h("div", { class: "dim" },
-        "Your phone talks to routee over your home network, a private network such as Tailscale, ",
-        "or a relay you trust (below). routee itself opens nothing to the internet."),
-      h("div", { class: "dim", style: { marginTop: "10px" } }, "listen on"),
-      addrRows.length ? h("div", { style: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "4px" } }, ...addrRows) : h("div", { class: "warn" }, "No private addresses found. Install Tailscale on this PC and your phone, or join your home network."),
-      h("div", { class: "kv", style: { marginTop: "8px" } }, ...this.num("phone-port", "port", cfg.port, 1024, 65535, (p, v) => (p.port = v))),
-      h("div", { style: { marginTop: "8px" } }, listening),
-      ...st.errors.map((e) => h("div", { class: "err" }, `✕ ${e}`)));
+    const setup = card("Phone calls",
+      switchRow("Phone calls", cfg.enabled, () => this.save((p) => (p.enabled = !p.enabled)),
+        "Your phone reaches routee over your home network, a private network such as Tailscale, or a relay you trust. routee opens nothing to the internet."),
+      h("h4", { class: "label sub" }, "Listen on"),
+      addrRows.length ? group(...addrRows) : h("div", { class: "notice" }, "No private addresses found. Install Tailscale on this PC and your phone, or join your home network."),
+      h("div", { class: "form" }, ...this.num("phone-port", "Port", cfg.port, 1024, 65535, (p, v) => (p.port = v))),
+      listening,
+      ...st.errors.map((e) => h("div", { class: "notice err" }, e)));
 
-    const idle = st.idle_secs === null ? "can't read idle time here, so the unanswered timer alone decides"
-      : st.idle_secs < cfg.away_idle_mins * 60 ? `you're here (idle ${Math.floor(st.idle_secs / 60)}m)` : `you're away (idle ${Math.floor(st.idle_secs / 60)}m)`;
-    const ringing = box("when routee rings you", null,
-      h("div", { class: "dim" }, "For an approval, a finished or failed turn, or clarify questions: only while you're away from the PC."),
-      h("div", { class: "kv", style: { marginTop: "8px" } },
-        ...this.num("phone-away", "away after idle (min)", cfg.away_idle_mins, 1, 240, (p, v) => (p.away_idle_mins = v)),
-        ...this.num("phone-wait", "ring after waiting (min)", cfg.unanswered_mins, 0, 240, (p, v) => (p.unanswered_mins = v)),
-        ...this.num("phone-retry", "retry a missed call after (min)", cfg.retry_mins, 1, 240, (p, v) => (p.retry_mins = v)),
-        ...this.time("phone-quiet-start", "quiet hours from", cfg.quiet_start, (p, v) => (p.quiet_start = v)),
-        ...this.time("phone-quiet-end", "quiet hours until", cfg.quiet_end, (p, v) => (p.quiet_end = v))),
-      h("div", { class: "dim", style: { marginTop: "8px" } }, `now: ${idle}`, st.waiting ? ` · ${st.waiting} waiting` : ""));
+    const idle = st.idle_secs === null ? "Idle time can't be read here, so only the unanswered timer decides."
+      : st.idle_secs < cfg.away_idle_mins * 60 ? `You're here (idle ${Math.floor(st.idle_secs / 60)}m).` : `You're away (idle ${Math.floor(st.idle_secs / 60)}m).`;
+    const ringing = card("When routee rings you",
+      h("div", { class: "dim" }, "For an approval, a finished or failed turn, or a question, and only while you're away from the PC."),
+      h("div", { class: "form" },
+        ...this.num("phone-away", "Away after idle (min)", cfg.away_idle_mins, 1, 240, (p, v) => (p.away_idle_mins = v)),
+        ...this.num("phone-wait", "Ring after waiting (min)", cfg.unanswered_mins, 0, 240, (p, v) => (p.unanswered_mins = v)),
+        ...this.num("phone-retry", "Retry a missed call after (min)", cfg.retry_mins, 1, 240, (p, v) => (p.retry_mins = v)),
+        ...this.time("phone-quiet-start", "Quiet hours from", cfg.quiet_start, (p, v) => (p.quiet_start = v)),
+        ...this.time("phone-quiet-end", "Quiet hours until", cfg.quiet_end, (p, v) => (p.quiet_end = v))),
+      h("div", { class: "dim t-small" }, idle, st.waiting ? h("span", null, " ", h("span", { class: "display" }, String(st.waiting)), " waiting.") : null));
 
-    const relayBox = box("relay", null, ...this.relayContent(st));
-    const pairBox = box("pair a phone", null, ...this.pairingContent(st));
-    const speechBox = box("speech", null, ...this.speechContent(st));
-    const assistantBox = box("voice assistant", null, ...this.assistantContent(st));
+    const devices = card(`Paired phones · ${st.devices.length}`,
+      st.devices.length === 0
+        ? h("div", { class: "dim" }, "None yet.")
+        : group(...st.devices.map((d) => row({
+            lead: dot(d.connected ? "ok" : "idle"),
+            label: d.name, title: d.name,
+            detail: d.connected ? `Connected · ${d.unlocked ? "unlocked" : "locked"}` : d.last_seen ? `Last seen ${ago(d.last_seen)}` : "Never connected",
+            trailing: button("Revoke", {
+              kind: "danger",
+              onclick: async () => {
+                // The plugin's dialog, awaited: window.confirm doesn't block in this webview.
+                const ok = await ask(`Forget ${d.name}? It disconnects now and has to pair again.`, { title: "Revoke phone", kind: "warning" });
+                if (!ok) return;
+                try {
+                  await api.phone.revoke(d.id);
+                  toast(`${d.name} forgotten`, "ok");
+                } catch (e) {
+                  toast(String(e), "err");
+                }
+                this.refresh(false);
+              },
+            }),
+          }))));
 
-    const devices = box(`paired phones · ${st.devices.length}`, null,
-      st.devices.length === 0 ? h("div", { class: "dim" }, "None yet.") : null,
-      ...st.devices.map((d) => h("div", { class: "row" },
-        span(d.connected ? "ok" : "dim", d.connected ? "●" : "○"),
-        h("span", { style: { flex: "1 1 auto" } }, d.name,
-          span("dim", d.connected ? ` · connected${d.unlocked ? " · unlocked" : " · locked"}` : d.last_seen ? ` · last seen ${ago(d.last_seen)}` : " · never connected")),
-        h("button", {
-          class: "btn danger",
-          onclick: async () => {
-            // The plugin's dialog, awaited: window.confirm doesn't block in this webview.
-            const ok = await ask(`Forget ${d.name}? It disconnects now and has to pair again.`, { title: "Revoke phone", kind: "warning" });
-            if (!ok) return;
-            try {
-              await api.phone.revoke(d.id);
-              toast(`${d.name} forgotten`, "ok");
-            } catch (e) {
-              toast(String(e), "err");
-            }
-            this.refresh(false);
-          },
-        }, "revoke"))));
-
-    const callBox = this.callBox();
-    this.el.append(
-      h("div", { class: "col", style: { flex: "1 1 360px", maxWidth: "520px" } }, setup, relayBox, ringing, speechBox, assistantBox),
-      h("div", { class: "col", style: { flex: "1 1 360px" } }, ...(callBox ? [callBox] : []), pairBox, devices),
-    );
+    this.el.append(h("div", { class: "page-inner" },
+      pageHeader("Phone"),
+      h("div", { class: "cols" },
+        h("div", { class: "stack-lg" }, setup, card("Relay", ...this.relayContent(st)), ringing, card("Speech", ...this.speechContent(st)), card("Voice assistant", ...this.assistantContent(st))),
+        h("div", { class: "stack-lg" }, this.callCard(), card("Pair a phone", ...this.pairingContent(st)), devices))));
+    this.el.scrollTop = scroll;
   }
 
-  private select(id: string, label: string, value: string, options: [string, string][], set: (p: PhoneConfig, v: string) => void) {
-    return [
-      h("label", { for: id }, label),
-      h("select", {
-        id, class: "field", style: { width: "100%", minWidth: "0" },
-        onchange: (e: Event) => {
-          const sel = e.target as HTMLSelectElement;
-          sel.blur(); // so the models below update at once
-          this.save((p) => set(p, sel.value));
-        },
-      }, ...options.map(([v, text]) => h("option", { value: v, selected: value === v ? "" : undefined }, text))),
-    ];
-  }
-
-  private speechContent(st: PhoneStatus) {
+  private speechContent(st: PhoneStatus): Child[] {
     const cfg = this.cfg;
     const sp = st.speech;
     const model = (id: string) => sp.models.find((m) => m.id === id);
     const sized = (id: string, text: string) => {
       const m = model(id);
-      return m ? `${text} · ${mb(m.bytes)}${m.installed ? " ✓" : ""}` : text;
+      return m ? `${text} · ${mb(m.bytes)}${m.installed ? " · downloaded" : ""}` : text;
     };
     const needed = sp.models.filter((m) => m.needed);
     const missing = needed.filter((m) => !m.installed);
     const missingBytes = missing.reduce((n, m) => n + m.bytes, 0);
     const spare = sp.models.filter((m) => m.installed && !m.needed);
 
-    const state = missing.length ? h("div", { class: "warn" }, "○ not set up: download the models below to talk to routee on a call")
-      : sp.state === "ready" ? h("div", { class: "ok" }, "● ready")
-      : sp.state === "loading" ? h("div", { class: "dim" }, "◌ loading…")
-      : sp.state === "failed" ? h("div", { class: "err" }, `✕ ${sp.problem ?? "couldn't load"}`)
-      : h("div", { class: "dim" }, "○ downloaded; loads when a call starts");
+    // A load failure comes first: it explains the state even while other models are missing.
+    const states: Child[] = [
+      sp.state === "failed" ? this.status_("err", "Couldn't load speech", sp.problem) : null,
+      sp.download_error ? this.status_("err", "Download failed", sp.download_error) : null,
+      missing.length ? this.status_("wait", "Not set up: download the models below to talk to routee on a call")
+        : sp.state === "ready" ? this.status_("ok", "Ready")
+        : sp.state === "loading" ? this.status_("run", "Loading…")
+        : sp.state === "failed" ? null
+        : this.status_("idle", "Downloaded; loads when a call starts"),
+    ];
 
-    const row = (m: PhoneModel, extra: Node | null) => h("div", { class: "row" },
-      span(m.installed ? "ok" : "dim", m.installed ? "●" : "○"),
-      h("span", { style: { flex: "1 1 auto" } }, m.label,
-        span("dim", m.done !== null ? ` · ${mb(m.done)} of ${mb(m.bytes)}` : ` · ${mb(m.bytes)}${m.installed ? "" : " · not downloaded"}`)),
-      extra);
+    const modelRow = (m: PhoneModel, trailing: Child) => row({
+      lead: dot(m.installed ? "ok" : "idle"),
+      label: m.label, title: m.label,
+      detail: m.done !== null ? `${mb(m.done)} of ${mb(m.bytes)}` : `${mb(m.bytes)}${m.installed ? "" : " · not downloaded"}`,
+      trailing,
+    });
 
     return [
       h("div", { class: "dim" },
-        "Speech runs on this PC: your voice never leaves it. A speech model hears you; routee answers in the voice you pick, or the phone reads its replies with its own voice. ",
-        "The voice assistant below gets the text."),
-      h("div", { class: "kv", style: { marginTop: "8px" } },
-        ...this.select("phone-stt", "speech to text", cfg.stt_model, [
-          ["auto", `auto · ${sp.auto_stt} on this PC`],
+        "Speech runs on this PC, so your voice never leaves it. A speech model hears you; routee answers in the voice you pick, or the phone reads replies with its own voice."),
+      h("div", { class: "form" },
+        ...this.select("phone-stt", "Speech to text", cfg.stt_model, [
+          ["auto", `Auto · ${sp.auto_stt} on this PC`],
           ["parakeet", sized("parakeet-tdt-0.6b-ultra-int8", "Parakeet Ultra · 25 languages")],
           ["base.en", sized("whisper-base.en", "Whisper base.en · smallest")],
           ["small.en", sized("whisper-small.en", "Whisper small.en")],
@@ -316,31 +331,29 @@ export class PhoneView {
         ...this.select("phone-tts", "routee's voice", cfg.tts, [
           ["piper", sized("piper-lessac-medium-int8", "Piper · light")],
           ["kokoro", sized("kokoro-int8-en", "Kokoro · more natural")],
-          ["phone", "the phone's own voice"],
+          ["phone", "The phone's own voice"],
         ], (p, v) => (p.tts = v))),
-      h("div", { style: { marginTop: "8px" } }, state),
-      h("div", { style: { display: "flex", flexDirection: "column", gap: "4px", marginTop: "8px" } }, ...needed.map((m) => row(m, null))),
+      ...states,
+      needed.length ? group(...needed.map((m) => modelRow(m, null))) : null,
       missing.length && !sp.downloading
-        ? h("button", {
-          class: "btn primary", style: { marginTop: "8px" },
-          onclick: async () => {
-            try {
-              await api.phone.downloadModels();
-            } catch (e) {
-              toast(String(e), "err");
-            }
-            this.refresh(false);
-          },
-        }, `download ${mb(missingBytes)}`)
+        ? h("div", { class: "btn-row" },
+            button(`Download ${mb(missingBytes)}`, {
+              kind: "primary",
+              onclick: async () => {
+                try {
+                  await api.phone.downloadModels();
+                } catch (e) {
+                  toast(String(e), "err");
+                }
+                this.refresh(false);
+              },
+            }),
+            h("span", { class: "dim t-small" }, "From the sherpa-onnx project on GitHub and Hugging Face."))
         : null,
-      sp.downloading ? h("div", { class: "dim", style: { marginTop: "8px" } }, "downloading… each file is checked against its pinned checksum before it's used") : null,
-      sp.download_error ? h("div", { class: "err", style: { marginTop: "8px" } }, `✕ ${sp.download_error}`) : null,
-      missing.length && !sp.downloading
-        ? h("div", { class: "dim", style: { marginTop: "4px" } }, "From the sherpa-onnx project on GitHub and Hugging Face.")
-        : null,
-      spare.length ? h("div", { class: "dim", style: { marginTop: "10px" } }, "downloaded, not in use") : null,
-      ...spare.map((m) => row(m, h("button", {
-        class: "btn",
+      sp.downloading ? this.status_("run", "Downloading…", "each file is checked against its pinned checksum before use") : null,
+      spare.length ? h("h4", { class: "label sub" }, "Downloaded, not in use") : null,
+      spare.length ? group(...spare.map((m) => modelRow(m, button("Delete", {
+        kind: "plain",
         onclick: async () => {
           try {
             await api.phone.removeModel(m.id);
@@ -350,48 +363,47 @@ export class PhoneView {
           }
           this.refresh(false);
         },
-      }, "delete"))),
+      })))) : null,
     ];
   }
 
   /** The model that understands what you say on a call and talks back (docs/phone.md). */
-  private assistantContent(st: PhoneStatus) {
+  private assistantContent(st: PhoneStatus): Child[] {
     const a = st.assistant;
     const cfg = this.cfg;
     const known = cfg.assistant === "auto" || cfg.assistant === "off" || a.options.some(([id]) => id === cfg.assistant);
     const options: [string, string][] = [
-      ["auto", `auto · ${a.auto ?? "nothing available"}`],
-      ["off", "off · fixed phrases only"],
+      ["auto", `Auto · ${a.auto ?? "nothing available"}`],
+      ["off", "Off · fixed phrases only"],
       ...a.options,
       ...(known ? [] : [[cfg.assistant, `${cfg.assistant} · not in the catalog`] as [string, string]]),
     ];
-    const state = cfg.assistant === "off" ? h("div", { class: "dim" }, "○ off: routee understands only fixed phrases such as \"continue\" and \"stop\"")
-      : a.active ? h("div", { class: "ok" }, `● ${a.active}`)
-      : h("div", { class: "warn" }, "○ no model available: calls use fixed phrases until one is set up");
+    const state = cfg.assistant === "off" ? this.status_("idle", "Off: routee understands only fixed phrases such as “continue” and “stop”")
+      : a.active ? this.status_("ok", a.active)
+      : this.status_("wait", "No model available: calls use fixed phrases until one is set up");
     return [
       h("div", { class: "dim" },
         "A model understands what you say, picks sessions by meaning, answers questions and speaks replies in plain words. ",
-        "Your words, session titles and replies without their code go to it. Approvals never do: routee asks those itself and only a plain yes or no counts."),
-      h("div", { class: "kv", style: { marginTop: "8px" } },
-        ...this.select("phone-assistant", "model", cfg.assistant, options, (p, v) => (p.assistant = v))),
-      h("div", { style: { marginTop: "8px" } }, state),
-      h("div", { class: "dim", style: { marginTop: "4px" } }, "Reply summaries always come from the provider that ran the turn."),
+        "Your words, session titles and replies without their code go to it. Approvals never do: routee asks those itself, and only a plain yes or no counts."),
+      h("div", { class: "form" }, ...this.select("phone-assistant", "Model", cfg.assistant, options, (p, v) => (p.assistant = v))),
+      state,
+      h("div", { class: "dim t-small" }, "Reply summaries always come from the provider that ran the turn."),
     ];
   }
 
   /** The relay (docs/relay.md): join with an invite, see the connection, leave. */
-  private relayContent(st: PhoneStatus) {
+  private relayContent(st: PhoneStatus): Child[] {
     const cfg = this.cfg;
     const r = st.relay;
     const intro = h("div", { class: "dim" },
       "For a phone on mobile data or another network, or a PC in a VM: routee and the phone both connect out to a relay ",
       "you or a friend host. Calls stay encrypted end to end; the relay only passes them on.");
-    const form = (again: boolean) => {
+    const form = (again: boolean): Child[] => {
       if (again && !this.relayUrl) this.relayUrl = cfg.relay_url.replace(/^wss:\/\//, "");
       const field = (id: string, label: string, value: string, placeholder: string, set: (v: string) => void) => [
         h("label", { for: id }, label),
         h("input", {
-          id, class: "field", value, placeholder, spellcheck: "false", autocomplete: "off", style: { width: "100%", minWidth: "0" },
+          id, class: "field", value, placeholder, spellcheck: "false", autocomplete: "off", style: { width: "100%" },
           oninput: (e: Event) => set((e.target as HTMLInputElement).value),
           onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") join(); },
         }),
@@ -399,7 +411,7 @@ export class PhoneView {
       const join = async () => {
         if (this.joining) return;
         if (!this.relayUrl.trim() || !this.relayInvite.trim()) {
-          toast("enter the relay's address and an invite", "err");
+          toast("Enter the relay's address and an invite", "err");
           return;
         }
         this.joining = true;
@@ -409,7 +421,7 @@ export class PhoneView {
           store.config = await api.getConfig();
           store.notify();
           this.relayInvite = "";
-          toast("joined the relay", "ok");
+          toast("Joined the relay", "ok");
         } catch (e) {
           toast(String(e), "err");
         }
@@ -417,75 +429,89 @@ export class PhoneView {
         await this.refresh(false);
       };
       return [
-        h("div", { class: "kv", style: { marginTop: "8px" } },
-          ...field("phone-relay-url", "address", this.relayUrl, "relay.example.com", (v) => (this.relayUrl = v)),
-          ...field("phone-relay-invite", "invite", this.relayInvite, "from the relay's admin page", (v) => (this.relayInvite = v))),
-        h("button", { class: "btn primary", style: { marginTop: "8px" }, disabled: this.joining ? "" : undefined, onclick: join },
-          this.joining ? "joining…" : again ? "join again" : "join relay"),
+        h("div", { class: "form" },
+          ...field("phone-relay-url", "Address", this.relayUrl, "relay.example.com", (v) => (this.relayUrl = v)),
+          ...field("phone-relay-invite", "Invite", this.relayInvite, "From the relay's admin page", (v) => (this.relayInvite = v))),
+        h("div", { class: "btn-row" },
+          button(this.joining ? "Joining…" : again ? "Join again" : "Join relay", { kind: "primary", disabled: this.joining, onclick: join })),
       ];
     };
     if (!cfg.relay_url) return [intro, ...form(false)];
     const host = cfg.relay_url.replace(/^wss?:\/\//, "");
-    const line = !st.enabled ? h("div", { class: "dim" }, `○ ${host} · off while phone calls are off`)
-      : !r || r.state === "connecting" ? h("div", { class: "dim" }, `◌ connecting to ${host}…`)
-      : r.state === "connected" ? h("div", { class: "ok" }, `● connected to ${host}`, r.name ? span("dim", ` as “${r.name}”`) : null)
-      : r.state === "offline" ? h("div", { class: "warn" }, `○ can't reach ${host}, retrying`, r.detail ? span("dim", ` · ${r.detail}`) : null)
-      : h("div", { class: "err" }, `✕ ${host} refused routee`, r.detail ? span("dim", ` · ${r.detail}`) : null);
-    const leave = h("button", {
-      class: "btn danger", style: { marginTop: "8px" },
-      onclick: async () => {
-        const ok = await ask(`Stop using ${host}? Phones paired through it can't reach routee until you pair them again. The relay's owner can also remove routee there.`, { title: "Leave relay", kind: "warning" });
-        if (!ok) return;
-        try {
-          await api.phone.relayLeave();
-          store.config = await api.getConfig();
-          store.notify();
-          this.relayUrl = "";
-        } catch (e) {
-          toast(String(e), "err");
-        }
-        this.refresh(false);
-      },
-    }, "leave relay");
+    const line = !st.enabled ? this.status_("idle", host, "off while phone calls are off")
+      : !r || r.state === "connecting" ? this.status_("run", `Connecting to ${host}…`)
+      : r.state === "connected" ? this.status_("ok", `Connected to ${host}`, r.name ? `as “${r.name}”` : null)
+      : r.state === "offline" ? this.status_("wait", `Can't reach ${host}, retrying`, r.detail)
+      : this.status_("err", `${host} refused routee`, r.detail);
     return [
       line,
       h("div", { class: "dim" }, "Phones pair and connect through the relay, on any network."),
       ...(r?.state === "refused" ? form(true) : []),
-      leave,
+      h("div", { class: "btn-row" },
+        button("Leave relay", {
+          kind: "danger",
+          onclick: async () => {
+            const ok = await ask(`Stop using ${host}? Phones paired through it can't reach routee until you pair them again. The relay's owner can also remove routee there.`, { title: "Leave relay", kind: "warning" });
+            if (!ok) return;
+            try {
+              await api.phone.relayLeave();
+              store.config = await api.getConfig();
+              store.notify();
+              this.relayUrl = "";
+            } catch (e) {
+              toast(String(e), "err");
+            }
+            this.refresh(false);
+          },
+        })),
     ];
   }
 
-  private pairingContent(st: PhoneStatus) {
+  private pairingContent(st: PhoneStatus): Child[] {
     if (!st.enabled) return [h("div", { class: "dim" }, "Turn on phone calls first.")];
     if (!st.listening.length && !this.cfg.relay_url) return [h("div", { class: "dim" }, "Pick an address to listen on, or join a relay, first.")];
     const p = this.pairing;
     if (!p) {
       return [
-        h("div", { class: "dim" }, "Open the routee app on your phone and scan the code. The code works once, for five minutes."),
-        h("button", {
-          class: "btn primary", style: { marginTop: "8px" },
-          onclick: async () => {
-            try {
-              this.pairing = await api.phone.pair();
-            } catch (e) {
-              toast(String(e), "err");
-            }
-            this.render();
-          },
-        }, "show pairing code"),
+        h("div", { class: "dim" }, "Open the routee app on your phone and scan the code. It works once, for five minutes."),
+        h("div", { class: "btn-row" },
+          button("Show pairing code", {
+            kind: "primary",
+            onclick: async () => {
+              try {
+                this.pairing = await api.phone.pair();
+              } catch (e) {
+                toast(String(e), "err");
+              }
+              this.render();
+            },
+          })),
       ];
     }
-    const left = Math.max(0, Math.round(p.expires - Date.now() / 1000));
+    const timeLeft = h("span", { class: "display pair-timer" }, remaining(p.expires));
+    this.countdown = window.setInterval(() => {
+      if (!timeLeft.isConnected) { this.stopCountdown(); return; }
+      if (p.expires * 1000 <= Date.now()) { this.pairing = null; this.render(); return; }
+      timeLeft.textContent = remaining(p.expires);
+    }, 1000);
     return [
-      qrCanvas(p),
-      h("div", { class: "dim" }, p.relay ? `through the relay ${p.relay.replace(/^wss?:\/\//, "")}` : `${p.addrs.join(", ")} · port ${p.port}`),
-      // Grouped in fours, as the phone shows it on its "check routee's key" step.
-      h("div", {}, span("dim", "routee's key  "), span("acc bold", p.fingerprint.slice(0, 16).match(/.{1,4}/g)!.join(" ")), span("dim", " …")),
-      h("div", { class: "row", style: { marginTop: "8px" } },
-        span("dim", `expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`),
-        span("spacer"),
-        h("button", { class: "btn", onclick: async () => { await api.phone.cancelPair(); this.pairing = null; this.refresh(false); } }, "cancel")),
+      h("div", { class: "pair" },
+        qrCanvas(p),
+        h("div", { class: "pair-where", title: p.relay ?? p.addrs.join(", ") },
+          p.relay ? `Through the relay ${p.relay.replace(/^wss?:\/\//, "")}` : `${p.addrs.join(", ")} · port ${p.port}`),
+        // Grouped in fours, as the phone shows it on its "check routee's key" step.
+        h("div", { class: "pair-key" }, h("span", { class: "dim" }, "routee's key"),
+          h("span", { class: "display" }, `${p.fingerprint.slice(0, 16).match(/.{1,4}/g)!.join(" ")} …`))),
+      h("div", { class: "btn-row" },
+        h("span", { class: "dim" }, "Expires in ", timeLeft),
+        h("span", { class: "spacer" }),
+        button("Cancel", { kind: "plain", onclick: async () => { await api.phone.cancelPair().catch(() => {}); this.pairing = null; this.refresh(false); } })),
     ];
+  }
+
+  private stopCountdown() {
+    if (this.countdown !== null) window.clearInterval(this.countdown);
+    this.countdown = null;
   }
 
   private toggleAddr(addr: string) {
@@ -493,6 +519,11 @@ export class PhoneView {
       p.bind_addrs = p.bind_addrs.includes(addr) ? p.bind_addrs.filter((a) => a !== addr) : [...p.bind_addrs, addr];
     });
   }
+}
+
+function remaining(expires: number) {
+  const left = Math.max(0, Math.round(expires - Date.now() / 1000));
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
 }
 
 function mb(bytes: number) {
@@ -504,7 +535,7 @@ function qrCanvas(p: PhonePairing) {
   const scale = 6;
   const margin = 4;
   const size = (p.width + margin * 2) * scale;
-  const c = h("canvas", { width: size, height: size, role: "img", "aria-label": "Pairing QR code", style: { imageRendering: "pixelated", alignSelf: "flex-start" } });
+  const c = h("canvas", { class: "pair-qr", width: size, height: size, role: "img", "aria-label": "Pairing QR code" });
   const g = c.getContext("2d")!;
   g.fillStyle = "#fff";
   g.fillRect(0, 0, size, size);
