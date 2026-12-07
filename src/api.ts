@@ -25,9 +25,10 @@ export interface Decision {
   free: boolean;
   axes: Axes;
   why: string;
-  source: "judge" | "heuristic" | "override";
+  source: "judge" | "default" | "heuristic" | "override";
   elapsed_ms: number;
   judge_error: string | null;
+  judged_by?: string | null;
   questions: string[];
   fallbacks: string[];
 }
@@ -189,7 +190,6 @@ export interface Config {
     judge_model: string;
     judge_timeout_ms: number;
     skip_short_chars: number;
-    bias: number;
     prefer_free: boolean;
     learn_from_overrides: boolean;
     ask_when_unclear: boolean;
@@ -373,7 +373,10 @@ export interface Theme {
   ok: string;
   warn: string;
   err: string;
+  surface: string;
   font: string;
+  mono: string;
+  display: string;
   builtin: boolean;
 }
 

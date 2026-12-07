@@ -41,9 +41,12 @@ const DAY = 86400;
 
 // ---------- shared pieces ----------
 
+const SANS = '-apple-system, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif';
+const MONO = '"JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace';
+
 function theme(name: string, c: string[], builtin = true): Theme {
-  const [bg, panel, border, fg, dim, accent, accent2, ok, warn, err] = c;
-  return { name, bg, panel, border, fg, dim, accent, accent2, ok, warn, err, font: '"JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace', builtin };
+  const [bg, panel, border, fg, dim, accent, accent2, ok, warn, err, surface = panel] = c;
+  return { name, bg, panel, border, fg, dim, accent, accent2, ok, warn, err, surface, font: SANS, mono: MONO, display: `"Doto", ${MONO}`, builtin };
 }
 
 // The built-in themes, as src-tauri/src/themes.rs ships them.
@@ -53,6 +56,7 @@ const BUILTIN: Theme[] = [
   theme("moss", ["#0f120e", "#151a13", "#2b3327", "#dbe3d3", "#94a089", "#a7c957", "#e9c46a", "#a7c957", "#e9c46a", "#e76f51"]),
   theme("paper", ["#f4f1ea", "#ebe6dc", "#cfc7b8", "#1d1f23", "#5c6470", "#9a5200", "#5b3fb0", "#2f7a35", "#8a5a00", "#b3261e"]),
   theme("mono", ["#000000", "#0a0a0a", "#333333", "#e6e6e6", "#9a9a9a", "#ffffff", "#bdbdbd", "#e6e6e6", "#ffffff", "#ffffff"]),
+  theme("nothing", ["#000000", "#0a0a0a", "#222222", "#f2f2f2", "#8c8c8c", "#d71921", "#ffffff", "#4caf50", "#e0a100", "#d71921", "#111111"]),
 ];
 
 function model(id: string, alias: string, provider: string, level: ModelEntry["level"], extra: Partial<ModelEntry> = {}): ModelEntry {
@@ -75,12 +79,12 @@ function baseConfig(catalog: ModelEntry[]): Config {
     opencode_path: "opencode",
     codex: { enabled: true, path: "codex", accounts: [{ id: "default", name: "Codex", home: null, enabled: true }] },
     default_cwd: "C:/Users/sam/projects/shop-api",
-    theme: "ember",
+    theme: "nothing",
     accounts: [],
     failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, opencode_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
     router: {
       enabled: true, judge_enabled: true, judge_model: "opencode/qwen-free", judge_timeout_ms: 8000, skip_short_chars: 24,
-      bias: 0.5, prefer_free: true, learn_from_overrides: true, ask_when_unclear: true, unclear_threshold: 0.7,
+      prefer_free: true, learn_from_overrides: true, ask_when_unclear: true, unclear_threshold: 0.7,
       catalog, rank_every_hours: 24, catalog_rev: 3,
     },
     opencode: { enabled: true, free_for_trivial: true, allow_subagent: true, api_key: null, paid_fallback: false, use_variants: true },
@@ -309,7 +313,7 @@ function worst(): Fixture {
   ];
   const cfg = baseConfig(catalog);
   cfg.router.judge_model = "opencode/qwen3-coder-480b-a35b-instruct-free-preview";
-  cfg.theme = "ember";
+  cfg.theme = "nothing";
   cfg.default_cwd = LONG_CWD;
   cfg.codex.accounts = [
     { id: "default", name: "Codex", home: null, enabled: true },
@@ -342,7 +346,7 @@ function worst(): Fixture {
     { kind: "route", decision: decision({
       alias: "qwen3-coder-480b-a35b-instruct", free: true, provider: "openrouter", level: "frontier", effort: "max",
       why: "cross-file timing bug with a flaky external dependency, Windows-only, and the user asks for a judgement call on the retry budget, so it needs both breadth and depth",
-      elapsed_ms: 8000, judge_error: "timed out after 8000 ms; fell back to heuristics", fallbacks: ["opus", "openrouter/anthropic/claude-opus-5-5-20261101-thinking-extended", "codex/gpt-5-codex"],
+      elapsed_ms: 8000, judge_error: "timed out after 8000 ms; used strong · medium", fallbacks: ["opus", "openrouter/anthropic/claude-opus-5-5-20261101-thinking-extended", "codex/gpt-5-codex"],
     }), account: "Aleksandra Wiśniewska-Kowalczyk (personal)" },
     { kind: "thinking", text: "The mock is created per test.", provider: "claude" },
     { kind: "tool_use", id: "w1", name: "Bash", input: { command: `cd "${LONG_CWD}" && RUST_TEST_THREADS=1 RUST_BACKTRACE=1 cargo test --package checkout-service-v2 --test checkout -- retries_after_timeout --exact --nocapture 2>&1 | tee target/flake-run-2026-12-04T14-30-00Z.log` }, subagent: false },

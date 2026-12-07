@@ -112,7 +112,7 @@ impl Default for Config {
             opencode_path: "opencode".into(),
             codex: CodexConfig::default(),
             default_cwd: None,
-            theme: "ember".into(),
+            theme: "nothing".into(),
             accounts: vec![Account::default_account()],
             failover: FailoverPolicy::default(),
             router: RouterConfig::default(),
@@ -318,10 +318,8 @@ pub struct RouterConfig {
     /// opencode model selector (`provider/model`) used to rank prompts.
     pub judge_model: String,
     pub judge_timeout_ms: u64,
-    /// Prompts shorter than this skip the judge and use heuristics.
+    /// Prompts shorter than this skip the judge and take mid level, medium effort.
     pub skip_short_chars: usize,
-    /// 0.0 leans cheaper, 1.0 leans smarter.
-    pub bias: f32,
     /// Prefer free models (no token cap) whenever one reaches the needed level.
     pub prefer_free: bool,
     pub learn_from_overrides: bool,
@@ -398,7 +396,6 @@ impl Default for RouterConfig {
             judge_model: "opencode/deepseek-v4.1-flash-free".into(),
             judge_timeout_ms: 8000,
             skip_short_chars: 40,
-            bias: 0.5,
             prefer_free: true,
             learn_from_overrides: true,
             ask_when_unclear: true,
@@ -608,6 +605,7 @@ mod tests {
 
     #[test]
     fn missing_keys_fall_back_to_defaults() {
+        assert_eq!(Config::default().theme, "nothing");
         let back: Config = toml::from_str("theme = \"moss\"").unwrap();
         assert_eq!(back.theme, "moss");
         assert!(back.failover.auto_switch);
