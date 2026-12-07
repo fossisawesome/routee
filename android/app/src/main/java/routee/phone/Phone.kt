@@ -92,6 +92,9 @@ object Phone : LinkListener {
     var watching: String? = null
         private set
     val transcript = ArrayList<EntryInfo>()
+    /** The end of the reply still being written there; empty when none. */
+    var live = ""
+        private set
     /** The text chat: (from you, text). */
     val chat = ArrayDeque<Pair<Boolean, String>>()
     /** routee's answer to the latest request, for the screen that made it. */
@@ -208,6 +211,7 @@ object Phone : LinkListener {
             // routee forgets what was looked at when the link ends: look again after reconnecting.
             pendingSeen.clear()
             pcNew = false
+            live = ""
             if (callState != CallState.NONE) endCall("routee went offline", tellRoutee = false)
             changed()
             LinkService.linkEnded()
@@ -253,11 +257,16 @@ object Phone : LinkListener {
                 pendingSeen.retainAll(pending.map { it.requestId }.toSet())
             }
             is Message.Transcript -> if (m.sessionId == watching) {
-                if (m.reset) transcript.clear()
+                if (m.reset) {
+                    transcript.clear()
+                    live = ""
+                }
                 val last = transcript.lastOrNull()?.n
                 transcript.addAll(m.entries.filter { last == null || it.n > last })
                 while (transcript.size > 300) transcript.removeAt(0)
             }
+            // Only for the chat on screen: a switch can pass one still on the way.
+            is Message.Live -> if (m.sessionId == watching) live = m.text
             is Message.ChatReply -> addChat(false, m.text)
             // The desktop's theme: the open screens rebuild in it.
             is Message.Theme -> Palette.apply(m, app)
@@ -390,6 +399,7 @@ object Phone : LinkListener {
         if (id == watching) return
         watching = id
         transcript.clear()
+        live = ""
         send(Message.Watch(id))
         changed()
     }

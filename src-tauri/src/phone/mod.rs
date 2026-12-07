@@ -86,6 +86,8 @@ struct Conn {
     subscribed: bool,
     /// The session whose transcript the app shows, and how many of its entries it has.
     watching: Option<(String, usize)>,
+    /// The unfinished reply last sent for it, so it's only resent when it changes.
+    live_sent: String,
     /// The text chat with the assistant: a call without audio ([`Lane::Text`]).
     chat: Option<Call>,
     /// When the chat was last used; an idle one is closed (and its warm Claude with it).
@@ -200,6 +202,9 @@ pub struct Phone {
     lists_due: std::sync::atomic::AtomicBool,
     /// A push of new transcript entries to watching apps is scheduled.
     entries_due: std::sync::atomic::AtomicBool,
+    /// Each running session's reply so far, until its entry arrives.
+    live: Mutex<HashMap<String, String>>,
+    live_due: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -292,6 +297,8 @@ impl Phone {
             last_call: Mutex::new(None),
             lists_due: Default::default(),
             entries_due: Default::default(),
+            live: Default::default(),
+            live_due: Default::default(),
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         engine.set_event_tap(tx);
@@ -543,7 +550,7 @@ impl Phone {
             let mut rt = self.rt.lock().unwrap();
             rt.next_gen += 1;
             let gen = rt.next_gen;
-            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, app: 1, subscribed: false, watching: None, chat: None, chat_used: Instant::now() };
+            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, app: 1, subscribed: false, watching: None, live_sent: String::new(), chat: None, chat_used: Instant::now() };
             // The same phone reconnecting replaces its old link.
             if let Some(old) = rt.conns.insert(device_id.clone(), conn) {
                 old.kill.notify_one();
@@ -1349,7 +1356,24 @@ impl Phone {
         }
         match &ev {
             UiEvent::Sessions | UiEvent::Busy { .. } | UiEvent::Trust | UiEvent::PermissionResolved { .. } => self.push_lists_soon(),
-            UiEvent::Entry { .. } => self.push_entries_soon(),
+            UiEvent::Entry { session_id, .. } => {
+                // The entry replaces what was streaming; push_entries sends both, in order.
+                self.live.lock().unwrap().remove(session_id);
+                self.push_entries_soon();
+            }
+            UiEvent::Delta { session_id, text } => {
+                let mut live = self.live.lock().unwrap();
+                let buf = live.entry(session_id.clone()).or_default();
+                buf.push_str(text);
+                // Only the end is ever sent.
+                if buf.len() > remote::LIVE_CHARS * 8 {
+                    let cut = buf.len() - remote::LIVE_CHARS * 4;
+                    let cut = (cut..buf.len()).find(|i| buf.is_char_boundary(*i)).unwrap_or(0);
+                    buf.drain(..cut);
+                }
+                drop(live);
+                self.push_live_soon();
+            }
             UiEvent::Reload { session_id } => self.rewatch(session_id),
             _ => {}
         }
@@ -1377,6 +1401,8 @@ impl Phone {
                 self.ringer.lock().unwrap().session_restarted(&session_id);
             }
             UiEvent::Busy { session_id, busy: false } => {
+                self.live.lock().unwrap().remove(&session_id);
+                self.push_live_soon();
                 let flags = self.turns.lock().unwrap().remove(&session_id).unwrap_or_default();
                 let chat = self.engine.session(&session_id).map(|s| s.chat).unwrap_or(false);
                 // A call or chat that sent this turn hears how it went, instead of a ring.
@@ -1490,6 +1516,39 @@ impl Phone {
         });
     }
 
+    fn push_live_soon(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.live_due.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.clone();
+        spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            me.live_due.store(false, Ordering::SeqCst);
+            // An entry on its way sends this itself, after it.
+            if !me.entries_due.load(Ordering::SeqCst) {
+                me.push_live();
+            }
+        });
+    }
+
+    /// The unfinished reply of each watched session, to the apps watching it.
+    fn push_live(&self) {
+        let live = self.live.lock().unwrap();
+        for c in self.rt.lock().unwrap().conns.values_mut() {
+            if c.app < 2 {
+                continue;
+            }
+            let Some((sid, _)) = &c.watching else { continue };
+            let text = live.get(sid).map(|t| remote::live_tail(t)).unwrap_or_default();
+            if text != c.live_sent {
+                let session_id = sid.clone();
+                c.live_sent = text.clone();
+                c.post(Msg::Live { session_id, text });
+            }
+        }
+    }
+
     /// Entries were removed (a rewind): the apps watching that session get it afresh.
     fn rewatch(&self, session_id: &str) {
         let devices: Vec<String> = self
@@ -1531,6 +1590,7 @@ impl Phone {
                 }
             }
         }
+        self.push_live();
     }
 
     /// The app opened a session (or closed it, with None): send its recent entries.
@@ -1541,10 +1601,13 @@ impl Phone {
         match found {
             Some(s) => {
                 c.watching = Some((s.id.clone(), s.entries.len()));
+                c.live_sent.clear();
                 c.post(Msg::Transcript { session_id: s.id.clone(), entries: remote::entries_from(&s.entries, 0), reset: true });
             }
             None => c.watching = None,
         }
+        drop(rt);
+        self.push_live();
     }
 
     /// The calls and chats waiting on a turn of `session_id`.

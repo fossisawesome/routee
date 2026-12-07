@@ -269,6 +269,19 @@ impl Engine {
         let _ = self.app.emit(EVENT, ev);
     }
 
+    /// Emits a reply's text as it arrives, for tasks that can't borrow the engine.
+    fn delta_sink(&self, session_id: &str) -> impl Fn(String) + Send + 'static {
+        let (app, tap) = (self.app.clone(), self.event_tap.get().cloned());
+        let session_id = session_id.to_string();
+        move |text| {
+            let ev = UiEvent::Delta { session_id: session_id.clone(), text };
+            if let Some(tap) = &tap {
+                let _ = tap.send(ev.clone());
+            }
+            let _ = app.emit(EVENT, ev);
+        }
+    }
+
     /// Sends a copy of every later event to `tx`. Only the first call takes effect.
     pub fn set_event_tap(&self, tx: mpsc::UnboundedSender<UiEvent>) {
         let _ = self.event_tap.set(tx);
@@ -1830,11 +1843,8 @@ impl Engine {
                 break;
             }
             let req = llm::Request { provider: p, key: key.clone(), model, system: &system, messages: &log, tools: &tools, effort: d.effort };
-            let app = self.app.clone();
-            let sid = session_id.to_string();
-            let mut on_text = move |t: &str| {
-                let _ = app.emit(EVENT, UiEvent::Delta { session_id: sid.clone(), text: t.to_string() });
-            };
+            let sink = self.delta_sink(session_id);
+            let mut on_text = move |t: &str| sink(t.to_string());
             let reply = match llm::complete(&req, &mut quirks, &mut on_text, cancelled).await {
                 Ok(r) => r,
                 Err(e) if e.kind == ErrKind::Cancelled => break,
@@ -1993,11 +2003,10 @@ impl Engine {
             let text = if handoff.is_empty() && rule.is_empty() { prompt.to_string() } else { format!("{rule}{handoff}Current request:\n{prompt}") };
 
             let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-            let sid = session_id.to_string();
-            let app = self.app.clone();
+            let sink = self.delta_sink(session_id);
             let fwd = tokio::spawn(async move {
                 while let Some(t) = rx.recv().await {
-                    let _ = app.emit(EVENT, UiEvent::Delta { session_id: sid.clone(), text: t });
+                    sink(t);
                 }
             });
             let out = opencode::prompt(&srv, &oc_id, &text, Some(tx), cancelled).await;
@@ -2029,11 +2038,10 @@ impl Engine {
         let full = format!("{terse}{rule}{ctx}Current request:\n{prompt}");
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let (pid_tx, pid_rx) = oneshot::channel();
-        let sid = session_id.to_string();
-        let app = self.app.clone();
+        let sink = self.delta_sink(session_id);
         let fwd = tokio::spawn(async move {
             while let Some(l) = rx.recv().await {
-                let _ = app.emit(EVENT, UiEvent::Delta { session_id: sid.clone(), text: format!("{l}\n") });
+                sink(format!("{l}\n"));
             }
         });
         let cfg2 = cfg.clone();

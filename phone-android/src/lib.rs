@@ -271,6 +271,7 @@ pub enum Message {
     Pending { items: Vec<PendingInfo> },
     Watch { session_id: Option<String> },
     Transcript { session_id: String, entries: Vec<EntryInfo>, reset: bool },
+    Live { session_id: String, text: String },
     /// `mode`: "plan", "default", "accept-edits" or "auto".
     SendPrompt { req: u64, session_id: String, text: String, mode: String, model: Option<String>, effort: Option<String> },
     StopTurn { req: u64, session_id: String },
@@ -359,6 +360,7 @@ impl From<Msg> for Message {
                 entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
                 reset,
             },
+            Msg::Live { session_id, text } => Message::Live { session_id, text },
             Msg::SendPrompt { req, session_id, text, mode, model, effort } => Message::SendPrompt { req, session_id, text, mode, model, effort },
             Msg::StopTurn { req, session_id } => Message::StopTurn { req, session_id },
             Msg::NewSession { req, folder } => Message::NewSession { req, folder },
@@ -441,6 +443,7 @@ impl TryFrom<Message> for Msg {
                 entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
                 reset,
             },
+            Message::Live { session_id, text } => Msg::Live { session_id, text },
             Message::SendPrompt { req, session_id, text, mode, model, effort } => Msg::SendPrompt { req, session_id, text, mode, model, effort },
             Message::StopTurn { req, session_id } => Msg::StopTurn { req, session_id },
             Message::NewSession { req, folder } => Msg::NewSession { req, folder },

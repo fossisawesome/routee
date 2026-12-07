@@ -173,6 +173,9 @@ pub enum Msg {
     /// routee → phone: entries of the watched session. `reset` replaces what's shown; otherwise
     /// they're added at the end.
     Transcript { session_id: String, entries: Vec<EntryItem>, reset: bool },
+    /// routee → phone: the end of the watched session's reply that is still being written; the
+    /// whole of it each time, empty once its entry has arrived.
+    Live { session_id: String, text: String },
     /// phone → routee: start a turn. `mode` is plan, default, accept-edits or auto. Needs the
     /// phone unlocked.
     /// `model` is a [`ModelItem`] id and `effort` one of its efforts; None lets routee route.

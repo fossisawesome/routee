@@ -35,6 +35,15 @@ const LINE_CHARS: usize = 300;
 /// Most characters of entries in one message, well under the 256 KiB frame limit, so a
 /// transcript never holds up call audio on the same link for long.
 const MESSAGE_CHARS: usize = 60_000;
+/// Most of an unfinished reply sent as it's written, in characters. It's resent whole.
+pub const LIVE_CHARS: usize = 8_000;
+
+pub fn live_tail(text: &str) -> String {
+    match text.char_indices().rev().nth(LIVE_CHARS - 1) {
+        Some((i, _)) if i > 0 => format!("…{}", &text[i..]),
+        _ => text.to_string(),
+    }
+}
 
 /// routee's side, for the rules here.
 pub trait Desk {
@@ -407,6 +416,17 @@ mod tests {
         ]);
         let got: Vec<(&str, &str)> = out.iter().map(|s| (s.id.as_str(), s.project.as_str())).collect();
         assert_eq!(got, [("2", "App"), ("4", "App"), ("3", "api · work"), ("5", "api · home"), ("1", "No folder")]);
+    }
+
+    #[test]
+    fn a_long_unfinished_reply_keeps_its_newest_part() {
+        assert_eq!(live_tail("short"), "short");
+        assert_eq!(live_tail(&"x".repeat(LIVE_CHARS)), "x".repeat(LIVE_CHARS));
+        // Two bytes a character: cut between them, never inside.
+        let long = format!("{}end", "é".repeat(LIVE_CHARS));
+        let tail = live_tail(&long);
+        assert!(tail.starts_with('…') && tail.ends_with("end"));
+        assert_eq!(tail.chars().count(), LIVE_CHARS + 1);
     }
 
     #[test]
