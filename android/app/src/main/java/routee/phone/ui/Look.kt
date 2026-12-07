@@ -55,11 +55,14 @@ data class Colors(
     val warn: Color,
     val err: Color,
     val fill: Color,
+    val onOk: Color,
+    val onErr: Color,
 )
 
 private fun colors() = Colors(
     Color(Palette.bg), Color(Palette.surface), Color(Palette.border), Color(Palette.fg), Color(Palette.dim),
     Color(Palette.accent), Color(Palette.onAccent), Color(Palette.ok), Color(Palette.warn), Color(Palette.err), Color(Palette.fill),
+    Color(Palette.on(Palette.ok)), Color(Palette.on(Palette.err)),
 )
 
 val LocalColors = staticCompositionLocalOf { colors() }
@@ -138,16 +141,18 @@ fun TopBar(title: String, left: @Composable () -> Unit, right: @Composable () ->
     }
 }
 
-enum class Kind { SOLID, QUIET, DANGER }
+/** [OK] says yes (approve, answer), [END] hangs up; the rest follow the theme's accent. */
+enum class Kind { SOLID, QUIET, DANGER, OK, END }
 
 @Composable
 fun Pill(label: String, modifier: Modifier = Modifier, kind: Kind = Kind.QUIET, enabled: Boolean = true, onClick: () -> Unit) {
     val c = LocalColors.current
-    val fill = if (kind == Kind.SOLID) c.accent else c.fill
-    val text = when (kind) {
-        Kind.SOLID -> c.onAccent
-        Kind.DANGER -> c.err
-        Kind.QUIET -> c.fg
+    val (fill, text) = when (kind) {
+        Kind.SOLID -> c.accent to c.onAccent
+        Kind.OK -> c.ok to c.onOk
+        Kind.END -> c.err to c.onErr
+        Kind.DANGER -> c.fill to c.err
+        Kind.QUIET -> c.fill to c.fg
     }
     Box(
         modifier

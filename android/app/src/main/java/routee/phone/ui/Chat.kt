@@ -233,7 +233,7 @@ private fun Steps(steps: ChatItem.Steps, open: Boolean, toggle: () -> Unit) {
 }
 
 @Composable
-private fun Code(text: String, color: androidx.compose.ui.graphics.Color) {
+internal fun Code(text: String, color: androidx.compose.ui.graphics.Color) {
     SelectionContainer {
         Text(
             text,
@@ -267,7 +267,7 @@ fun ApprovalCard(p: PendingInfo, state: UiState, named: Boolean = false) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill("Deny", Modifier.weight(1f), Kind.DANGER, enabled = state.connected) { Phone.decide(p.requestId, false) }
-            Pill("Approve once", Modifier.weight(1f), Kind.SOLID, enabled = state.connected && state.unlocked && (!flagged || seen)) {
+            Pill("Approve once", Modifier.weight(1f), Kind.OK, enabled = state.connected && state.unlocked && (!flagged || seen)) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 Phone.decide(p.requestId, true)
             }
