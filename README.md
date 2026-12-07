@@ -18,11 +18,13 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 
 ## What it does
 
-- **Router.** An AI judge (an opencode model; DeepSeek by default) scores each prompt on six axes. From
+- **Router.** An AI judge (any model: Claude, Codex, opencode or an API one; DeepSeek on opencode by default) scores each prompt on six axes. From
   those scores it picks a **capability level** (light, mid, strong, frontier) and an **effort**
   (low … max), and the two are chosen independently. The judge's instructions live in
-  `~/.routee/router/judge.md` (an unedited copy of an older default is upgraded automatically). If the
-  judge is slow, off or returns bad JSON, keyword heuristics take over.
+  `~/.routee/router/judge.md` (an unedited copy of an older default is upgraded automatically). While the
+  chosen judge can't run, Claude's Haiku, then Codex, then a free opencode model stands in. If the
+  judge is off, slow or returns bad JSON, the prompt gets strong level and medium effort; prompts under
+  40 characters aren't judged and get mid level and medium effort.
   - The judge is told to be frugal, and routee holds it to its own scores: xhigh and max need deep
     work (depth 0.75 and 0.9), and frontier needs broad work (breadth 0.55). A pick the scores don't
     back comes down a step, and the route line says "eased from …". `/xhigh`, `/max`, `/frontier` and
