@@ -4,7 +4,7 @@ export type IconName =
   | "session" | "accounts" | "router" | "extensions" | "design" | "themes" | "phone"
   | "plus" | "search" | "close" | "chevron" | "folder" | "stop" | "send" | "attach" | "sidebar" | "trash" | "rewind" | "settings";
 
-const PATHS: Record<IconName, string[]> = {
+export const PATHS: Record<IconName, string[]> = {
   session: ["M6 4.5h12A2 2 0 0 1 20 6.5v9a2 2 0 0 1-2 2h-7l-4.5 3v-3H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z"],
   accounts: ["M12 12a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z", "M5 19.5c1.2-3 3.9-4.5 7-4.5s5.8 1.5 7 4.5"],
   router: ["M5 6h3l8 12h3", "M5 18h3l2.5-3.75", "M13.5 9.75 16 6h3", "M17 4l2 2-2 2", "M17 16l2 2-2 2"],

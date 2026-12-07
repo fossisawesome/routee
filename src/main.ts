@@ -8,7 +8,8 @@ import { MODES, store } from "./state.svelte";
 import { applyTheme } from "./theme";
 import { AccountsView } from "./views/accounts";
 import { DesignView } from "./views/design";
-import { ExtensionsView } from "./views/extensions";
+import Themes from "./views/Themes.svelte";
+import Tools from "./views/Tools.svelte";
 import { PhoneView } from "./views/phone";
 import { logRoute, RouterView } from "./views/router";
 import { SessionView } from "./views/session";
@@ -17,7 +18,6 @@ import Advanced from "./views/Advanced.svelte";
 import General from "./views/General.svelte";
 import { SETTINGS_PAGES, SettingsView } from "./views/settings";
 import { Sidebar } from "./views/sidebar";
-import { ThemesView } from "./views/themes";
 
 type ViewId = "chat" | "design" | "settings";
 
@@ -37,10 +37,10 @@ const phone = new PhoneView();
 const design = new DesignView(session, () => show("chat"));
 const settings = new SettingsView({
   general: sveltePage(General),
-  appearance: new ThemesView(),
+  appearance: sveltePage(Themes),
   accounts: new AccountsView(),
   models: router,
-  tools: new ExtensionsView(),
+  tools: sveltePage(Tools),
   phone,
   advanced: sveltePage(Advanced),
 });
