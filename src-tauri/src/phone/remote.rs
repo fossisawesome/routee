@@ -18,6 +18,7 @@
 
 use super::call::Resolved;
 use super::talk;
+use crate::router::Effort;
 use crate::store::{clip, Entry};
 use routee_phone_core::proto::{EntryItem, ModelItem, Msg, PendingItem, SessionItem};
 use std::collections::{HashMap, HashSet};
@@ -45,7 +46,7 @@ pub trait Desk {
     /// Starts a session; returns its id.
     fn new_session(&mut self, cwd: &str) -> Result<String, String>;
     /// `mode` is the engine's name for it.
-    fn send(&mut self, session_id: &str, text: &str, mode: &str) -> Result<(), String>;
+    fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String>;
     fn stop(&mut self, session_id: &str);
     fn decide(&mut self, request_id: &str, allow: bool) -> Resolved;
 }
@@ -118,7 +119,7 @@ fn done(req: u64, ok: bool, message: &str, session_id: Option<String>) -> Msg {
 /// Acts on a request from the app. None for messages that aren't requests.
 pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
     Some(match m {
-        Msg::SendPrompt { req, session_id, text, mode } => {
+        Msg::SendPrompt { req, session_id, text, mode, model, effort } => {
             let req = *req;
             let text = text.trim();
             if !phone.unlocked {
@@ -139,7 +140,22 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
             if s.busy {
                 return Some(done(req, false, "That session is still working. Stop it first.", Some(s.id)));
             }
-            match desk.send(&s.id, text, talk::engine_mode(mode)) {
+            // The engine would quietly route around a model it can't find, so say so instead.
+            let picked = match model {
+                Some(id) => match desk.models().into_iter().find(|m| &m.id == id) {
+                    Some(m) => Some(m),
+                    None => return Some(done(req, false, "That model isn't available any more.", Some(s.id))),
+                },
+                None => None,
+            };
+            let effort = match effort {
+                Some(e) => match Effort::parse(e).filter(|_| picked.as_ref().is_none_or(|m| m.efforts.contains(e))) {
+                    Some(e) => Some(e),
+                    None => return Some(done(req, false, "That model has no such effort.", Some(s.id))),
+                },
+                None => None,
+            };
+            match desk.send(&s.id, text, talk::engine_mode(mode), model.as_deref(), effort) {
                 Ok(()) => done(req, true, if s.trusted { "Sent." } else { "Sent. This folder isn't trusted, so it runs read-only in plan mode." }, Some(s.id)),
                 Err(e) => done(req, false, &e, Some(s.id)),
             }
@@ -234,6 +250,7 @@ mod tests {
     #[derive(Default)]
     struct FakeDesk {
         sent: Vec<(String, String, String)>,
+        picked: Vec<(Option<String>, Option<Effort>)>,
         stopped: Vec<String>,
         decided: Vec<(String, bool)>,
         made: Vec<String>,
@@ -279,8 +296,9 @@ mod tests {
             self.made.push(cwd.into());
             Ok("new".into())
         }
-        fn send(&mut self, session_id: &str, text: &str, mode: &str) -> Result<(), String> {
+        fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String> {
             self.sent.push((session_id.into(), text.into(), mode.into()));
+            self.picked.push((model.map(String::from), effort));
             Ok(())
         }
         fn stop(&mut self, session_id: &str) {
@@ -301,7 +319,28 @@ mod tests {
     }
 
     fn prompt(text: &str, mode: &str, session: &str) -> Msg {
-        Msg::SendPrompt { req: 1, session_id: session.into(), text: text.into(), mode: mode.into() }
+        Msg::SendPrompt { req: 1, session_id: session.into(), text: text.into(), mode: mode.into(), model: None, effort: None }
+    }
+
+    #[test]
+    fn a_picked_model_and_effort_must_be_ones_routee_offers() {
+        let mut d = FakeDesk::default();
+        let pick = |model: Option<&str>, effort: Option<&str>| Msg::SendPrompt {
+            req: 1,
+            session_id: "s1".into(),
+            text: "go".into(),
+            mode: "default".into(),
+            model: model.map(String::from),
+            effort: effort.map(String::from),
+        };
+        assert_eq!(run(pick(Some("opus"), None), true, &[], &mut d), (false, "That model isn't available any more.".into()));
+        assert_eq!(run(pick(Some("sonnet"), Some("max")), true, &[], &mut d), (false, "That model has no such effort.".into()));
+        assert_eq!(run(pick(None, Some("huge")), true, &[], &mut d), (false, "That model has no such effort.".into()));
+        assert!(d.sent.is_empty());
+        assert!(run(pick(Some("sonnet"), Some("high")), true, &[], &mut d).0);
+        assert!(run(pick(None, Some("max")), true, &[], &mut d).0);
+        assert!(run(pick(None, None), true, &[], &mut d).0);
+        assert_eq!(d.picked, [(Some("sonnet".into()), Some(Effort::High)), (None, Some(Effort::Max)), (None, None)]);
     }
 
     #[test]

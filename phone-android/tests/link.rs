@@ -171,7 +171,7 @@ fn every_message_survives_the_trip_through_kotlin_types() {
         Msg::Watch { session_id: Some("s".into()) },
         Msg::Watch { session_id: None },
         Msg::Transcript { session_id: "s".into(), entries: vec![EntryItem { n: 4, kind: "reply".into(), text: "ok".into(), error: false }], reset: true },
-        Msg::SendPrompt { req: 1, session_id: "s".into(), text: "go".into(), mode: "plan".into() },
+        Msg::SendPrompt { req: 1, session_id: "s".into(), text: "go".into(), mode: "plan".into(), model: Some("sonnet".into()), effort: Some("low".into()) },
         Msg::StopTurn { req: 2, session_id: "s".into() },
         Msg::NewSession { req: 3, folder: "C:/f".into() },
         Msg::Decide { req: 4, request_id: "r".into(), allow: false },

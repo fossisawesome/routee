@@ -402,8 +402,9 @@ object Phone : LinkListener {
         return req
     }
 
-    fun sendPrompt(sessionId: String, text: String, mode: String): ULong =
-        request { Message.SendPrompt(it, sessionId, text, mode) }
+    /** [model] and [effort] from [models]; null lets routee route. */
+    fun sendPrompt(sessionId: String, text: String, mode: String, model: String? = null, effort: String? = null): ULong =
+        request { Message.SendPrompt(it, sessionId, text, mode, model, effort) }
 
     fun stopTurn(sessionId: String): ULong = request { Message.StopTurn(it, sessionId) }
 

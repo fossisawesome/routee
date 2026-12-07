@@ -175,7 +175,17 @@ pub enum Msg {
     Transcript { session_id: String, entries: Vec<EntryItem>, reset: bool },
     /// phone → routee: start a turn. `mode` is plan, default, accept-edits or auto. Needs the
     /// phone unlocked.
-    SendPrompt { req: u64, session_id: String, text: String, mode: String },
+    /// `model` is a [`ModelItem`] id and `effort` one of its efforts; None lets routee route.
+    SendPrompt {
+        req: u64,
+        session_id: String,
+        text: String,
+        mode: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+    },
     /// phone → routee: stop a session's running turn.
     StopTurn { req: u64, session_id: String },
     /// phone → routee: start a session in one of the offered folders. Needs the phone unlocked.

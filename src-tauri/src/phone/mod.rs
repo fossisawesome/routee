@@ -1967,9 +1967,10 @@ impl remote::Desk for RemoteDesk<'_> {
         self.engine.new_session(cwd.to_string()).map(|s| s.id).map_err(|e| e.to_string())
     }
 
-    fn send(&mut self, session_id: &str, text: &str, mode: &str) -> Result<(), String> {
+    fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<crate::router::Effort>) -> Result<(), String> {
         // The mode is already the engine's; EngineTalk maps only "default".
-        talk::Talk::send(&mut EngineTalk(self.engine), session_id, text, mode)
+        let opts = crate::engine::SendOpts { pin: model.map(String::from), effort, ..Default::default() };
+        EngineTalk(self.engine).start_turn(session_id, text, mode, opts)
     }
 
     fn stop(&mut self, session_id: &str) {
@@ -1987,6 +1988,24 @@ const LONG_TURN: Duration = Duration::from_secs(45);
 
 /// routee's side of [`talk::Talk`].
 struct EngineTalk<'a>(&'a Arc<Engine>);
+
+impl EngineTalk<'_> {
+    fn start_turn(&self, session_id: &str, prompt: &str, mode: &str, opts: crate::engine::SendOpts) -> Result<(), String> {
+        if self.0.is_busy(session_id) {
+            return Err("that session is already running".into());
+        }
+        let engine = self.0.clone();
+        let (sid, prompt, mode) = (session_id.to_string(), prompt.to_string(), mode.to_string());
+        // As the session view sends it: a failure that stops the turn starting is reported as
+        // an error notice, which the call then says.
+        spawn(async move {
+            if let Err(er) = engine.clone().send(sid.clone(), prompt, talk::engine_mode(&mode).to_string(), opts).await {
+                engine.emit(UiEvent::Entry { session_id: sid, entry: Entry::Notice { level: "err".into(), text: er.to_string() } });
+            }
+        });
+        Ok(())
+    }
+}
 
 impl talk::Talk for EngineTalk<'_> {
     fn sessions(&self) -> Vec<talk::SessionRef> {
@@ -2019,19 +2038,7 @@ impl talk::Talk for EngineTalk<'_> {
     }
 
     fn send(&mut self, session_id: &str, prompt: &str, mode: &str) -> Result<(), String> {
-        if self.0.is_busy(session_id) {
-            return Err("that session is already running".into());
-        }
-        let engine = self.0.clone();
-        let (sid, prompt, mode) = (session_id.to_string(), prompt.to_string(), mode.to_string());
-        // As the session view sends it: a failure that stops the turn starting is reported as
-        // an error notice, which the call then says.
-        spawn(async move {
-            if let Err(er) = engine.clone().send(sid.clone(), prompt, talk::engine_mode(&mode).to_string(), crate::engine::SendOpts::default()).await {
-                engine.emit(UiEvent::Entry { session_id: sid, entry: Entry::Notice { level: "err".into(), text: er.to_string() } });
-            }
-        });
-        Ok(())
+        self.start_turn(session_id, prompt, mode, crate::engine::SendOpts::default())
     }
 
     fn stop(&mut self, session_id: &str) {
