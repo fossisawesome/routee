@@ -1,6 +1,6 @@
 # routee
 
-A minimal, TUI-style desktop harness for AI coding. Built with Tauri 2, TypeScript and a Rust backend.
+A clean, minimal desktop harness for AI coding. Built with Tauri 2, TypeScript and a Rust backend.
 
 routee runs coding turns three ways, and one session can move between all of them:
 
@@ -29,6 +29,9 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     work (depth 0.75 and 0.9), and frontier needs broad work (breadth 0.55). A pick the scores don't
     back comes down a step, and the route line says "eased from …". `/xhigh`, `/max`, `/frontier` and
     the effort picker are never eased.
+  - The judge sees the last 12 messages of the session, each tagged with the model and effort that
+    answered it, and leans towards keeping the session on the model it already uses: a switch makes
+    the new model re-read the whole conversation.
 - **Model catalog.** Claude, Codex, opencode and API models compete on equal terms. Any enabled model
   that reaches the needed level can take a prompt. With "prefer free" on, free models with no token cap
   win whenever one is good enough. A free model running just under its level gets one notch more effort,
@@ -159,8 +162,11 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   end-to-end post-quantum TLS link. Speech runs on the PC
   (Whisper, Piper or Kokoro, downloaded from the phone tab). The app is in `android/`; it has
   been built but not yet tried on a real phone. See [docs/phone.md](docs/phone.md).
-- **Themes.** Five built in (ember, glacier, moss, paper, mono). Custom themes go in
-  `~/.routee/themes/<name>.toml` and reload when you save the file.
+- **Themes.** Six built in: nothing (the default), ember, glacier, moss, paper and mono. Custom themes
+  go in `~/.routee/themes/<name>.toml` and reload when you save the file. Keys: `bg`, `panel`,
+  `surface`, `border`, `fg`, `dim`, `accent`, `accent2`, `ok`, `warn`, `err`, `font`, `mono`,
+  `display`; any you leave out come from a default. A paired phone follows the desktop's theme; an
+  unpaired one uses nothing.
 
 ## Post-quantum TLS
 
