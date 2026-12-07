@@ -28,6 +28,7 @@ pub mod speech;
 pub mod talk;
 pub mod voice;
 pub mod store;
+pub mod theme;
 
 use crate::engine::{Engine, UiEvent};
 use crate::guard::{command_concern, Guard};
@@ -547,6 +548,7 @@ impl Phone {
             }
             gen
         };
+        self.push_theme(Some(&device_id));
         self.emit();
         self.clone().load_speech();
         let writer = spawn(async move {
@@ -1422,6 +1424,17 @@ impl Phone {
                 self.ringer.lock().unwrap().add(format!("clarify:{session_id}"), ring_item(RingReason::Clarify, &session_id, &title), None, now);
             }
             _ => {}
+        }
+    }
+
+    /// Sends the desktop theme to one connected phone, or to all of them (subscribed or not:
+    /// the call screen uses it too).
+    pub fn push_theme(&self, only: Option<&str>) {
+        let m = theme::message(&theme::resolve(&self.engine.cfg().theme));
+        for (id, c) in self.rt.lock().unwrap().conns.iter_mut() {
+            if only.is_none_or(|o| o == id) {
+                c.post(m.clone());
+            }
         }
     }
 
