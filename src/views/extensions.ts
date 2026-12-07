@@ -1,8 +1,9 @@
-// MCP servers and skills.
+// The Tools page: MCP servers, skills, the CLIs routee runs and opencode's options.
 import { api, type McpServer, type Skill } from "../api";
 import { clear, h, toast } from "../dom";
 import { store } from "../state";
 import { button, card, dot, empty, group, pageHeader, row, switchEl } from "../ui";
+import { field, toggle } from "./common";
 
 export class ExtensionsView {
   el = h("div", { class: "page" });
@@ -19,11 +20,35 @@ export class ExtensionsView {
     const top = this.el.scrollTop;
     clear(this.el);
     this.el.append(h("div", { class: "page-inner" },
-      pageHeader("MCP & Skills"),
+      pageHeader("Tools"),
       h("div", { class: "cols" },
         h("div", { class: "stack-lg" }, this.mcpListBox(), this.addMcpBox()),
-        h("div", { class: "stack-lg" }, this.skillsBox(), this.addSkillBox()))));
+        h("div", { class: "stack-lg" }, this.skillsBox(), this.addSkillBox())),
+      h("div", { class: "cols" }, this.cliBox(), this.opencodeBox())));
     this.el.scrollTop = top;
+  }
+
+  private cliBox() {
+    const cfg = store.config;
+    const t = store.tools;
+    const status = (name: string, path: string | null | undefined, version: string | null | undefined, missing: "err" | "idle") =>
+      row({ lead: dot(path ? "ok" : missing), label: name, detail: path ? path : missing === "err" ? "Not found" : "Not installed", trailing: path ? h("span", { class: "mono t-small" }, version ?? "found") : null, title: path ?? undefined });
+    return card("Command line tools",
+      group(
+        status("Claude Code", t?.claude_path, t?.claude_version, "err"),
+        status("opencode", t?.opencode_path, t?.opencode_version, "err"),
+        status("Codex", t?.codex_path, t?.codex_version, "idle")),
+      h("div", { class: "form" },
+        ...field("claude-path", "claude path", cfg.claude_path, (c, v) => (c.claude_path = v.trim() || "claude")),
+        ...field("oc-path", "opencode path", cfg.opencode_path, (c, v) => (c.opencode_path = v.trim() || "opencode")),
+        ...field("codex-path", "codex path", cfg.codex.path, (c, v) => (c.codex.path = v.trim() || "codex"))));
+  }
+
+  private opencodeBox() {
+    return card("opencode",
+      toggle("opencode on", (x) => x.opencode.enabled, (x, v) => (x.opencode.enabled = v)),
+      toggle("Claude may hand side tasks to opencode subagents", (x) => x.opencode.allow_subagent, (x, v) => (x.opencode.allow_subagent = v)),
+      toggle("Send effort as a model variant (#high)", (x) => x.opencode.use_variants, (x, v) => (x.opencode.use_variants = v)));
   }
 
   private addMcpBox() {
@@ -142,7 +167,7 @@ export class ExtensionsView {
           detail: h("span", { class: "clamp", title: s.description }, s.description),
           trailing: [
             h("span", { class: "t-small dim src-path", title: s.source }, s.source),
-            h("label", { class: "mini-switch", title: "Activate automatically when a session starts" }, h("span", null, "On start"),
+            h("label", { class: "mini-switch", title: "Activate automatically when a chat starts" }, h("span", null, "On start"),
               switchEl(auto.has(s.name), () => store.saveConfig((c) => {
                 const set = new Set(c.skills.autoload);
                 set.has(s.name) ? set.delete(s.name) : set.add(s.name);
@@ -150,7 +175,7 @@ export class ExtensionsView {
               }), `Activate ${s.name} on start`)),
           ],
         }))) : empty("No skills found", "Add one with the steps below."),
-      h("div", { class: "dim t-small" }, "On-start skills are activated on the first turn of every session."));
+      h("div", { class: "dim t-small" }, "On-start skills are activated on the first turn of every chat."));
   }
 
   private addSkillBox() {

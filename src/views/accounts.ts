@@ -1,4 +1,4 @@
-// Claude and Codex subscription accounts, failover policy, model APIs and tool paths.
+// Claude and Codex subscription accounts, failover policy, model APIs and the opencode key.
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, type AccountView, type ApiProvider, type CodexAccount, type CodexStatus, type ProviderStatus } from "../api";
 import { clear, h, kfmt, toast, until } from "../dom";
@@ -55,10 +55,9 @@ export class AccountsView {
           "Each account gets its own Claude config folder. Sign in opens a terminal there; run /login in it. routee never reads your credentials. ",
           "Usage is estimated from routee's own token counts; set a 5h budget to get a percentage and early switching.")),
 
-      h("div", { class: "cols" },
-        card("Failover",
+      card("Failover",
           toggle("Switch automatically when a limit is hit", (c) => c.failover.auto_switch, (c, v) => (c.failover.auto_switch = v)),
-          toggle("Carry session context to the next account", (c) => c.failover.carry_context, (c, v) => (c.failover.carry_context = v)),
+          toggle("Carry chat context to the next account", (c) => c.failover.carry_context, (c, v) => (c.failover.carry_context = v)),
           toggle("Continue on other models when every account is limited", (c) => c.failover.opencode_fallback, (c, v) => (c.failover.opencode_fallback = v)),
           toggle("Wait for a limit to reset when nothing else can take the turn", (c) => c.failover.wait_for_reset, (c, v) => (c.failover.wait_for_reset = v)),
           h("div", { class: "form" },
@@ -69,28 +68,13 @@ export class AccountsView {
               id: "order", class: "field", style: { width: "160px" },
               onchange: (e: Event) => store.saveConfig((c) => (c.failover.order = (e.target as HTMLSelectElement).value)),
             }, ...["priority", "round-robin", "least-used"].map((o) => h("option", { value: o, selected: cfg.failover.order === o ? "" : undefined }, o))))),
-        this.toolsBox()),
 
       this.codexBox(),
-      this.providersBox()));
+      this.providersBox(),
+      card("opencode",
+        h("div", { class: "form" },
+          ...field("oc-key", "API key (paid models)", cfg.opencode.api_key ?? "", (x, v) => (x.opencode.api_key = v.trim() || null), { type: "password", placeholder: "Or set OPENCODE_API_KEY" })))));
     this.el.scrollTop = top;
-  }
-
-  private toolsBox() {
-    const cfg = store.config;
-    const t = store.tools;
-    const status = (name: string, path: string | null | undefined, version: string | null | undefined, missing: "err" | "idle") =>
-      row({ lead: dot(path ? "ok" : missing), label: name, detail: path ? path : missing === "err" ? "Not found" : "Not installed", trailing: path ? h("span", { class: "mono t-small" }, version ?? "found") : null, title: path ?? undefined });
-    return card("Tools",
-      group(
-        status("Claude Code", t?.claude_path, t?.claude_version, "err"),
-        status("opencode", t?.opencode_path, t?.opencode_version, "err"),
-        status("Codex", t?.codex_path, t?.codex_version, "idle")),
-      h("div", { class: "form" },
-        ...field("claude-path", "claude path", cfg.claude_path, (c, v) => (c.claude_path = v.trim() || "claude")),
-        ...field("oc-path", "opencode path", cfg.opencode_path, (c, v) => (c.opencode_path = v.trim() || "opencode")),
-        ...field("codex-path", "codex path", cfg.codex.path, (c, v) => (c.codex.path = v.trim() || "codex"))),
-      h("div", { class: "dim t-small wrap-any" }, `Data folder: ${t?.routee_home ?? ""}`));
   }
 
   /** OpenAI's Codex CLI with one or more ChatGPT accounts, each signed in through Codex itself. */
@@ -179,7 +163,7 @@ export class AccountsView {
       h("div", { class: "dim t-small" },
         "routee runs the official Codex CLI (codex app-server) and never reads its credentials. Sign in opens ChatGPT's sign-in page in your browser, and Codex keeps the result in the account's own folder. ",
         "Codex asks routee before commands and edits: manual runs read-only and asks before edits, accept-edits takes edits inside the project, auto works sandboxed in the project and asks to go outside it, plan changes nothing. ",
-        "When an account hits its limit, the next one takes over with a summary of the session."));
+        "When an account hits its limit, the next one takes over with a summary of the chat."));
   }
 
   /** Model APIs that routee's own agent loop calls directly. */

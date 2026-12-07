@@ -214,9 +214,10 @@ function demo(): Fixture {
     { kind: "tool_result", tool_use_id: "t1", content: "tests/checkout.rs:41\ntests/checkout.rs:88\ntests/cart.rs:12", is_error: false },
     { kind: "tool_use", id: "t2", name: "Edit", input: { file_path: "tests/checkout.rs", old_string: "sleep(Duration::from_millis(200));", new_string: "mock.ready().await;" }, subagent: false },
     { kind: "tool_result", tool_use_id: "t2", content: "ok", is_error: false },
-    { kind: "assistant", text: "The test races the payment mock. I replaced the fixed sleep with a wait on the mock's ready signal.", provider: "claude" },
+    { kind: "assistant", text: "The test **races the payment mock**. I replaced the fixed `sleep` with a wait:\n\n- the mock signals when ready\n- the test awaits it\n\n```rust\nmock.ready().await;\n```\n\nSee the [tokio docs](https://docs.rs/tokio).", provider: "claude" },
     { kind: "turn_done", cost_usd: 0.042, input_tokens: 18200, output_tokens: 940, account: "work" },
   ], {
+    checkpoints: [{ entry: 0, commit: "a1", ts: t - 300 }],
     tasks: [
       { content: "Find the flaky wait", status: "completed" },
       { content: "Replace the sleep with a ready signal", status: "in_progress" },
@@ -385,6 +386,8 @@ function worst(): Fixture {
     const title = titles[i % titles.length];
     sessions.push(session(`w${i}`, title, i % 2 ? LONG_CWD : "D:/x", t - (i === 1 ? 59 : i * 9 * DAY), []));
   }
+  // A 200-character folder name, for the sidebar and the picker.
+  sessions.push(session("w-long", "x", `D:/work/${"very-long-folder-name-".repeat(9)}ok`, t - 120, []));
   sessions.push(session("wc1", "Paramètres de confidentialité et de sécurité: reformuler l'écran", "", t - 400 * DAY, [
     { kind: "user", text: "Paramètres de confidentialité et de sécurité", ts: t - 400 * DAY },
     { kind: "assistant", text: "Ok.", provider: "anthropic" },
@@ -555,7 +558,7 @@ function huge(): Fixture {
     tasks: Array.from({ length: 200 }, (_, i) => ({ content: `task ${i + 1}`, status: i < 50 ? "completed" : "pending" })),
     context_tokens: 198_000,
   })];
-  for (let i = 1; i < 500; i++) d.sessions.push(session(`h${i}`, `session ${i}`, "C:/Users/sam/projects/shop-api", t - i * 3600, []));
+  for (let i = 1; i < 500; i++) d.sessions.push(session(`h${i}`, `chat ${i}`, `C:/Users/sam/projects/${i % 50 ? "shop-api" : `service-${i}`}`, t - i * 3600, []));
   d.skills = Array.from({ length: 120 }, (_, i) => skill(`skill-${i + 1}`, "Does one thing well."));
   d.phone = phone({ devices: Array.from({ length: 30 }, (_, i) => ({ id: `d${i}`, name: `Phone ${i + 1}`, paired_at: t - i * DAY, last_seen: t - i * 3600, connected: i < 3, unlocked: false })) });
   d.design.canvas = {

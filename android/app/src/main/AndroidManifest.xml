@@ -41,7 +41,8 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -51,20 +52,6 @@
         <activity
             android:name=".ScanActivity"
             android:exported="false" />
-
-        <!-- Remote control (Remote.kt): never over the lock screen, so sending and approving
-             always happen on an unlocked phone. -->
-        <activity
-            android:name=".SessionsActivity"
-            android:exported="false" />
-        <activity
-            android:name=".SessionActivity"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
-        <activity
-            android:name=".ChatActivity"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
 
         <!-- The call screen: shows over the lock screen, but approving waits for an unlock. -->
         <activity

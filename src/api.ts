@@ -435,6 +435,7 @@ export type UiEvent =
   | { type: "permission"; request_id: string; session_id: string; tool_name: string; input: any }
   | { type: "permission_resolved"; request_id: string }
   | { type: "sessions" }
+  | { type: "reload"; session_id: string }
   | { type: "accounts" }
   | { type: "themes" }
   | { type: "design"; cwd: string }
@@ -467,8 +468,15 @@ export const api = {
   newSession: (cwd?: string) => invoke<Session>("new_session", { cwd: cwd ?? null }),
   /** Attaches a project folder to a session, or moves it to another one. */
   setSessionCwd: (id: string, cwd: string) => invoke<Session>("set_session_cwd", { id, cwd }),
+  /** Makes a new empty folder to work in, trusted, and returns its path. */
+  newScratchFolder: () => invoke<string>("new_scratch_folder"),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
-  rewindSession: (id: string, entry: number) => invoke<string>("rewind_session", { id, entry }),
+  /** Opens a link in the user's browser (https only). */
+  openLink: (url: string) => invoke<void>("open_link", { url }),
+  renameSession: (id: string, title: string) => invoke<void>("rename_session", { id, title }),
+  /** Back to before the prompt at `entry`. `ts` is that prompt's time, null when undoing a rewind. */
+  rewindSession: (id: string, entry: number, ts: number | null, conversation: boolean, code: boolean) =>
+    invoke<void>("rewind_session", { id, entry, ts, conversation, code }),
   isBusy: (id: string) => invoke<boolean>("is_busy", { id }),
   /** Runs the prompt, or queues it behind a running turn (resolves true when queued).
    * `model` and `effort` pin the pickers; leave them out to let the router pick. */

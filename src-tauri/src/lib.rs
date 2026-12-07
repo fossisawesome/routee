@@ -121,13 +121,23 @@ fn set_session_cwd(e: Eng, id: String, cwd: String) -> Res<store::Session> {
 }
 
 #[tauri::command]
+fn new_scratch_folder(e: Eng) -> Res<String> {
+    e.new_scratch_folder().map_err(err)
+}
+
+#[tauri::command]
 fn delete_session(e: Eng, id: String) -> Res<()> {
     e.delete_session(&id).map_err(err)
 }
 
 #[tauri::command]
-async fn rewind_session(e: Eng<'_>, id: String, entry: usize) -> Res<String> {
-    e.inner().clone().rewind(&id, entry).await.map_err(err)
+fn rename_session(e: Eng, id: String, title: String) -> Res<()> {
+    e.rename_session(&id, &title).map_err(err)
+}
+
+#[tauri::command]
+async fn rewind_session(e: Eng<'_>, id: String, entry: usize, ts: Option<i64>, conversation: bool, code: bool) -> Res<()> {
+    e.inner().clone().rewind(&id, entry, ts, conversation, code).await.map_err(err)
 }
 
 #[tauri::command]
@@ -729,6 +739,11 @@ fn untrust_folder(e: Eng, cwd: String) -> Res<Vec<String>> {
 }
 
 #[tauri::command]
+fn open_link(url: String) -> Res<()> {
+    codex::open_url(&url).then_some(()).ok_or_else(|| "routee only opens https links".to_string())
+}
+
+#[tauri::command]
 fn open_path(path: String) -> Res<()> {
     let p = std::path::PathBuf::from(&path);
     if !p.exists() {
@@ -928,7 +943,9 @@ pub fn run() {
             get_session,
             new_session,
             set_session_cwd,
+            new_scratch_folder,
             delete_session,
+            rename_session,
             is_busy,
             send_prompt,
             stop_turn,
@@ -982,6 +999,7 @@ pub fn run() {
             design_set_tokens,
             design_brief,
             open_path,
+            open_link,
             folder_trust,
             trust_folder,
             untrust_folder,

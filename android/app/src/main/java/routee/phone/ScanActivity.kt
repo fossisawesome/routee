@@ -78,7 +78,7 @@ class ScanActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        screen = Screen(this, "pair", live = false)
+        screen = Screen(this, "pair")
         if (!hasCamera()) askCamera.launch(Manifest.permission.CAMERA)
         show(Step.Scanning())
     }

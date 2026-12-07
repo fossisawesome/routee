@@ -11,6 +11,7 @@ import uniffi.routee_phone.EntryInfo
 import uniffi.routee_phone.Link
 import uniffi.routee_phone.LinkListener
 import uniffi.routee_phone.Message
+import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.RingInfo
 import uniffi.routee_phone.SessionInfo
@@ -35,6 +36,9 @@ import java.util.concurrent.CopyOnWriteArraySet
  */
 object Phone : LinkListener {
     private const val TAG = "routee"
+    /** What this app understands, so routee sends it. */
+    private val APP_FEATURES = 2u
+    private const val TRANSCRIPT_KEPT = 2000
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
 
@@ -76,24 +80,39 @@ object Phone : LinkListener {
         private set
     var folders: List<String> = emptyList()
         private set
+    /** routee has sent its chats since the app started. */
+    var listed = false
+        private set
     var pending: List<PendingInfo> = emptyList()
         private set
     /** Flagged approvals whose details were shown while unlocked ([looked]). */
     val pendingSeen = HashSet<String>()
+    /** The models routee offers. [pcNew] says this routee knows model choice, rename and delete. */
+    var models: List<ModelInfo> = emptyList()
+        private set
+    var pcNew = false
+        private set
     /** The session whose transcript is shown, and its entries. */
     var watching: String? = null
         private set
     val transcript = ArrayList<EntryInfo>()
+    /** There's nothing before the first entry held. */
+    var atStart = false
+        private set
+    private var loadingOlder = false
+    /** The end of the reply still being written there; empty when none. */
+    var live = ""
+        private set
     /** The text chat: (from you, text). */
     val chat = ArrayDeque<Pair<Boolean, String>>()
+    /** Gets [Message.Notify], [Message.Clear] and [Message.Ring], for the notifications. */
+    var notice: ((Message) -> Unit)? = null
     /** routee's answer to the latest request, for the screen that made it. */
     var lastDone: Message.Done? = null
         private set
     /** Screens showing remote state; routee pushes changes while there is one. */
     private var subscribers = 0
     private var nextReq = 1UL
-    /** A new session asked for from this request: open it when routee says it's made. */
-    var openWhenMade: ULong? = null
 
     private val watchers = CopyOnWriteArraySet<() -> Unit>()
     private var audio: CallAudio? = null
@@ -136,6 +155,7 @@ object Phone : LinkListener {
         link = l
         setStatus("connected")
         reportLock()
+        send(Message.Hello(APP_FEATURES))
         // A reconnect: ask for the lists and the open transcript again.
         main.post {
             if (subscribers > 0) send(Message.Subscribe(true))
@@ -198,6 +218,9 @@ object Phone : LinkListener {
             status = "routee is offline ($reason)"
             // routee forgets what was looked at when the link ends: look again after reconnecting.
             pendingSeen.clear()
+            pcNew = false
+            live = ""
+            loadingOlder = false
             if (callState != CallState.NONE) endCall("routee went offline", tellRoutee = false)
             changed()
             LinkService.linkEnded()
@@ -206,7 +229,11 @@ object Phone : LinkListener {
 
     private fun handle(m: Message) {
         when (m) {
-            is Message.Ring -> ring(m.callId, m.items)
+            is Message.Ring -> {
+                notice?.invoke(m)
+                ring(m.callId, m.items)
+            }
+            is Message.Notify, is Message.Clear -> notice?.invoke(m)
             is Message.Hangup -> if (m.callId == callId) endCall(m.reason, tellRoutee = false)
             is Message.Speak -> {
                 caption("routee: ${m.text}")
@@ -230,35 +257,53 @@ object Phone : LinkListener {
             }
             is Message.ApprovalResolved -> approvals.remove(m.requestId)
             is Message.Show -> shown = Shown(m.kind, m.title, m.body)
+            is Message.Catalog -> {
+                models = m.models
+                pcNew = true
+            }
             is Message.Sessions -> {
                 sessions = m.items
                 folders = m.folders
+                listed = true
             }
             is Message.Pending -> {
                 pending = m.items.map { it.copy(detail = visibleText(it.detail, "lookalike" in it.flags)) }
                 pendingSeen.retainAll(pending.map { it.requestId }.toSet())
             }
             is Message.Transcript -> if (m.sessionId == watching) {
-                if (m.reset) transcript.clear()
+                if (m.reset) {
+                    transcript.clear()
+                    live = ""
+                    atStart = false
+                    loadingOlder = false
+                }
                 val last = transcript.lastOrNull()?.n
                 transcript.addAll(m.entries.filter { last == null || it.n > last })
-                while (transcript.size > 300) transcript.removeAt(0)
+                while (transcript.size > TRANSCRIPT_KEPT) {
+                    transcript.removeAt(0)
+                    atStart = false
+                }
             }
+            is Message.Earlier -> if (m.sessionId == watching) {
+                loadingOlder = false
+                if (m.entries.isEmpty()) atStart = true
+                val first = transcript.firstOrNull()?.n
+                transcript.addAll(0, m.entries.filter { first == null || it.n < first })
+            }
+            // Only for the chat on screen: a switch can pass one still on the way.
+            is Message.Live -> if (m.sessionId == watching) live = m.text
             is Message.ChatReply -> addChat(false, m.text)
             // The desktop's theme: the open screens rebuild in it.
             is Message.Theme -> Palette.apply(m, app)
             is Message.Done -> {
                 lastDone = m
-                if (m.req == openWhenMade) {
-                    openWhenMade = null
-                    if (m.ok) m.sessionId?.let { opened?.invoke(it) }
-                }
                 if (!m.ok && m.req == chatReq) addChat(false, m.message)
             }
             // Sent by the phone, never received.
             is Message.Dial, is Message.Answer, is Message.LockState, is Message.Seen, is Message.Spoken,
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
-            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat -> {}
+            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat, is Message.Hello,
+            is Message.Older, is Message.Rename, is Message.Delete -> {}
         }
         changed()
     }
@@ -360,8 +405,6 @@ object Phone : LinkListener {
 
     // ----- remote control -----
 
-    /** Set by the sessions screen: opens a session routee just made for this phone. */
-    var opened: ((String) -> Unit)? = null
     private var chatReq = 0UL
 
     /** A remote screen opened (true) or closed (false). */
@@ -376,7 +419,41 @@ object Phone : LinkListener {
         if (id == watching) return
         watching = id
         transcript.clear()
+        live = ""
+        atStart = false
+        loadingOlder = false
         send(Message.Watch(id))
+        changed()
+    }
+
+    /** Asks for the page before the first entry held. Nothing happens while one is on the way. */
+    fun older() {
+        val id = watching ?: return
+        val first = transcript.firstOrNull() ?: return
+        if (!pcNew || atStart || loadingOlder || link == null || transcript.size >= TRANSCRIPT_KEPT) return
+        if (first.n == 0UL) {
+            atStart = true
+            changed()
+            return
+        }
+        loadingOlder = true
+        send(Message.Older(id, first.n))
+    }
+
+    /** Drops everything the forgotten PC sent. */
+    fun forgetLists() {
+        sessions = emptyList()
+        folders = emptyList()
+        listed = false
+        pending = emptyList()
+        pendingSeen.clear()
+        models = emptyList()
+        pcNew = false
+        watching = null
+        transcript.clear()
+        live = ""
+        chat.clear()
+        lastDone = null
         changed()
     }
 
@@ -388,14 +465,17 @@ object Phone : LinkListener {
         return req
     }
 
-    fun sendPrompt(sessionId: String, text: String, mode: String): ULong =
-        request { Message.SendPrompt(it, sessionId, text, mode) }
+    /** [model] and [effort] from [models]; null lets routee route. */
+    fun sendPrompt(sessionId: String, text: String, mode: String, model: String? = null, effort: String? = null): ULong =
+        request { Message.SendPrompt(it, sessionId, text, mode, model, effort) }
 
     fun stopTurn(sessionId: String): ULong = request { Message.StopTurn(it, sessionId) }
 
-    fun newSession(folder: String) {
-        openWhenMade = request { Message.NewSession(it, folder) }
-    }
+    fun newSession(folder: String): ULong = request { Message.NewSession(it, folder) }
+
+    fun rename(sessionId: String, title: String): ULong = request { Message.Rename(it, sessionId, title) }
+
+    fun delete(sessionId: String): ULong = request { Message.Delete(it, sessionId) }
 
     fun decide(requestId: String, allow: Boolean): ULong = request { Message.Decide(it, requestId, allow) }
 

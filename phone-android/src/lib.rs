@@ -209,6 +209,16 @@ pub struct SessionInfo {
     pub updated: i64,
     /// The assistant's own workspace, where jobs run.
     pub job: bool,
+    pub project: String,
+    pub status: String,
+}
+
+/// `proto::ModelItem`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ModelInfo {
+    pub id: String,
+    pub alias: String,
+    pub efforts: Vec<String>,
 }
 
 /// `proto::PendingItem`: one approval waiting. `flags` as in [`Message::Approval`].
@@ -254,15 +264,25 @@ pub enum Message {
     ApprovalResolved { request_id: String },
     /// `kind`: "reply", "diff", "sessions" or "notice".
     Show { call_id: String, kind: String, title: String, body: String },
+    Hello { app: u32 },
+    Catalog { models: Vec<ModelInfo> },
     Subscribe { on: bool },
     Sessions { items: Vec<SessionInfo>, folders: Vec<String> },
     Pending { items: Vec<PendingInfo> },
     Watch { session_id: Option<String> },
     Transcript { session_id: String, entries: Vec<EntryInfo>, reset: bool },
+    Older { session_id: String, before: u64 },
+    Earlier { session_id: String, entries: Vec<EntryInfo> },
+    Live { session_id: String, text: String },
+    /// `reason` as in [`RingInfo`].
+    Notify { reason: String, session_id: String, title: String },
+    Clear { session_id: String },
     /// `mode`: "plan", "default", "accept-edits" or "auto".
-    SendPrompt { req: u64, session_id: String, text: String, mode: String },
+    SendPrompt { req: u64, session_id: String, text: String, mode: String, model: Option<String>, effort: Option<String> },
     StopTurn { req: u64, session_id: String },
     NewSession { req: u64, folder: String },
+    Rename { req: u64, session_id: String, title: String },
+    Delete { req: u64, session_id: String },
     Decide { req: u64, request_id: String, allow: bool },
     Chat { req: u64, text: String },
     ChatReply { text: String },
@@ -315,11 +335,15 @@ impl From<Msg> for Message {
             Msg::Seen { request_id } => Message::Seen { request_id },
             Msg::ApprovalResolved { request_id } => Message::ApprovalResolved { request_id },
             Msg::Show { call_id, kind, title, body } => Message::Show { call_id, kind: name_of(&kind), title, body },
+            Msg::Hello { app } => Message::Hello { app },
+            Msg::Catalog { models } => Message::Catalog {
+                models: models.into_iter().map(|m| ModelInfo { id: m.id, alias: m.alias, efforts: m.efforts }).collect(),
+            },
             Msg::Subscribe { on } => Message::Subscribe { on },
             Msg::Sessions { items, folders } => Message::Sessions {
                 items: items
                     .into_iter()
-                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job })
+                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status })
                     .collect(),
                 folders,
             },
@@ -343,9 +367,19 @@ impl From<Msg> for Message {
                 entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
                 reset,
             },
-            Msg::SendPrompt { req, session_id, text, mode } => Message::SendPrompt { req, session_id, text, mode },
+            Msg::Older { session_id, before } => Message::Older { session_id, before },
+            Msg::Earlier { session_id, entries } => Message::Earlier {
+                session_id,
+                entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+            },
+            Msg::Live { session_id, text } => Message::Live { session_id, text },
+            Msg::Notify { reason, session_id, title } => Message::Notify { reason: name_of(&reason), session_id, title },
+            Msg::Clear { session_id } => Message::Clear { session_id },
+            Msg::SendPrompt { req, session_id, text, mode, model, effort } => Message::SendPrompt { req, session_id, text, mode, model, effort },
             Msg::StopTurn { req, session_id } => Message::StopTurn { req, session_id },
             Msg::NewSession { req, folder } => Message::NewSession { req, folder },
+            Msg::Rename { req, session_id, title } => Message::Rename { req, session_id, title },
+            Msg::Delete { req, session_id } => Message::Delete { req, session_id },
             Msg::Decide { req, request_id, allow } => Message::Decide { req, request_id, allow },
             Msg::Chat { req, text } => Message::Chat { req, text },
             Msg::ChatReply { text } => Message::ChatReply { text },
@@ -391,11 +425,15 @@ impl TryFrom<Message> for Msg {
             Message::Seen { request_id } => Msg::Seen { request_id },
             Message::ApprovalResolved { request_id } => Msg::ApprovalResolved { request_id },
             Message::Show { call_id, kind, title, body } => Msg::Show { call_id, kind: parse_name::<ShowKind>(&kind, "show kind")?, title, body },
+            Message::Hello { app } => Msg::Hello { app },
+            Message::Catalog { models } => Msg::Catalog {
+                models: models.into_iter().map(|m| proto::ModelItem { id: m.id, alias: m.alias, efforts: m.efforts }).collect(),
+            },
             Message::Subscribe { on } => Msg::Subscribe { on },
             Message::Sessions { items, folders } => Msg::Sessions {
                 items: items
                     .into_iter()
-                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job })
+                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status })
                     .collect(),
                 folders,
             },
@@ -421,9 +459,19 @@ impl TryFrom<Message> for Msg {
                 entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
                 reset,
             },
-            Message::SendPrompt { req, session_id, text, mode } => Msg::SendPrompt { req, session_id, text, mode },
+            Message::Older { session_id, before } => Msg::Older { session_id, before },
+            Message::Earlier { session_id, entries } => Msg::Earlier {
+                session_id,
+                entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+            },
+            Message::Live { session_id, text } => Msg::Live { session_id, text },
+            Message::Notify { reason, session_id, title } => Msg::Notify { reason: parse_name::<RingReason>(&reason, "ring reason")?, session_id, title },
+            Message::Clear { session_id } => Msg::Clear { session_id },
+            Message::SendPrompt { req, session_id, text, mode, model, effort } => Msg::SendPrompt { req, session_id, text, mode, model, effort },
             Message::StopTurn { req, session_id } => Msg::StopTurn { req, session_id },
             Message::NewSession { req, folder } => Msg::NewSession { req, folder },
+            Message::Rename { req, session_id, title } => Msg::Rename { req, session_id, title },
+            Message::Delete { req, session_id } => Msg::Delete { req, session_id },
             Message::Decide { req, request_id, allow } => Msg::Decide { req, request_id, allow },
             Message::Chat { req, text } => Msg::Chat { req, text },
             Message::ChatReply { text } => Msg::ChatReply { text },

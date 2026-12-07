@@ -8,17 +8,14 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
-import android.os.Build
 import android.os.SystemClock
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.PathInterpolator
 import android.widget.Button
 import android.widget.LinearLayout
@@ -37,7 +34,7 @@ import kotlin.math.roundToInt
  * routee's desktop look on the phone (src/styles.css): quiet surfaces with 12dp corners and
  * hairline borders, one accent colour, sans-serif text with monospace only for exact input,
  * and the dot-matrix face for numbers. Colours come from [Palette], which follows the desktop's
- * theme. The screens are built in code from these pieces; there are no layout files.
+ * theme. Only the pairing screen is built from these pieces; the rest is Compose (ui/).
  */
 object Motion {
     /** A strong ease-out: movement starts at once, so a press feels answered. */
@@ -77,10 +74,9 @@ private fun rounded(fill: Int, radius: Float, stroke: Int = 0, strokeColor: Int 
  * and a quiet status line. Draws edge to edge and keeps its content out of the system bars
  * (Android 15 forces edge to edge for apps targeting it).
  *
- * With [live] the screen rebuilds itself when routee sends a new theme; a screen in the middle
- * of a flow that can't be rebuilt (pairing) passes false and picks the theme up next time.
+ * Only pairing uses it now. It can't be rebuilt mid-flow, so a new theme applies next time.
  */
-internal class Screen(private val activity: Activity, section: String, live: Boolean = true) {
+internal class Screen(activity: Activity, section: String) {
     private val ctx: Context = activity
     val root = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
@@ -166,22 +162,9 @@ internal class Screen(private val activity: Activity, section: String, live: Boo
             status.setPadding(ctx.dp(20), ctx.dp(6), ctx.dp(20), ctx.dp(6) + max(bars.bottom, ime.bottom))
             insets
         }
-        if (live) {
-            val rebuild: () -> Unit = { if (!activity.isFinishing && !activity.isDestroyed) activity.recreate() }
-            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) { Palette.listeners.add(rebuild) }
-                override fun onViewDetachedFromWindow(v: View) { Palette.listeners.remove(rebuild) }
-            })
-        }
     }
 
     fun box(label: String): Card = Card(ctx, label).also { body.addBlock(it) }
-}
-
-/** A hairline across the full width, in the border colour. */
-internal fun rule(ctx: Context): View = View(ctx).apply {
-    setBackgroundColor(Palette.border)
-    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.hairline())
 }
 
 /** Adds a block with the desktop's spacing between cards. */
@@ -384,7 +367,7 @@ internal fun spinner(tick: Long): String = if (Motion.on()) arrayOf("·  ", "·�
 
 // ---------- buttons ----------
 
-internal enum class Look { PLAIN, PRIMARY, SOLID, DANGER, OK_SOLID, ERR_SOLID }
+internal enum class Look { PLAIN, PRIMARY, SOLID, DANGER }
 
 /**
  * A pill button (`.btn`). No ripple: a press darkens the face and scales to 0.97 in 120 ms
@@ -409,8 +392,6 @@ internal class PillButton(ctx: Context, label: String, look: Look) : TextView(ct
             Look.PLAIN -> Palette.fill to Palette.fg
             Look.PRIMARY, Look.SOLID -> Palette.accent to Palette.onAccent
             Look.DANGER -> Palette.fill to Palette.err
-            Look.OK_SOLID -> Palette.ok to Palette.on(Palette.ok)
-            Look.ERR_SOLID -> Palette.err to Palette.on(Palette.err)
         }
         val pill = context.dp(26).toFloat()
         val pressed = blend(fill, Palette.fg, 0.12f)
@@ -468,103 +449,12 @@ internal fun LinearLayout.half(label: String, look: Look, onClick: () -> Unit): 
         addView(it, lp)
     }
 
-/** A firm tick for call actions (answer, hang up), like the system dialer. */
-internal fun View.confirmTap() {
-    performHapticFeedback(
-        if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
-    )
-}
-
 /** Fades and lifts a block in once (state changes on the scan screen); not for repeated updates. */
 internal fun View.enter() {
     if (!Motion.on()) return
     alpha = 0f
     translationY = context.dp(8).toFloat()
     animate().alpha(1f).translationY(0f).setDuration(220).setInterpolator(Motion.easeOut).start()
-}
-
-// ---------- controls ----------
-
-/**
- * A pill switch (`.switch`): 51×31dp drawn, a 48dp touch target. The thumb slides with the
- * strong ease-out; with animations off it jumps.
- */
-internal class Switch(ctx: Context, on: Boolean, private val label: String, private val onChange: (Boolean) -> Unit) : View(ctx) {
-    var checked = on
-        private set
-    private var pos = if (on) 1f else 0f
-    private var anim: ValueAnimator? = null
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val trackW = ctx.dp(51).toFloat()
-    private val trackH = ctx.dp(31).toFloat()
-    private val r = RectF()
-
-    init {
-        isClickable = true
-        isFocusable = true
-        minimumWidth = ctx.dp(51)
-        minimumHeight = ctx.dp(48)
-        contentDescription = label
-        setOnClickListener { set(!checked, fromUser = true) }
-    }
-
-    fun set(on: Boolean, fromUser: Boolean = false) {
-        if (on == checked) return
-        checked = on
-        anim?.cancel()
-        val target = if (on) 1f else 0f
-        if (!Motion.on() || !isAttachedToWindow) {
-            pos = target
-            invalidate()
-        } else {
-            anim = ValueAnimator.ofFloat(pos, target).apply {
-                duration = 200
-                interpolator = Motion.easeOut
-                addUpdateListener { pos = it.animatedValue as Float; invalidate() }
-                start()
-            }
-        }
-        sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED)
-        if (fromUser) onChange(on)
-    }
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(
-            resolveSize(max(minimumWidth, trackW.roundToInt()), widthMeasureSpec),
-            resolveSize(minimumHeight, heightMeasureSpec),
-        )
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val left = width - trackW
-        val top = (height - trackH) / 2
-        r.set(left, top, left + trackW, top + trackH)
-        paint.color = blend(Palette.fill, Palette.accent, pos)
-        canvas.drawRoundRect(r, trackH / 2, trackH / 2, paint)
-        if (Palette.light && pos < 1f) {
-            // On light themes the off track and white thumb nearly match the surface: outline it.
-            val w = context.dp(1).toFloat()
-            ring.color = Palette.dim
-            ring.alpha = ((1f - pos) * 255).roundToInt()
-            ring.strokeWidth = w
-            r.inset(w / 2, w / 2)
-            canvas.drawRoundRect(r, trackH / 2 - w / 2, trackH / 2 - w / 2, ring)
-        }
-        val inset = context.dp(2).toFloat()
-        val d = trackH - inset * 2
-        val cx = left + inset + d / 2 + (trackW - inset * 2 - d) * pos
-        paint.color = blend(0xFFFFFFFF.toInt(), Palette.onAccent, pos)
-        canvas.drawCircle(cx, top + trackH / 2, d / 2, paint)
-    }
-
-    override fun getAccessibilityClassName(): CharSequence = android.widget.Switch::class.java.name
-
-    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
-        super.onInitializeAccessibilityNodeInfo(info)
-        info.isCheckable = true
-        info.isChecked = checked
-    }
 }
 
 /** A small status dot (`.dot`): "ok", "run" (pulses), "wait", "err" or "idle". */
@@ -628,120 +518,6 @@ internal class StatusDot(ctx: Context, state: String) : View(ctx) {
     }
 }
 
-/** A thin bar, or ten dots with [dots] (`.meter`, `.dots`). Any value above zero shows. */
-internal class Meter(ctx: Context, pct: Int, private val dots: Boolean = false, private val tone: Int? = null) : View(ctx) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    var pct: Int = pct
-        set(v) {
-            field = v.coerceIn(0, 100)
-            invalidate()
-        }
-
-    init {
-        minimumHeight = ctx.dp(if (dots) 6 else 4)
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        contentDescription = "$pct%"
-    }
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val w = if (dots) context.dp(10 * 6 + 9 * 3) else MeasureSpec.getSize(widthMeasureSpec)
-        setMeasuredDimension(resolveSize(w, widthMeasureSpec), resolveSize(minimumHeight, heightMeasureSpec))
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val on = tone ?: Palette.accent
-        val off = Palette.fill
-        if (dots) {
-            val n = if (pct > 0) max(1, (pct / 10f).roundToInt()) else 0
-            val d = context.dp(6).toFloat()
-            val step = d + context.dp(3)
-            for (i in 0 until 10) {
-                paint.color = if (i < n) on else off
-                canvas.drawCircle(d / 2 + i * step, height / 2f, d / 2, paint)
-            }
-        } else {
-            val h = height.toFloat()
-            paint.color = off
-            canvas.drawRoundRect(0f, 0f, width.toFloat(), h, h / 2, h / 2, paint)
-            if (pct > 0) {
-                paint.color = on
-                val w = max(h, width * pct / 100f)
-                canvas.drawRoundRect(0f, 0f, w, h, h / 2, h / 2, paint)
-            }
-        }
-    }
-}
-
-/**
- * One row of a grouped list (`.li`): an optional lead (a dot), a label with an optional dim
- * detail line, and an optional trailing control that never shrinks. Long text ellipsises.
- */
-internal fun ViewGroup.listRow(
-    label: CharSequence,
-    detail: CharSequence? = null,
-    lead: View? = null,
-    trailing: View? = null,
-    topDp: Int = 0,
-    onClick: (() -> Unit)? = null,
-): LinearLayout = LinearLayout(context).apply {
-    orientation = LinearLayout.HORIZONTAL
-    gravity = Gravity.CENTER_VERTICAL
-    minimumHeight = context.dp(52)
-    setPadding(0, context.dp(8), 0, context.dp(8))
-    if (lead != null) addView(lead, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = context.dp(12) })
-    val text = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    text.addView(TextView(context).apply {
-        this.text = label
-        textSize = 15f
-        typeface = Palette.sans
-        setTextColor(Palette.fg)
-        maxLines = 2
-        ellipsize = TextUtils.TruncateAt.END
-    })
-    if (!detail.isNullOrEmpty()) text.addView(TextView(context).apply {
-        this.text = detail
-        textSize = 13f
-        typeface = Palette.sans
-        setTextColor(Palette.dim)
-        maxLines = 2
-        ellipsize = TextUtils.TruncateAt.END
-    })
-    addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-    if (trailing != null) addView(trailing, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = context.dp(12) })
-    if (onClick != null) {
-        isClickable = true
-        isFocusable = true
-        background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), rounded(Palette.hl, context.dp(8).toFloat()))
-            addState(intArrayOf(), rounded(android.graphics.Color.TRANSPARENT, 0f))
-        }
-        setOnClickListener { onClick() }
-    }
-}.also {
-    val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-    lp.topMargin = context.dp(topDp)
-    addView(it, lp)
-}
-
-/** What you said, as a bubble on the right (`.bubble` in the desktop transcript). Selectable. */
-internal fun ViewGroup.bubble(text: CharSequence, topDp: Int = 12): TextView = TextView(context).apply {
-    this.text = text
-    textSize = 15f
-    typeface = Palette.sans
-    setTextColor(Palette.fg)
-    setLineSpacing(0f, 1.2f)
-    background = rounded(Palette.fill, context.dp(18).toFloat())
-    setPadding(context.dp(14), context.dp(9), context.dp(14), context.dp(9))
-    maxWidth = (resources.displayMetrics.widthPixels * 0.78f).roundToInt()
-    textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-    setTextIsSelectable(true)
-}.also {
-    val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-    lp.gravity = Gravity.END
-    lp.topMargin = context.dp(topDp)
-    addView(it, lp)
-}
-
 /** A status dot and a sentence, like "Connected" with a green dot (`.status-line`). Returns the text. */
 internal fun ViewGroup.statusLine(text: CharSequence, state: String, color: Int = Palette.fg, size: Float = 15f, topDp: Int = 0): TextView {
     val wrap = LinearLayout(context).apply {
@@ -760,48 +536,4 @@ internal fun ViewGroup.statusLine(text: CharSequence, state: String, color: Int 
     lp.topMargin = context.dp(topDp)
     addView(wrap, lp)
     return t
-}
-
-// ---------- input ----------
-
-/** A text field on a quiet fill with 12dp corners, like the desktop's prompt. [minLines] grows it for prompts. */
-internal fun ViewGroup.input(hint: String, minLines: Int = 1, topDp: Int = 10): android.widget.EditText =
-    android.widget.EditText(context).apply {
-        // A stable id (from the hint) lets Android keep a half-typed draft when a theme change
-        // rebuilds the screen.
-        id = (("input:" + hint).hashCode() and 0x00FFFFFF) or 1
-        this.hint = hint
-        setHintTextColor(Palette.dim)
-        setTextColor(Palette.fg)
-        textSize = 15f
-        typeface = Palette.sans
-        setMinLines(minLines)
-        maxLines = 8
-        gravity = Gravity.TOP or Gravity.START
-        inputType = android.text.InputType.TYPE_CLASS_TEXT or
-            android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(12))
-        background = rounded(Palette.fill, context.dp(12).toFloat())
-    }.also {
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.topMargin = context.dp(topDp)
-        addView(it, lp)
-    }
-
-/** A row you tap: the whole width, a rounded highlight on touch, like a list row on the desktop. */
-internal fun ViewGroup.row(topDp: Int = 0, onClick: () -> Unit): LinearLayout = LinearLayout(context).apply {
-    orientation = LinearLayout.VERTICAL
-    setPadding(context.dp(8), context.dp(10), context.dp(8), context.dp(10))
-    isClickable = true
-    isFocusable = true
-    background = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_pressed), rounded(Palette.hl, context.dp(8).toFloat()))
-        addState(intArrayOf(), rounded(android.graphics.Color.TRANSPARENT, 0f))
-    }
-    setOnClickListener { onClick() }
-}.also {
-    val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-    lp.topMargin = context.dp(topDp)
-    addView(it, lp)
 }

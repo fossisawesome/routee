@@ -70,6 +70,20 @@ pub struct SessionItem {
     pub updated: i64,
     /// The assistant's own workspace, where jobs run.
     pub job: bool,
+    /// The heading it goes under, named as on the desktop. Items of one project are adjacent.
+    #[serde(default)]
+    pub project: String,
+    /// "running", "waiting" (an approval), "question", "error" or "".
+    #[serde(default)]
+    pub status: String,
+}
+
+/// One model the app may pick, with the efforts it takes (lowest first).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelItem {
+    pub id: String,
+    pub alias: String,
+    pub efforts: Vec<String>,
 }
 
 /// One approval waiting, for the app's approvals list.
@@ -142,6 +156,11 @@ pub enum Msg {
     Show { call_id: String, kind: ShowKind, title: String, body: String },
 
     // ---- remote control, outside calls (docs/phone.md, "Remote control") ----
+    /// phone → routee: what the app understands. routee sends the messages added after the
+    /// first release (`Catalog` on) only to an app that says 2 or more.
+    Hello { app: u32 },
+    /// routee → phone: the models turned on, sent with the lists.
+    Catalog { models: Vec<ModelItem> },
     /// phone → routee: the app is open (`on`) and wants [`Msg::Sessions`] and [`Msg::Pending`]
     /// as they change, or is going to the background.
     Subscribe { on: bool },
@@ -154,13 +173,38 @@ pub enum Msg {
     /// routee → phone: entries of the watched session. `reset` replaces what's shown; otherwise
     /// they're added at the end.
     Transcript { session_id: String, entries: Vec<EntryItem>, reset: bool },
+    /// phone → routee: the entries before number `before`, to scroll back.
+    Older { session_id: String, before: u64 },
+    /// routee → phone: the answer, to go in front. Empty: there is nothing earlier.
+    Earlier { session_id: String, entries: Vec<EntryItem> },
+    /// routee → phone: the end of the watched session's reply that is still being written; the
+    /// whole of it each time, empty once its entry has arrived.
+    Live { session_id: String, text: String },
+    /// routee → phone: something to put in a notification. Never rings and never answers.
+    Notify { reason: RingReason, session_id: String, title: String },
+    /// routee → phone: that session's notification is out of date.
+    Clear { session_id: String },
     /// phone → routee: start a turn. `mode` is plan, default, accept-edits or auto. Needs the
     /// phone unlocked.
-    SendPrompt { req: u64, session_id: String, text: String, mode: String },
+    /// `model` is a [`ModelItem`] id and `effort` one of its efforts; None lets routee route.
+    SendPrompt {
+        req: u64,
+        session_id: String,
+        text: String,
+        mode: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+    },
     /// phone → routee: stop a session's running turn.
     StopTurn { req: u64, session_id: String },
     /// phone → routee: start a session in one of the offered folders. Needs the phone unlocked.
     NewSession { req: u64, folder: String },
+    /// phone → routee: name a session. Needs the phone unlocked.
+    Rename { req: u64, session_id: String, title: String },
+    /// phone → routee: delete a session that isn't running. Needs the phone unlocked.
+    Delete { req: u64, session_id: String },
     /// phone → routee: answer an approval with a tap. Approving needs the phone unlocked (and
     /// [`Msg::Seen`] first for a flagged one), is only ever once, and is refused for untrusted
     /// folders. Denying always works.
@@ -216,6 +260,13 @@ mod tests {
         assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"t":"watch","session_id":null}"#);
         let m = Msg::Subscribe { on: true };
         assert_eq!(serde_json::from_str::<Msg>(r#"{"t":"subscribe","on":true}"#).unwrap(), m);
+    }
+
+    #[test]
+    fn a_list_from_an_older_routee_still_parses() {
+        let j = r#"{"id":"s1","title":"t","folder":"f","cwd":"c","busy":false,"trusted":true,"updated":0,"job":false}"#;
+        let s: SessionItem = serde_json::from_str(j).unwrap();
+        assert_eq!((s.project.as_str(), s.status.as_str()), ("", ""));
     }
 
     fn theme() -> Msg {

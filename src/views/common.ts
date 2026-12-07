@@ -2,7 +2,7 @@
 import type { Config } from "../api";
 import { h } from "../dom";
 import { store } from "../state";
-import { button, switchEl, switchRow } from "../ui";
+import { button, switchRow } from "../ui";
 
 /** A switch bound to a config value, with its label and an optional hint. */
 export function toggle(label: string, get: (c: Config) => boolean, set: (c: Config, v: boolean) => void, hint?: string) {
@@ -59,18 +59,6 @@ export function finishThinking(live: HTMLElement, text: string) {
   const done = thinkingEl(text);
   if (live.dataset.touched === "open") done.setAttribute("open", "");
   live.replaceWith(done);
-}
-
-/** The composer switch that shows or hides the model's thinking (saved in config). */
-export function thinkingButton() {
-  const sw = switchEl(!!store.config?.show_thinking, (v) => store.saveConfig((c) => (c.show_thinking = v)), "Show thinking");
-  const wrap = h("label", {
-    class: "mini-switch",
-    title: "Show the model's thinking where it's given: Claude's thinking summaries and API models' reasoning",
-    onclick: (e: Event) => { if (e.target !== sw) { e.preventDefault(); sw.click(); } },
-  }, h("span", null, "Thinking"), sw);
-  store.on(() => sw.setAttribute("aria-checked", store.config?.show_thinking ? "true" : "false"));
-  return wrap;
 }
 
 export function header(title: string, back: () => void) {

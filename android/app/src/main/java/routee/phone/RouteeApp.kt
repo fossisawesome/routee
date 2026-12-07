@@ -8,6 +8,7 @@ class RouteeApp : Application() {
         // The theme routee sent last; "nothing" until a PC has sent one.
         Palette.load(this)
         Phone.init(this)
+        Phone.notice = { Notifier.handle(this, it) }
         CallService.register(this)
         // Paired already: keep the link up from the start, so routee can ring.
         if (SecureStore(this).load() != null) {

@@ -1,8 +1,9 @@
-// routee app shell: title bar with tabs, the active view, a status bar, the command palette
-// and approval prompts.
+// routee app shell: the sidebar, the active view (chat, design or settings), the command
+// palette and approval prompts.
 import { api, onEvent as subscribe, type UiEvent } from "./api";
-import { clear, h, kfmt, toast } from "./dom";
-import { button, icon, meter, type IconName } from "./ui";
+import { clear, h, toast } from "./dom";
+import type { SettingsPage } from "./projects";
+import { button } from "./ui";
 import { MODES, store } from "./state";
 import { applyTheme } from "./theme";
 import { AccountsView } from "./views/accounts";
@@ -11,87 +12,86 @@ import { ExtensionsView } from "./views/extensions";
 import { PhoneView } from "./views/phone";
 import { logRoute, RouterView } from "./views/router";
 import { SessionView } from "./views/session";
+import { AdvancedView, GeneralView } from "./views/prefs";
+import { SETTINGS_PAGES, SettingsView } from "./views/settings";
+import { Sidebar } from "./views/sidebar";
 import { ThemesView } from "./views/themes";
 
-type ViewId = "session" | "accounts" | "router" | "extensions" | "design" | "themes" | "phone";
-const TABS: { id: ViewId; label: string; key: string; icon: IconName }[] = [
-  { id: "session", label: "Sessions", key: "1", icon: "session" },
-  { id: "accounts", label: "Accounts", key: "2", icon: "accounts" },
-  { id: "router", label: "Router", key: "3", icon: "router" },
-  { id: "extensions", label: "MCP & Skills", key: "4", icon: "extensions" },
-  { id: "design", label: "Design", key: "5", icon: "design" },
-  { id: "themes", label: "Themes", key: "6", icon: "themes" },
-  { id: "phone", label: "Phone", key: "7", icon: "phone" },
-];
+type ViewId = "chat" | "design" | "settings";
 
-let active: ViewId = "session";
+let active: ViewId = "chat";
 const app = document.getElementById("app")!;
-const navList = h("nav", { class: "nav-list", "aria-label": "Views" });
-const navFoot = h("div", { class: "nav-foot" });
-const nav = h("aside", { class: "nav" });
 const mainEl = h("main");
 const lastPrompt = new Map<string, string>();
 /** The open dialog (approval or palette); global shortcuts wait while one is open. */
 let modal: HTMLDialogElement | null = null;
 
-const session = new SessionView((v) => show(v as ViewId));
-const views = {
-  session,
+const session = new SessionView(
+  (to) => (to === "design" ? show("design") : showSettings(to)),
+  (list, current) => sidebar.render(list, current),
+);
+const router = new RouterView();
+const phone = new PhoneView();
+const design = new DesignView(session, () => show("chat"));
+const settings = new SettingsView({
+  general: new GeneralView(),
+  appearance: new ThemesView(),
   accounts: new AccountsView(),
-  router: new RouterView(),
-  extensions: new ExtensionsView(),
-  design: new DesignView(session),
-  themes: new ThemesView(),
-  phone: new PhoneView(),
-};
+  models: router,
+  tools: new ExtensionsView(),
+  phone,
+  advanced: new AdvancedView(),
+});
+const sidebar = new Sidebar({
+  open: (id) => { show("chat"); session.open(id); },
+  newChat: (cwd) => newChat(cwd),
+  design: () => show("design"),
+  settings: (page) => showSettings(page),
+  hide: () => setHidden(true),
+});
 
-function show(id: ViewId) {
+function show(id: ViewId, page?: SettingsPage) {
+  // A field being typed in saves on blur; taking its view away must not lose it.
+  if (mainEl.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
   active = id;
+  sidebar.setOpen(false);
+  sidebar.setActive(id);
   clear(mainEl);
-  mainEl.appendChild(views[id].el);
-  views[id].show();
-  renderTabs();
-  if (id === "session") session.focus();
-}
-
-function renderTabs() {
-  clear(navList);
-  for (const t of TABS) {
-    navList.appendChild(h("button", {
-      class: "nav-item", "data-view": t.id, "aria-current": active === t.id ? "page" : undefined,
-      onclick: () => show(t.id), title: `${t.label} · Ctrl+${t.key}`,
-    }, icon(t.icon, 18), h("span", { class: "nav-label" }, t.label)));
+  if (id === "settings") {
+    mainEl.appendChild(settings.el);
+    settings.show(page);
+  } else if (id === "design") {
+    mainEl.appendChild(design.el);
+    design.show();
+  } else {
+    mainEl.appendChild(session.el);
+    session.show();
+    session.focus();
   }
 }
 
-const RAIL_KEY = "routee.nav";
-function setRail(on: boolean) {
-  nav.classList.toggle("rail", on);
-  localStorage.setItem(RAIL_KEY, on ? "rail" : "full");
+const showSettings = (page?: SettingsPage) => show("settings", page);
+
+function newChat(cwd?: string) {
+  show("chat");
+  session.newSession(cwd);
 }
 
-/** The quiet facts at the foot of the sidebar: account usage, then router, MCP and opencode. */
+// A hidden sidebar (and a narrow window) leaves a strip with the button that brings it back.
+const SIDE_KEY = "routee.side";
+function setHidden(on: boolean) {
+  document.body.classList.toggle("side-hidden", on);
+  localStorage.setItem(SIDE_KEY, on ? "hidden" : "shown");
+}
+function toggleSide() {
+  if (window.matchMedia("(max-width: 860px)").matches) sidebar.setOpen(!sidebar.isOpen);
+  else setHidden(false);
+}
+
 function renderChrome() {
   // Thinking already in a transcript is hidden, not removed, so turning it back on shows it again.
   document.body.classList.toggle("hide-thinking", !store.config.show_thinking);
-  clear(navFoot);
-  const a = store.activeAccount;
-  if (a) {
-    const limited = !!a.limited_until;
-    const pct = limited ? 100 : a.pct ?? 0;
-    navFoot.append(h("div", { class: "nav-acct", title: `${a.account.name} · ${a.account.plan}` },
-      h("div", { class: "nav-acct-top" }, h("span", { class: "ellipsis" }, a.account.name), h("span", { class: "dim" }, a.account.plan)),
-      meter(pct, { dots: true, tone: limited ? "err" : pct >= 85 ? "warn" : undefined, label: "Usage" }),
-      h("div", { class: "dim t-small" }, limited ? "Limited" : a.pct !== null ? `${a.pct}% of 5h window` : `${kfmt(a.window_tokens)} tokens`)));
-  }
-  const cfg = store.config;
-  const facts: [string, string, string][] = [
-    ["Router", cfg.router.enabled ? (cfg.router.judge_enabled ? "Judge" : "No judge") : "Off", cfg.router.enabled ? "" : "dim"],
-    ["MCP", String(cfg.mcp_servers.filter((x) => x.enabled).length), ""],
-    ["opencode", store.tools?.opencode_path ? "Ready" : "Missing", store.tools?.opencode_path ? "" : "dim"],
-  ];
-  if (cfg.optimize.enabled) facts.push(["Token saver", "On", "warn"]);
-  navFoot.append(h("dl", { class: "nav-facts" }, ...facts.map(([k, v, c]) => [h("dt", null, k), h("dd", { class: c }, v)])));
+  sidebar.renderNotices();
 }
 
 // ---------- approvals ----------
@@ -185,7 +185,7 @@ function closePermission(id: string) {
   if (i >= 0) queue.splice(i, 1);
   if (modal?.classList.contains("approve")) closeModal();
   showPermission();
-  if (!modal && active === "session") session.focus();
+  if (!modal && active === "chat") session.focus();
 }
 
 // ---------- command palette ----------
@@ -197,23 +197,26 @@ function openPalette() {
   if (dialogOpen()) return;
   type Cmd = { label: string; hint: string; group: string; run: () => void };
   const cmds: Cmd[] = [
-    ...TABS.map((t) => ({ group: "Go to", label: t.label, hint: `Ctrl ${t.key}`, run: () => show(t.id) })),
-    { group: "Actions", label: "New session", hint: "Ctrl N", run: () => { show("session"); session.newSession(); } },
+    { group: "Go to", label: "Chat", hint: "", run: () => show("chat") },
+    { group: "Go to", label: "Design", hint: "", run: () => show("design") },
+    { group: "Go to", label: "Settings", hint: "Ctrl ,", run: () => showSettings() },
+    ...SETTINGS_PAGES.map((p) => ({ group: "Go to", label: `Settings: ${p.label}`, hint: "", run: () => showSettings(p.id) })),
+    { group: "Actions", label: "New chat", hint: "Ctrl N", run: () => newChat() },
     { group: "Actions", label: "New window", hint: "Ctrl Shift N", run: () => api.newWindow().catch((e) => toast(String(e), "err")) },
     { group: "Actions", label: "Stop current turn", hint: "Esc", run: () => session.stop() },
     ...MODES.map((m) => ({ group: "Mode", label: `Mode: ${m.label}`, hint: "Shift Tab", run: () => store.setMode(m.id) })),
     ...store.themes.map((t) => ({ group: "Theme", label: `Theme: ${t.name}`, hint: "", run: async () => { applyTheme(t); await api.setTheme(t.name); store.config.theme = t.name; renderChrome(); } })),
-    { group: "Settings", label: "Toggle router", hint: "", run: () => store.saveConfig((c) => (c.router.enabled = !c.router.enabled)) },
-    { group: "Settings", label: "Toggle token saver", hint: "", run: () => store.saveConfig((c) => (c.optimize.enabled = !c.optimize.enabled)) },
-    { group: "Settings", label: "Toggle thinking", hint: "", run: () => store.saveConfig((c) => (c.show_thinking = !c.show_thinking)) },
+    { group: "Toggle", label: "Toggle router", hint: "", run: () => store.saveConfig((c) => (c.router.enabled = !c.router.enabled)) },
+    { group: "Toggle", label: "Toggle token saver", hint: "", run: () => store.saveConfig((c) => (c.optimize.enabled = !c.optimize.enabled)) },
+    { group: "Toggle", label: "Toggle thinking", hint: "", run: () => store.saveConfig((c) => (c.show_thinking = !c.show_thinking)) },
   ];
-  // Sessions arrive a moment later; they let you switch session from anywhere (and in a narrow window).
+  // Chats arrive a moment later; they let you switch chat from anywhere.
   api.listSessions().then((list) => {
-    for (const x of list.slice(0, 200)) cmds.push({ group: "Sessions", label: x.title || "Untitled", hint: "", run: () => { show("session"); session.open(x.id); } });
+    for (const x of list.slice(0, 200)) cmds.push({ group: "Chats", label: x.title || "Untitled", hint: "", run: () => { show("chat"); session.open(x.id); } });
     if (modal === d) render();
   }).catch(() => {});
   let sel = 0;
-  const input = h("input", { class: "pal-input", placeholder: "Search commands and sessions", "aria-label": "Command" });
+  const input = h("input", { class: "pal-input", placeholder: "Search commands and chats", "aria-label": "Command" });
   const list = h("div", { class: "pal-list", role: "listbox" });
   const filtered = () => {
     const q = input.value.toLowerCase().trim();
@@ -229,7 +232,7 @@ function openPalette() {
       list.appendChild(h("button", {
         class: "pal-item", role: "option", "aria-selected": i === sel ? "true" : "false",
         onclick: () => { closeModal(); c.run(); },
-      }, h("span", { class: "ellipsis", dir: c.group === "Sessions" ? "auto" : undefined }, c.label), h("span", { class: "spacer" }), c.hint ? h("kbd", { class: "kbd" }, c.hint) : null));
+      }, h("span", { class: "ellipsis", dir: c.group === "Chats" ? "auto" : undefined }, c.label), h("span", { class: "spacer" }), c.hint ? h("kbd", { class: "kbd" }, c.hint) : null));
     });
     if (!f.length) list.appendChild(h("div", { class: "pal-none" }, "No matches"));
     list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
@@ -272,21 +275,21 @@ function onEvent(e: UiEvent) {
       store.refreshThemes().then(() => applyTheme(store.themes.find((t) => t.name === store.config.theme)));
       return;
     case "design":
-      views.design.onEvent(e.cwd);
+      design.onEvent(e.cwd);
       return;
     case "phone":
-      views.phone.onEvent();
+      phone.onEvent();
       return;
     case "phone_line":
-      views.phone.onLine(e);
+      phone.onLine(e);
       return;
     case "config":
       api.getConfig().then((c) => {
         store.config = c;
         store.notify();
-        // Only engine changes (a re-rank) re-render: a save from the router tab itself would
+        // Only engine changes (a re-rank) re-render: a save from the Models page itself would
         // otherwise rebuild the form under the cursor.
-        if (active === "router" && e.summary) views.router.render();
+        if (active === "settings" && settings.page === "models" && e.summary) router.render();
         if (e.summary) toast(`catalog · ${e.summary}`, "ok");
       });
       return;
@@ -294,8 +297,8 @@ function onEvent(e: UiEvent) {
   if (e.type === "entry" && e.entry.kind === "user") lastPrompt.set(e.session_id, e.entry.text);
   if (e.type === "entry" && e.entry.kind === "route") logRoute(e.entry.decision, lastPrompt.get(e.session_id) ?? "");
   session.onEvent(e);
-  if (e.type === "busy" && e.session_id === session.current?.id) views.design.setBusy(e.busy);
-  if (e.type === "busy" && !e.busy) views.design.onEvent();
+  if (e.type === "busy" && e.session_id === session.current?.id) design.setBusy(e.busy);
+  if (e.type === "busy" && !e.busy) design.onEvent();
   if (e.type === "busy") renderChrome();
 }
 
@@ -304,14 +307,14 @@ document.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
   if (mod && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); api.newWindow().catch((er) => toast(String(er), "err")); return; }
-  if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); show("session"); session.newSession(); return; }
-  const tab = TABS.find((t) => t.key === e.key);
-  if (mod && tab) { e.preventDefault(); show(tab.id); return; }
+  if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); newChat(); return; }
+  if (mod && e.key === ",") { e.preventDefault(); showSettings(); return; }
   if (e.key === "Escape") {
-    if (active !== "session") show("session");
+    if (sidebar.isOpen) sidebar.setOpen(false);
+    else if (active !== "chat") show("chat");
     else session.stop();
   }
-  if (e.key === "Tab" && e.shiftKey && active === "session") { e.preventDefault(); store.cycleMode(); }
+  if (e.key === "Tab" && e.shiftKey && active === "chat") { e.preventDefault(); store.cycleMode(); }
 });
 
 async function boot() {
@@ -324,27 +327,23 @@ async function boot() {
     app.textContent = `routee failed to start: ${e}`;
     return;
   }
-  // Dev only: ?view=<id>&theme=<name> open a view in a theme, for screenshots.
+  // Dev only: ?view=chat|design|settings&page=<settings page>&theme=<name>, for screenshots.
   const devParams = import.meta.env.DEV ? new URLSearchParams(location.search) : null;
   const devTheme = devParams?.get("theme");
   applyTheme(store.themes.find((t) => t.name === (devTheme || store.config.theme)) ?? store.themes[0]);
-  nav.append(
-    h("div", { class: "nav-top" },
-      h("span", { class: "brand display" }, "routee"),
-      h("span", { class: "spacer" }),
-      button("", { kind: "plain", icon: "sidebar", title: "Collapse sidebar", onclick: () => setRail(!nav.classList.contains("rail")) })),
-    navList, h("div", { class: "spacer" }), navFoot);
-  setRail(localStorage.getItem(RAIL_KEY) === "rail");
-  app.append(nav, mainEl);
+  const strip = h("div", { class: "side-strip" }, button("", { kind: "plain", icon: "sidebar", title: "Show sidebar", onclick: toggleSide }));
+  const scrim = h("div", { class: "side-scrim", onclick: () => sidebar.setOpen(false) });
+  app.append(sidebar.el, scrim, strip, mainEl);
+  setHidden(localStorage.getItem(SIDE_KEY) === "hidden");
   store.on(renderChrome);
-  await api.listSessions().catch(() => []);
+  await session.refreshSessions().catch(() => {});
   renderChrome();
-  const devView = devParams?.get("view") as ViewId | null;
-  show(devView && TABS.some((t) => t.id === devView) ? devView : "session");
+  const devView = devParams?.get("view");
+  show(devView === "design" || devView === "settings" ? devView : "chat", (devParams?.get("page") as SettingsPage | null) ?? undefined);
   await subscribe(onEvent);
   // Prompts handed back from a queue while this window was in the background come back on focus.
   window.addEventListener("focus", () => {
-    if (active === "session") session.takeReturned();
+    if (active === "chat") session.takeReturned();
   });
   // Files dropped on the window attach to the next prompt of the view that's showing.
   // (Not in the browser dev mock, which has no real window.)
@@ -352,7 +351,7 @@ async function boot() {
     const { getCurrentWebview } = await import("@tauri-apps/api/webview");
     await getCurrentWebview().onDragDropEvent((ev) => {
       if (ev.payload.type !== "drop" || !ev.payload.paths.length) return;
-      if (active === "session") session.attach(ev.payload.paths);
+      if (active === "chat") session.attach(ev.payload.paths);
     }).catch((e) => console.warn("routee: no drag and drop:", e));
   }
 }

@@ -80,10 +80,14 @@ struct Conn {
     seen: HashSet<String>,
     /// The call in progress on this phone, if any.
     call: Option<Call>,
+    /// What the app said it understands (`Msg::Hello`); 1 until it does.
+    app: u32,
     /// The app is open and wants the sessions and approvals lists as they change.
     subscribed: bool,
     /// The session whose transcript the app shows, and how many of its entries it has.
     watching: Option<(String, usize)>,
+    /// The unfinished reply last sent for it, so it's only resent when it changes.
+    live_sent: String,
     /// The text chat with the assistant: a call without audio ([`Lane::Text`]).
     chat: Option<Call>,
     /// When the chat was last used; an idle one is closed (and its warm Claude with it).
@@ -198,6 +202,13 @@ pub struct Phone {
     lists_due: std::sync::atomic::AtomicBool,
     /// A push of new transcript entries to watching apps is scheduled.
     entries_due: std::sync::atomic::AtomicBool,
+    /// Each running session's reply so far, until its entry arrives.
+    live: Mutex<HashMap<String, String>>,
+    live_due: std::sync::atomic::AtomicBool,
+    /// Sessions whose running turn the app sent.
+    from_phone: Mutex<HashSet<String>>,
+    /// Approvals waiting that the app was told about: request → session.
+    asked: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Serialize)]
@@ -290,6 +301,10 @@ impl Phone {
             last_call: Mutex::new(None),
             lists_due: Default::default(),
             entries_due: Default::default(),
+            live: Default::default(),
+            live_due: Default::default(),
+            from_phone: Default::default(),
+            asked: Default::default(),
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         engine.set_event_tap(tx);
@@ -541,7 +556,7 @@ impl Phone {
             let mut rt = self.rt.lock().unwrap();
             rt.next_gen += 1;
             let gen = rt.next_gen;
-            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, subscribed: false, watching: None, chat: None, chat_used: Instant::now() };
+            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, app: 1, subscribed: false, watching: None, live_sent: String::new(), chat: None, chat_used: Instant::now() };
             // The same phone reconnecting replaces its old link.
             if let Some(old) = rt.conns.insert(device_id.clone(), conn) {
                 old.kill.notify_one();
@@ -787,9 +802,20 @@ impl Phone {
                     self.push_lists(Some(device_id));
                 }
             }
+            Msg::Hello { app } => {
+                if let Some(c) = self.rt.lock().unwrap().conns.get_mut(device_id) {
+                    c.app = app;
+                }
+            }
             Msg::Watch { session_id } => self.watch(device_id, session_id),
+            Msg::Older { session_id, before } => {
+                if let Some(s) = self.engine.session(&session_id).ok().filter(|s| !s.chat) {
+                    let entries = remote::entries_before(&s.entries, before as usize);
+                    self.send(device_id, Msg::Earlier { session_id, entries });
+                }
+            }
             Msg::Chat { req, text } => self.on_chat(device_id, req, text),
-            m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Decide { .. }) => {
+            m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Rename { .. } | Msg::Delete { .. } | Msg::Decide { .. }) => {
                 let reply = {
                     let rt = self.rt.lock().unwrap();
                     let Some(c) = rt.conns.get(device_id) else { return };
@@ -798,6 +824,9 @@ impl Phone {
                     let mut desk = RemoteDesk { engine: &self.engine, phone: self };
                     remote::handle(&m, &remote::Phone { unlocked, seen: &seen }, &mut desk)
                 };
+                if let (Msg::SendPrompt { session_id, .. }, Some(Msg::Done { ok: true, .. })) = (&m, &reply) {
+                    self.from_phone.lock().unwrap().insert(session_id.clone());
+                }
                 if let Some(r) = reply {
                     self.send(device_id, r);
                 }
@@ -1325,7 +1354,7 @@ impl Phone {
             if let Some(p) = &problem {
                 call.say(format!("{p} Until then, answer at the PC."), out);
             }
-            call.show(ShowKind::Sessions, "recent sessions", &sessions.join("\n"), out);
+            call.show(ShowKind::Sessions, "recent chats", &sessions.join("\n"), out);
             for (_, info) in approvals {
                 call.add_approval(info, out);
             }
@@ -1342,7 +1371,25 @@ impl Phone {
         }
         match &ev {
             UiEvent::Sessions | UiEvent::Busy { .. } | UiEvent::Trust | UiEvent::PermissionResolved { .. } => self.push_lists_soon(),
-            UiEvent::Entry { .. } => self.push_entries_soon(),
+            UiEvent::Entry { session_id, .. } => {
+                // The entry replaces what was streaming; push_entries sends both, in order.
+                self.live.lock().unwrap().remove(session_id);
+                self.push_entries_soon();
+            }
+            UiEvent::Delta { session_id, text } => {
+                let mut live = self.live.lock().unwrap();
+                let buf = live.entry(session_id.clone()).or_default();
+                buf.push_str(text);
+                // Only the end is ever sent.
+                if buf.len() > remote::LIVE_CHARS * 8 {
+                    let cut = buf.len() - remote::LIVE_CHARS * 4;
+                    let cut = (cut..buf.len()).find(|i| buf.is_char_boundary(*i)).unwrap_or(0);
+                    buf.drain(..cut);
+                }
+                drop(live);
+                self.push_live_soon();
+            }
+            UiEvent::Reload { session_id } => self.rewatch(session_id),
             _ => {}
         }
         let now = Instant::now();
@@ -1350,7 +1397,10 @@ impl Phone {
             UiEvent::Permission { request_id, session_id, tool_name, input } => {
                 let title = format!("{tool_name} · {}", self.session_title(&session_id));
                 let info = ApprovalInfo { request_id: request_id.clone(), tool_name, input };
-                self.ringer.lock().unwrap().add(request_id, ring_item(RingReason::Approval, &session_id, &title), Some(info.clone()), now);
+                self.ringer.lock().unwrap().add(request_id.clone(), ring_item(RingReason::Approval, &session_id, &title), Some(info.clone()), now);
+                self.asked.lock().unwrap().insert(request_id, session_id.clone());
+                let from_phone = self.from_phone.lock().unwrap().contains(&session_id);
+                self.notify(RingReason::Approval, &session_id, from_phone);
                 // Asked straight away on a call already in progress.
                 for id in self.calls() {
                     self.with_call(&id, |call, _, out| call.add_approval(info.clone(), out));
@@ -1359,6 +1409,13 @@ impl Phone {
             }
             UiEvent::PermissionResolved { request_id } => {
                 self.ringer.lock().unwrap().remove(&request_id);
+                let answered = {
+                    let mut asked = self.asked.lock().unwrap();
+                    asked.remove(&request_id).filter(|s| !asked.values().any(|other| other == s))
+                };
+                if let Some(session_id) = answered {
+                    self.clear_notice(&session_id);
+                }
                 self.broadcast(Msg::ApprovalResolved { request_id: request_id.clone() }, None);
                 for id in self.calls() {
                     self.with_call(&id, |call, _, out| call.resolved_elsewhere(&request_id, out));
@@ -1367,9 +1424,13 @@ impl Phone {
             UiEvent::Busy { session_id, busy: true } => {
                 self.turns.lock().unwrap().insert(session_id.clone(), TurnFlags::default());
                 self.ringer.lock().unwrap().session_restarted(&session_id);
+                self.clear_notice(&session_id);
             }
             UiEvent::Busy { session_id, busy: false } => {
+                self.live.lock().unwrap().remove(&session_id);
+                self.push_live_soon();
                 let flags = self.turns.lock().unwrap().remove(&session_id).unwrap_or_default();
+                let from_phone = self.from_phone.lock().unwrap().remove(&session_id);
                 let chat = self.engine.session(&session_id).map(|s| s.chat).unwrap_or(false);
                 // A call or chat that sent this turn hears how it went, instead of a ring.
                 let following = self.following(&session_id);
@@ -1394,6 +1455,7 @@ impl Phone {
                 } else {
                     RingReason::TurnFinished
                 };
+                self.notify(reason, &session_id, from_phone);
                 let title = self.session_title(&session_id);
                 let item = ring_item(reason, &session_id, &title);
                 let mut ringer = self.ringer.lock().unwrap();
@@ -1411,7 +1473,10 @@ impl Phone {
                     t.failed = true;
                 } else {
                     drop(turns);
-                    self.ringer.lock().unwrap().mark_failed(&session_id, now, Duration::from_secs(10));
+                    let corrected = self.ringer.lock().unwrap().mark_failed(&session_id, now, Duration::from_secs(10));
+                    if corrected {
+                        self.notify(RingReason::TurnFailed, &session_id, false);
+                    }
                     // A prompt from a call that never started (busy, refused…): say why.
                     for (id, lane) in self.following(&session_id) {
                         self.with_lane(&id, lane, |call, _, out| call.turn_done(&session_id, &format!("That failed: {}", clip_words(&text, 30)), "", out));
@@ -1420,10 +1485,39 @@ impl Phone {
             }
             UiEvent::Entry { session_id, entry: Entry::Clarify { .. } } => {
                 self.turns.lock().unwrap().entry(session_id.clone()).or_default().clarify = true;
+                let from_phone = self.from_phone.lock().unwrap().contains(&session_id);
+                self.notify(RingReason::Clarify, &session_id, from_phone);
                 let title = self.session_title(&session_id);
                 self.ringer.lock().unwrap().add(format!("clarify:{session_id}"), ring_item(RingReason::Clarify, &session_id, &title), None, now);
             }
             _ => {}
+        }
+    }
+
+    /// A notification for the app, when it's worth one ([`remote::should_notify`]). Not for the
+    /// assistant's hidden chats, nor to a phone on a call, which hears it.
+    fn notify(&self, reason: RingReason, session_id: &str, from_phone: bool) {
+        let idle = if idle::locked() { Some(Duration::MAX) } else { idle::idle() };
+        if !remote::should_notify(from_phone, idle) {
+            return;
+        }
+        let Ok(s) = self.engine.session(session_id) else { return };
+        if s.chat {
+            return;
+        }
+        let m = Msg::Notify { reason, session_id: s.id, title: crate::store::clip(&s.title, 120) };
+        for c in self.rt.lock().unwrap().conns.values_mut() {
+            if c.app >= 2 && c.call.is_none() {
+                c.post(m.clone());
+            }
+        }
+    }
+
+    fn clear_notice(&self, session_id: &str) {
+        for c in self.rt.lock().unwrap().conns.values_mut() {
+            if c.app >= 2 {
+                c.post(Msg::Clear { session_id: session_id.into() });
+            }
         }
     }
 
@@ -1443,8 +1537,12 @@ impl Phone {
         let desk = RemoteDesk { engine: &self.engine, phone: self };
         let sessions = Msg::Sessions { items: remote::Desk::sessions(&desk), folders: remote::Desk::folders(&desk) };
         let pending = Msg::Pending { items: remote::Desk::pending(&desk) };
+        let catalog = Msg::Catalog { models: remote::Desk::models(&desk) };
         for (id, c) in self.rt.lock().unwrap().conns.iter_mut() {
             if c.subscribed && only.is_none_or(|o| o == id) {
+                if c.app >= 2 {
+                    c.post(catalog.clone());
+                }
                 c.post(sessions.clone());
                 c.post(pending.clone());
             }
@@ -1478,6 +1576,55 @@ impl Phone {
         });
     }
 
+    fn push_live_soon(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.live_due.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.clone();
+        spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            me.live_due.store(false, Ordering::SeqCst);
+            // An entry on its way sends this itself, after it.
+            if !me.entries_due.load(Ordering::SeqCst) {
+                me.push_live();
+            }
+        });
+    }
+
+    /// The unfinished reply of each watched session, to the apps watching it.
+    fn push_live(&self) {
+        let live = self.live.lock().unwrap();
+        for c in self.rt.lock().unwrap().conns.values_mut() {
+            if c.app < 2 {
+                continue;
+            }
+            let Some((sid, _)) = &c.watching else { continue };
+            let text = live.get(sid).map(|t| remote::live_tail(t)).unwrap_or_default();
+            if text != c.live_sent {
+                let session_id = sid.clone();
+                c.live_sent = text.clone();
+                c.post(Msg::Live { session_id, text });
+            }
+        }
+    }
+
+    /// Entries were removed (a rewind): the apps watching that session get it afresh.
+    fn rewatch(&self, session_id: &str) {
+        let devices: Vec<String> = self
+            .rt
+            .lock()
+            .unwrap()
+            .conns
+            .iter()
+            .filter(|(_, c)| c.watching.as_ref().is_some_and(|(s, _)| s == session_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for device in devices {
+            self.watch(&device, Some(session_id.to_string()));
+        }
+    }
+
     /// New entries of the watched sessions, to the apps watching them.
     fn push_entries(&self) {
         let watching: Vec<(String, String, usize)> = self
@@ -1503,6 +1650,7 @@ impl Phone {
                 }
             }
         }
+        self.push_live();
     }
 
     /// The app opened a session (or closed it, with None): send its recent entries.
@@ -1513,10 +1661,13 @@ impl Phone {
         match found {
             Some(s) => {
                 c.watching = Some((s.id.clone(), s.entries.len()));
+                c.live_sent.clear();
                 c.post(Msg::Transcript { session_id: s.id.clone(), entries: remote::entries_from(&s.entries, 0), reset: true });
             }
             None => c.watching = None,
         }
+        drop(rt);
+        self.push_live();
     }
 
     /// The calls and chats waiting on a turn of `session_id`.
@@ -1540,7 +1691,7 @@ impl Phone {
     }
 
     fn session_title(&self, session_id: &str) -> String {
-        self.engine.session(session_id).map(|s| s.title).unwrap_or_else(|_| "a session".into())
+        self.engine.session(session_id).map(|s| s.title).unwrap_or_else(|_| "a chat".into())
     }
 
     fn tick(&self) {
@@ -1873,9 +2024,12 @@ impl remote::Desk for RemoteDesk<'_> {
     fn sessions(&self) -> Vec<routee_phone_core::proto::SessionItem> {
         let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat).collect();
         list.sort_by(|a, b| b.updated.cmp(&a.updated));
-        list.into_iter()
-            .take(60)
+        let items = list
+            .into_iter()
+            .take(150)
             .map(|s| routee_phone_core::proto::SessionItem {
+                project: String::new(),
+                status: self.engine.live_status(&s.id).map(String::from).unwrap_or(s.status),
                 busy: self.engine.is_busy(&s.id),
                 trusted: self.engine.is_trusted(&s.cwd),
                 folder: talk::folder_of(&s.cwd),
@@ -1884,6 +2038,22 @@ impl remote::Desk for RemoteDesk<'_> {
                 title: s.title,
                 cwd: s.cwd,
                 updated: s.updated,
+            })
+            .collect();
+        remote::by_project(items)
+    }
+
+    fn models(&self) -> Vec<routee_phone_core::proto::ModelItem> {
+        self.engine
+            .cfg()
+            .router
+            .catalog
+            .iter()
+            .filter(|m| m.enabled)
+            .map(|m| routee_phone_core::proto::ModelItem {
+                id: m.id.clone(),
+                alias: m.alias.clone(),
+                efforts: m.effort_options().into_iter().map(|e| e.as_str().to_string()).collect(),
             })
             .collect()
     }
@@ -1920,13 +2090,22 @@ impl remote::Desk for RemoteDesk<'_> {
         self.engine.new_session(cwd.to_string()).map(|s| s.id).map_err(|e| e.to_string())
     }
 
-    fn send(&mut self, session_id: &str, text: &str, mode: &str) -> Result<(), String> {
+    fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<crate::router::Effort>) -> Result<(), String> {
         // The mode is already the engine's; EngineTalk maps only "default".
-        talk::Talk::send(&mut EngineTalk(self.engine), session_id, text, mode)
+        let opts = crate::engine::SendOpts { pin: model.map(String::from), effort, ..Default::default() };
+        EngineTalk(self.engine).start_turn(session_id, text, mode, opts)
     }
 
     fn stop(&mut self, session_id: &str) {
         talk::Talk::stop(&mut EngineTalk(self.engine), session_id)
+    }
+
+    fn rename(&mut self, session_id: &str, title: &str) -> Result<(), String> {
+        self.engine.rename_session(session_id, title).map_err(|e| e.to_string())
+    }
+
+    fn delete(&mut self, session_id: &str) -> Result<(), String> {
+        self.engine.delete_session(session_id).map_err(|e| e.to_string())
     }
 
     fn decide(&mut self, request_id: &str, allow: bool) -> Resolved {
@@ -1940,6 +2119,24 @@ const LONG_TURN: Duration = Duration::from_secs(45);
 
 /// routee's side of [`talk::Talk`].
 struct EngineTalk<'a>(&'a Arc<Engine>);
+
+impl EngineTalk<'_> {
+    fn start_turn(&self, session_id: &str, prompt: &str, mode: &str, opts: crate::engine::SendOpts) -> Result<(), String> {
+        if self.0.is_busy(session_id) {
+            return Err("that chat is already running".into());
+        }
+        let engine = self.0.clone();
+        let (sid, prompt, mode) = (session_id.to_string(), prompt.to_string(), mode.to_string());
+        // As the session view sends it: a failure that stops the turn starting is reported as
+        // an error notice, which the call then says.
+        spawn(async move {
+            if let Err(er) = engine.clone().send(sid.clone(), prompt, talk::engine_mode(&mode).to_string(), opts).await {
+                engine.emit(UiEvent::Entry { session_id: sid, entry: Entry::Notice { level: "err".into(), text: er.to_string() } });
+            }
+        });
+        Ok(())
+    }
+}
 
 impl talk::Talk for EngineTalk<'_> {
     fn sessions(&self) -> Vec<talk::SessionRef> {
@@ -1972,19 +2169,7 @@ impl talk::Talk for EngineTalk<'_> {
     }
 
     fn send(&mut self, session_id: &str, prompt: &str, mode: &str) -> Result<(), String> {
-        if self.0.is_busy(session_id) {
-            return Err("that session is already running".into());
-        }
-        let engine = self.0.clone();
-        let (sid, prompt, mode) = (session_id.to_string(), prompt.to_string(), mode.to_string());
-        // As the session view sends it: a failure that stops the turn starting is reported as
-        // an error notice, which the call then says.
-        spawn(async move {
-            if let Err(er) = engine.clone().send(sid.clone(), prompt, talk::engine_mode(&mode).to_string(), crate::engine::SendOpts::default()).await {
-                engine.emit(UiEvent::Entry { session_id: sid, entry: Entry::Notice { level: "err".into(), text: er.to_string() } });
-            }
-        });
-        Ok(())
+        self.start_turn(session_id, prompt, mode, crate::engine::SendOpts::default())
     }
 
     fn stop(&mut self, session_id: &str) {
