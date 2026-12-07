@@ -1,4 +1,5 @@
 import type { Theme } from "./api";
+import { derived } from "./colour";
 
 const KEYS: (keyof Theme)[] = ["bg", "panel", "border", "fg", "dim", "accent", "accent2", "ok", "warn", "err", "surface", "font", "mono", "display"];
 
@@ -7,6 +8,7 @@ export function applyTheme(t: Theme | undefined) {
   if (!t) return;
   const root = document.documentElement.style;
   for (const k of KEYS) root.setProperty(`--${k}`, String(t[k]));
+  for (const [k, v] of Object.entries(derived(t))) root.setProperty(k, v);
   document.documentElement.style.colorScheme = isLight(t.bg) ? "light" : "dark";
 }
 

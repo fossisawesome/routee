@@ -136,6 +136,8 @@ function closeModal() {
   moreEl = null;
   d.close();
   d.remove();
+  // An approval that arrived while another dialog (the palette) was open shows now.
+  if (queue.length) showPermission();
 }
 
 function showPermission() {
@@ -163,6 +165,8 @@ function showPermission() {
   d.addEventListener("cancel", (e) => e.preventDefault());
   d.addEventListener("keydown", (e) => {
     e.stopPropagation();
+    // Ctrl+A selects the command text; a held key must not run on into the next approval.
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
     const pick = e.key === "y" ? [true, false] : e.key === "a" ? [true, true] : e.key === "n" || e.key === "Escape" ? [false, false] : null;
     if (!pick) return;
     // Answering refocuses the prompt; without this the key would be typed into it.

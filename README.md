@@ -29,9 +29,9 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     work (depth 0.75 and 0.9), and frontier needs broad work (breadth 0.55). A pick the scores don't
     back comes down a step, and the route line says "eased from …". `/xhigh`, `/max`, `/frontier` and
     the effort picker are never eased.
-  - The judge sees the last 12 messages of the session, each tagged with the model and effort that
-    answered it, and leans towards keeping the session on the model it already uses: a switch makes
-    the new model re-read the whole conversation.
+  - The judge sees the last 12 messages of the session, with each prompt tagged with the model and
+    effort that answered it, and leans towards keeping the session on the model it already uses: a
+    switch makes the new model re-read the whole conversation.
 - **Model catalog.** Claude, Codex, opencode and API models compete on equal terms. Any enabled model
   that reaches the needed level can take a prompt. With "prefer free" on, free models with no token cap
   win whenever one is good enough. A free model running just under its level gets one notch more effort,

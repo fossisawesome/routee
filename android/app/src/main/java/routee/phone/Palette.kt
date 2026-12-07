@@ -42,8 +42,10 @@ object Palette {
     val hl: Int get() = blend(bg, fg, 0.06f)
     /** Quiet fills (secondary buttons, fields): the foreground at 10% over the background. */
     val fill: Int get() = blend(bg, fg, 0.10f)
-    /** Text on an accent-coloured surface. */
-    val onAccent: Int get() = if (luma(accent) > 0.6) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+    /** Text on an accent-coloured surface: black or white, whichever has more contrast (as on the desktop). */
+    val onAccent: Int get() = if (lum(accent) > 0.179) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+    /** True for light themes such as paper, where off switches get an outline to stay visible. */
+    val light: Boolean get() = lum(bg) > 0.4
 
     val sans: Typeface = Typeface.DEFAULT
     val sansBold: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -118,8 +120,14 @@ object Palette {
 
     private fun hex(c: Int) = String.format("#%06x", c and 0xFFFFFF)
 
-    private fun luma(c: Int): Double =
-        (0.2126 * ((c shr 16) and 0xFF) + 0.7152 * ((c shr 8) and 0xFF) + 0.0722 * (c and 0xFF)) / 255.0
+    /** WCAG relative luminance. */
+    private fun lum(c: Int): Double {
+        fun ch(shift: Int): Double {
+            val s = ((c shr shift) and 0xFF) / 255.0
+            return if (s <= 0.03928) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+    }
 }
 
 /** [a] moved [t] of the way towards [b], opaque. */

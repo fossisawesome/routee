@@ -493,6 +493,7 @@ internal class Switch(ctx: Context, on: Boolean, private val label: String, priv
     private var pos = if (on) 1f else 0f
     private var anim: ValueAnimator? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val trackW = ctx.dp(51).toFloat()
     private val trackH = ctx.dp(31).toFloat()
     private val r = RectF()
@@ -539,10 +540,19 @@ internal class Switch(ctx: Context, on: Boolean, private val label: String, priv
         r.set(left, top, left + trackW, top + trackH)
         paint.color = blend(Palette.fill, Palette.accent, pos)
         canvas.drawRoundRect(r, trackH / 2, trackH / 2, paint)
+        if (Palette.light && pos < 1f) {
+            // On light themes the off track and white thumb nearly match the surface: outline it.
+            val w = context.dp(1).toFloat()
+            ring.color = Palette.dim
+            ring.alpha = ((1f - pos) * 255).roundToInt()
+            ring.strokeWidth = w
+            r.inset(w / 2, w / 2)
+            canvas.drawRoundRect(r, trackH / 2 - w / 2, trackH / 2 - w / 2, ring)
+        }
         val inset = context.dp(2).toFloat()
         val d = trackH - inset * 2
         val cx = left + inset + d / 2 + (trackW - inset * 2 - d) * pos
-        paint.color = 0xFFFFFFFF.toInt()
+        paint.color = blend(0xFFFFFFFF.toInt(), Palette.onAccent, pos)
         canvas.drawCircle(cx, top + trackH / 2, d / 2, paint)
     }
 

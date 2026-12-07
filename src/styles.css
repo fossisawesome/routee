@@ -31,6 +31,7 @@
   --fill-strong: color-mix(in srgb, var(--fg) 16%, transparent);
   --sep: var(--border);
   --on-accent: #ffffff;
+  --switch-ring: transparent;
   --shadow: 0 12px 32px rgb(0 0 0 / 0.28), 0 2px 6px rgb(0 0 0 / 0.18);
 
   /* Shape and motion */
@@ -117,14 +118,15 @@ code, pre, kbd, .mono { font-family: var(--mono); font-size: 12px; }
 
 .switch {
   position: relative; flex: 0 0 auto; width: 38px; height: 22px; border-radius: 999px; border: 0; padding: 0;
-  background: var(--fill-strong); cursor: pointer; transition: background-color 200ms ease;
+  background: var(--fill-strong); box-shadow: inset 0 0 0 1px var(--switch-ring); cursor: pointer;
+  transition: background-color 200ms ease, box-shadow 200ms ease;
 }
 .switch::after {
   content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%;
   background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.3); transition: transform 200ms var(--ease-out);
 }
-.switch[aria-checked="true"] { background: var(--accent); }
-.switch[aria-checked="true"]::after { transform: translateX(16px); }
+.switch[aria-checked="true"] { background: var(--accent); box-shadow: none; }
+.switch[aria-checked="true"]::after { background: var(--on-accent); transform: translateX(16px); }
 .switch-row { display: flex; align-items: center; gap: 12px; min-height: 36px; cursor: pointer; }
 .switch-row > .switch-text { flex: 1 1 auto; min-width: 0; }
 
@@ -492,7 +494,7 @@ body.hide-thinking .msg-thinking { display: none; }
 .design-toolbar { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; min-height: 36px; min-width: 0; }
 .zoom { display: inline-flex; align-items: center; flex: 0 0 auto; }
 .zoom-text { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; color: var(--dim); font-size: 12px; }
-.comment-toggle[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
+.comment-toggle[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 .rail-toggle { display: none; }
 .sel-bar { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; }
 .sel-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; padding: 0 6px; }
@@ -533,7 +535,7 @@ body.hide-thinking .msg-thinking { display: none; }
 .pin {
   position: absolute; pointer-events: auto; transform: translate(-50%, -100%) scale(calc(1 / var(--z))); transform-origin: 50% 100%;
   min-width: 22px; height: 22px; padding: 0 6px; font: 600 11px / 1 var(--font); border: 0; cursor: pointer;
-  background: var(--accent); color: #fff; border-radius: 11px 11px 11px 0;
+  background: var(--accent); color: var(--on-accent); border-radius: 11px 11px 11px 0;
 }
 .pin.done { background: var(--dim); }
 .comments { display: flex; flex-direction: column; gap: 2px; }

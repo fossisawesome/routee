@@ -536,8 +536,21 @@ export class SessionView {
     }
   }
 
+  /** Adds an entry that just arrived at the end of the transcript. A finished reply or thinking
+   * block replaces its live, still-streaming element here (never in `entryEl`, which also builds
+   * older entries when they load in above). */
   private appendEntry(e: Entry, scroll = true) {
     const el = this.entryEl(e);
+    if (e.kind === "assistant" && this.live) {
+      this.live.remove();
+      this.live = null;
+      this.liveText = "";
+    }
+    if (e.kind === "thinking") {
+      if (this.liveThink?.dataset.touched === "open") el?.setAttribute("open", "");
+      this.liveThink?.remove();
+      this.liveThink = null;
+    }
     if (el) this.thread.appendChild(el);
     if (e.kind === "route") this.routeHint.textContent = `${e.decision.alias} · ${e.decision.effort}`;
     if (scroll) this.scroll();
@@ -559,19 +572,9 @@ export class SessionView {
           h("span", null, d.alias), h("span", null, d.effort), d.free ? h("span", null, "free") : null, e.account ? h("span", null, e.account) : null);
       }
       case "assistant":
-        if (this.live) {
-          this.live.remove();
-          this.live = null;
-          this.liveText = "";
-        }
         return h("div", { class: "msg-ai", dir: "auto" }, e.text);
-      case "thinking": {
-        const done = thinkingEl(e.text);
-        if (this.liveThink?.dataset.touched === "open") done.setAttribute("open", "");
-        this.liveThink?.remove();
-        this.liveThink = null;
-        return done;
-      }
+      case "thinking":
+        return thinkingEl(e.text);
       case "tool_use": {
         if (e.name === "TodoWrite") return null;
         const isEdit = ["Edit", "MultiEdit", "Write"].includes(e.name);
