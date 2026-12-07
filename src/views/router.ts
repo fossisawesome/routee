@@ -259,7 +259,7 @@ export class RouterView {
         h("span", { class: "dim t-small" }, "hours (0 = only by hand)")),
       all.length
         ? h("div", { class: "scroll-x" }, group(...rows,
-          shown.length < all.length ? h("button", { class: "row more-row", onclick: () => { this.showAllModels = true; this.rerender("catalog"); } }, `Show all (${all.length})`) : null))
+          shown.length < all.length ? h("button", { class: "li more-row", onclick: () => { this.showAllModels = true; this.rerender("catalog"); } }, `Show all (${all.length})`) : null))
         : empty("No models yet", "Add one below: a Claude alias, an opencode model or an API model."),
       h("div", { class: "row-flex" },
         add, dl,
