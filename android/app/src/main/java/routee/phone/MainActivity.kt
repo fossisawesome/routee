@@ -84,7 +84,14 @@ class MainActivity : ComponentActivity(), Host {
 
     override fun onResume() {
         super.onResume()
+        Notifier.visible = true
+        Nav.chat?.takeIf { Nav.route == Route.CHAT }?.let { Notifier.cancel(this, it) }
         Phone.reportLock()
+    }
+
+    override fun onPause() {
+        Notifier.visible = false
+        super.onPause()
     }
 
     override fun onStop() {
@@ -161,6 +168,7 @@ class MainActivity : ComponentActivity(), Host {
         LinkService.stop(this)
         Phone.disconnect("not paired")
         Phone.forgetLists()
+        Notifier.cancelAll(this)
         SecureStore(this).clear()
         RouteeContact.remove(this)
         // Unpaired: back to the default theme.

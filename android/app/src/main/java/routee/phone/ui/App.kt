@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import routee.phone.Notifier
 import routee.phone.Phone
 import routee.phone.SecureStore
 import routee.phone.logic.needsYou
@@ -122,6 +123,7 @@ object Nav {
         unchecked = false
         route = Route.CHAT
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("chat", id).apply()
+        if (id != null) Notifier.cancel(context, id)
         Phone.watchSession(id)
     }
 }
