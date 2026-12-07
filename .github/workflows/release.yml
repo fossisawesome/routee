@@ -80,6 +80,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      # A restored cache can hold sherpa-onnx's lib folder without the libraries; see ci.yml.
+      - run: rm -rf src-tauri/target/sherpa-onnx-prebuilt
+        shell: bash
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         # Tauri's WebKitGTK stack, plus libdbus for the keychain (Secret Service). CMake (for

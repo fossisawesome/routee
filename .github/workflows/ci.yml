@@ -30,6 +30,11 @@ jobs:
           workspaces: |
             src-tauri
             phone-core
+      # sherpa-onnx skips its download when target/sherpa-onnx-prebuilt/*/lib exists, and the restored
+      # cache can hold that folder without the libraries in it ("could not find native static library
+      # sherpa-onnx-c-api"). Clear it so the build always fetches a complete copy.
+      - run: rm -rf src-tauri/target/sherpa-onnx-prebuilt
+        shell: bash
       - run: npm ci
       - run: npm run typecheck
       # The Rust crate embeds ../dist at compile time, tests included.

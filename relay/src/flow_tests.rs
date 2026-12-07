@@ -18,7 +18,7 @@ struct Key {
 }
 
 fn key() -> Key {
-    let signing = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+    let signing = ed25519_dalek::SigningKey::from_bytes(&rand::random::<[u8; 32]>());
     let der = signing.to_pkcs8_der().unwrap();
     let kp = rcgen::KeyPair::try_from(der.as_bytes()).unwrap();
     let cert = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap().self_signed(&kp).unwrap();

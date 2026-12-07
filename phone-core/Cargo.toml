@@ -32,7 +32,7 @@ webpki-roots = "1"
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "time", "macros", "rt-multi-thread", "test-util", "net"] }
 # Only for examples/fake_phone.rs: reads the pairing QR code from a screenshot.
-rqrr = "0.8"
+rqrr = "0.11"
 image = { version = "0.25", default-features = false, features = ["png"] }
 # tests/relay.rs runs the real relay in-process.
 routee-relay = { path = "../relay", features = ["testing"] }
