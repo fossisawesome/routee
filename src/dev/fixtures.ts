@@ -214,7 +214,7 @@ function demo(): Fixture {
     { kind: "tool_result", tool_use_id: "t1", content: "tests/checkout.rs:41\ntests/checkout.rs:88\ntests/cart.rs:12", is_error: false },
     { kind: "tool_use", id: "t2", name: "Edit", input: { file_path: "tests/checkout.rs", old_string: "sleep(Duration::from_millis(200));", new_string: "mock.ready().await;" }, subagent: false },
     { kind: "tool_result", tool_use_id: "t2", content: "ok", is_error: false },
-    { kind: "assistant", text: "The test races the payment mock. I replaced the fixed sleep with a wait on the mock's ready signal.", provider: "claude" },
+    { kind: "assistant", text: "The test **races the payment mock**. I replaced the fixed `sleep` with a wait:\n\n- the mock signals when ready\n- the test awaits it\n\n```rust\nmock.ready().await;\n```\n\nSee the [tokio docs](https://docs.rs/tokio).", provider: "claude" },
     { kind: "turn_done", cost_usd: 0.042, input_tokens: 18200, output_tokens: 940, account: "work" },
   ], {
     checkpoints: [{ entry: 0, commit: "a1", ts: t - 300 }],

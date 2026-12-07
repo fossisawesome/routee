@@ -734,6 +734,11 @@ fn untrust_folder(e: Eng, cwd: String) -> Res<Vec<String>> {
 }
 
 #[tauri::command]
+fn open_link(url: String) -> Res<()> {
+    codex::open_url(&url).then_some(()).ok_or_else(|| "routee only opens https links".to_string())
+}
+
+#[tauri::command]
 fn open_path(path: String) -> Res<()> {
     let p = std::path::PathBuf::from(&path);
     if !p.exists() {
@@ -988,6 +993,7 @@ pub fn run() {
             design_set_tokens,
             design_brief,
             open_path,
+            open_link,
             folder_trust,
             trust_folder,
             untrust_folder,

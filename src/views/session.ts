@@ -6,6 +6,7 @@ import { MODES, sessionKey, store } from "../state";
 import { button, dot, icon, segmented } from "../ui";
 import { chunkStart } from "../paging";
 import { Drafts } from "../drafts";
+import { renderMarkdown } from "../markdown";
 import { finishThinking, liveThinkingEl, thinkingButton, thinkingEl } from "./common";
 import { Attachments, markSeen, ModelPicker, QueueBar, SlashMenu, statusIcon, type SlashItem } from "./composer";
 
@@ -123,6 +124,13 @@ function collapsible(text: string, cls = "tool-body mono") {
   return body;
 }
 
+/** A message shown as markdown. */
+function markdown(cls: string, text: string): HTMLElement {
+  const el = h("div", { class: `${cls} md`, dir: "auto" });
+  el.innerHTML = renderMarkdown(text);
+  return el;
+}
+
 const PAGE = 200;
 const SIDE_LIMIT = 30;
 
@@ -201,6 +209,15 @@ export class SessionView {
         h("div", { class: "composer-meta" }, this.modeSlot, this.picker.model, this.picker.effort, thinkingButton(), h("span", { class: "spacer" }), this.routeHint, this.ctxEl)));
     const scrim = h("div", { class: "sheet-scrim", onclick: () => this.setSheet(false) });
     this.transcript.append(this.topSentinel, this.thread);
+    // A link in a message opens in the browser; followed here it would replace the app.
+    const follow = (e: Event) => {
+      const a = (e.target as Element).closest("a[href]");
+      if (!a) return;
+      e.preventDefault();
+      api.openLink(a.getAttribute("href")!).catch((err) => toast(String(err), "err"));
+    };
+    this.thread.addEventListener("click", follow);
+    this.thread.addEventListener("auxclick", follow);
     this.el = h("div", { class: "session" }, this.col, scrim, h("div", { class: "chat" }, this.head, this.trustBar, this.transcript, composer));
     // Older entries load as the top of the transcript scrolls into view.
     this.moreObserver = new IntersectionObserver((es) => {
@@ -705,8 +722,9 @@ export class SessionView {
       case "user": {
         // Design-tab prompts carry a long brief; show only what the user asked.
         const req = designRequest(e.text);
-        return h("div", { class: "msg-user" },
-          h("div", { class: "bubble", dir: "auto" }, req !== null ? [h("span", { class: "bubble-tag" }, "Design"), req] : e.text));
+        const bubble = markdown("bubble", req ?? e.text);
+        if (req !== null) bubble.prepend(h("span", { class: "bubble-tag" }, "Design"));
+        return h("div", { class: "msg-user" }, bubble);
       }
       case "route": {
         const d = e.decision;
@@ -716,7 +734,7 @@ export class SessionView {
           h("span", null, d.alias), h("span", null, d.effort), d.free ? h("span", null, "free") : null, e.account ? h("span", null, e.account) : null);
       }
       case "assistant":
-        return h("div", { class: "msg-ai", dir: "auto" }, e.text);
+        return markdown("msg-ai", e.text);
       case "thinking":
         return thinkingEl(e.text);
       case "tool_use": {
@@ -802,11 +820,11 @@ export class SessionView {
         break;
       case "delta":
         if (!this.live) {
-          this.live = h("div", { class: "msg-ai", dir: "auto" });
+          this.live = markdown("msg-ai", "");
           this.thread.appendChild(this.live);
         }
         this.liveText += e.text;
-        this.live.textContent = this.liveText;
+        this.live.innerHTML = renderMarkdown(this.liveText);
         this.scroll();
         break;
       case "thinking_delta": {

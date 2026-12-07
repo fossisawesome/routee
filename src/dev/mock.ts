@@ -79,6 +79,7 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
       s.updated = Math.floor(Date.now() / 1000);
       return clone(s);
     }
+    case "open_link": window.open(a.url, "_blank", "noopener"); return null;
     case "rename_session": { const s = find(a.id); if (s) s.title = a.title; return null; }
     case "rewind_session": {
       const s = find(a.id);

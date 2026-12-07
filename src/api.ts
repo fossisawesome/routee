@@ -469,6 +469,8 @@ export const api = {
   /** Attaches a project folder to a session, or moves it to another one. */
   setSessionCwd: (id: string, cwd: string) => invoke<Session>("set_session_cwd", { id, cwd }),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
+  /** Opens a link in the user's browser (https only). */
+  openLink: (url: string) => invoke<void>("open_link", { url }),
   renameSession: (id: string, title: string) => invoke<void>("rename_session", { id, title }),
   /** Back to before the prompt at `entry`. `ts` is that prompt's time, null when undoing a rewind. */
   rewindSession: (id: string, entry: number, ts: number | null, conversation: boolean, code: boolean) =>
