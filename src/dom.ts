@@ -33,21 +33,8 @@ function append(el: Node, children: Child[]) {
   }
 }
 
-/** A box with its label sitting on the top border, TUI style. */
-export function box(label: string | Node, attrs: Attrs | null, ...children: Child[]) {
-  const a = { ...(attrs ?? {}) };
-  a.class = `box ${a.class ?? ""}`.trim();
-  return h("section", a, h("span", { class: "box-label" }, label), ...children);
-}
-
 export function span(cls: string, ...children: Child[]) {
   return h("span", { class: cls }, ...children);
-}
-
-/** A ten-cell text bar like ████░░░░░░. */
-export function bar(pct: number, cells = 10) {
-  const n = Math.max(0, Math.min(cells, Math.round((pct / 100) * cells)));
-  return "█".repeat(n) + "░".repeat(cells - n);
 }
 
 export function clear(el: Element) {

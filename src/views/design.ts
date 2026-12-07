@@ -94,7 +94,7 @@ export class DesignView {
 
   setBusy(b: boolean) {
     this.busy = b;
-    if (this.el.isConnected && this.state) this.renderToolbar();
+    if (this.el.isConnected && this.state) this.renderTools();
   }
 
   async refresh() {
@@ -121,7 +121,7 @@ export class DesignView {
     if (!this.el.contains(this.viewport)) this.layout();
     await this.renderBoards();
     this.renderRail();
-    this.renderToolbar();
+    this.renderTools();
     if (!this.fitted && this.state.canvas.artboards.length) {
       this.fit();
       this.fitted = true;
@@ -294,7 +294,7 @@ export class DesignView {
         h("span", { class: "comment-meta clamp" }, board ? board.name || board.id : m.artboard, m.reply ? ` · ↳ ${m.reply}` : "")));
   }
 
-  private renderToolbar() {
+  private renderTools() {
     clear(this.toolbar);
     const sel = this.selected ? this.board(this.selected) : null;
     this.zoomText.textContent = `${Math.round(this.z * 100)}%`;
@@ -451,13 +451,13 @@ export class DesignView {
     if (this.selected === id) return;
     this.selected = id;
     this.boards.forEach((b, bid) => b.root.classList.toggle("sel", bid === id));
-    if (this.state) { this.renderRail(); this.renderToolbar(); }
+    if (this.state) { this.renderRail(); this.renderTools(); }
   }
 
   private setCommentMode(on: boolean) {
     this.commentMode = on;
     this.viewport.classList.toggle("commenting", on);
-    if (this.state) { this.renderToolbar(); this.renderRail(); }
+    if (this.state) { this.renderTools(); this.renderRail(); }
   }
 
   private onKey(e: KeyboardEvent) {
@@ -503,7 +503,7 @@ export class DesignView {
 
   /** A small native dialog with a body and Cancel / save buttons. Enter in a single-line input saves. */
   private dialog(title: string, body: HTMLElement, onSave: () => Promise<void>, saveLabel = "Save", danger = false) {
-    const d = h("dialog", { class: "design-dialog", "aria-label": title }) as HTMLDialogElement;
+    const d = h("dialog", { class: "form-dialog", "aria-label": title }) as HTMLDialogElement;
     const close = () => { d.close(); d.remove(); };
     const save = async () => {
       try { await onSave(); close(); } catch (e) { toast(String(e), "err"); }

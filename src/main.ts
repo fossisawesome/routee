@@ -186,8 +186,11 @@ function closePermission(id: string) {
 
 // ---------- command palette ----------
 
+/** True while any dialog is open: the shell's own, or one a view opened (design, themes). */
+const dialogOpen = () => !!modal || !!document.querySelector("dialog[open]");
+
 function openPalette() {
-  if (modal) return;
+  if (dialogOpen()) return;
   type Cmd = { label: string; hint: string; group: string; run: () => void };
   const cmds: Cmd[] = [
     ...TABS.map((t) => ({ group: "Go to", label: t.label, hint: `Ctrl ${t.key}`, run: () => show(t.id) })),
@@ -293,7 +296,7 @@ function onEvent(e: UiEvent) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (modal) return;
+  if (dialogOpen()) return;
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
   if (mod && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); api.newWindow().catch((er) => toast(String(er), "err")); return; }

@@ -122,9 +122,9 @@ export class QueueBar {
     items.forEach((t, i) =>
       this.el.appendChild(
         h("div", { class: "queue-item" },
-          span("dim", `queued ${i + 1}`),
-          span("queue-text", t.split("\n")[0]),
-          h("button", { class: "link", type: "button", title: "take this prompt off the queue", "aria-label": "Remove from queue", onclick: () => this.remove(i) }, "×")),
+          span("dim t-small", `Queued ${i + 1}`),
+          h("span", { class: "queue-text ellipsis", title: t, dir: "auto" }, t.split("\n")[0]),
+          h("button", { class: "chip-x", type: "button", title: "Take this prompt off the queue", "aria-label": "Remove from queue", onclick: () => this.remove(i) }, icon("close", 14))),
       ),
     );
   }
