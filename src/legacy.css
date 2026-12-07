@@ -32,13 +32,6 @@ table.tui td { padding: 3px 14px 3px 0; vertical-align: middle; }
 table.tui tr.sel { background: var(--hl); }
 .scroll-x { overflow-x: auto; }
 
-/* ---------- grid (router matrix) ---------- */
-.matrix { display: grid; grid-template-columns: 70px repeat(5, minmax(48px, 1fr)); gap: 2px; text-align: center; min-width: 380px; }
-.matrix .cell { padding: 3px 0; background: var(--hl); }
-.matrix .cell.zero { background: transparent; color: var(--dim); }
-.matrix .cell.cur { outline: 1px solid var(--accent2); color: var(--accent2); }
-.axes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; row-gap: 2px; }
-
 /* ---------- design canvas ---------- */
 .design-view { flex-wrap: nowrap; padding: 20px 20px 16px; gap: 20px; overflow: hidden; align-items: stretch; }
 .design-rail { flex: 0 0 270px; display: flex; flex-direction: column; gap: 22px; overflow: auto; padding-top: 10px; min-height: 0; }
