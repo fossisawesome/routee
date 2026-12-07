@@ -214,7 +214,7 @@ fn respond_permission(e: Eng, request_id: String, allow: bool, always: bool, mes
 
 #[tauri::command]
 async fn route_preview(e: Eng<'_>, prompt: String, mode: String) -> Res<router::Decision> {
-    Ok(e.route(&prompt, &mode, 0).await.0)
+    Ok(e.route(&prompt, &mode).await.0)
 }
 
 #[tauri::command]
