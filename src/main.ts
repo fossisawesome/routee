@@ -12,7 +12,9 @@ import { ExtensionsView } from "./views/extensions";
 import { PhoneView } from "./views/phone";
 import { logRoute, RouterView } from "./views/router";
 import { SessionView } from "./views/session";
-import { AdvancedView, GeneralView } from "./views/prefs";
+import { sveltePage } from "./svelte-page";
+import Advanced from "./views/Advanced.svelte";
+import General from "./views/General.svelte";
 import { SETTINGS_PAGES, SettingsView } from "./views/settings";
 import { Sidebar } from "./views/sidebar";
 import { ThemesView } from "./views/themes";
@@ -34,13 +36,13 @@ const router = new RouterView();
 const phone = new PhoneView();
 const design = new DesignView(session, () => show("chat"));
 const settings = new SettingsView({
-  general: new GeneralView(),
+  general: sveltePage(General),
   appearance: new ThemesView(),
   accounts: new AccountsView(),
   models: router,
   tools: new ExtensionsView(),
   phone,
-  advanced: new AdvancedView(),
+  advanced: sveltePage(Advanced),
 });
 const sidebar = new Sidebar({
   open: (id) => { show("chat"); session.open(id); },
