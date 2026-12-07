@@ -79,7 +79,7 @@ class LinkService : Service() {
             .setSmallIcon(R.drawable.ic_routee)
             .setContentTitle(if (inCall) "On a call with routee" else "Connected to routee")
             .setContentIntent(open)
-            .setColor(Tui.ACCENT)
+            .setColor(Palette.accent)
             .setOngoing(true)
             .build()
         // During a call the service also holds the microphone and the call types, so recording

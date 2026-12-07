@@ -33,50 +33,73 @@ function append(el: Node, children: Child[]) {
   }
 }
 
-/** A box with its label sitting on the top border, TUI style. */
-export function box(label: string | Node, attrs: Attrs | null, ...children: Child[]) {
-  const a = { ...(attrs ?? {}) };
-  a.class = `box ${a.class ?? ""}`.trim();
-  return h("section", a, h("span", { class: "box-label" }, label), ...children);
-}
-
 export function span(cls: string, ...children: Child[]) {
   return h("span", { class: cls }, ...children);
-}
-
-/** A ten-cell text bar like ████░░░░░░. */
-export function bar(pct: number, cells = 10) {
-  const n = Math.max(0, Math.min(cells, Math.round((pct / 100) * cells)));
-  return "█".repeat(n) + "░".repeat(cells - n);
 }
 
 export function clear(el: Element) {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
 
-export function ago(ts: number) {
-  const s = Math.max(0, Date.now() / 1000 - ts);
-  if (s < 60) return "now";
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86400)}d`;
+export { ago, cost, duration, kfmt, until } from "./format";
+
+// ---------- toasts ----------
+// One stack, newest at the bottom, at most three. They enter and leave from the bottom edge.
+// Hovering pauses every timer; errors stay until clicked; a hidden window pauses timers too.
+
+const MAX_TOASTS = 3;
+let stack: HTMLElement | null = null;
+
+interface Live { el: HTMLElement; left: number; started: number; timer: number | null }
+const live: Live[] = [];
+let paused = false;
+
+function toastStack() {
+  if (stack && stack.isConnected) return stack;
+  stack = h("div", { class: "toasts", "aria-live": "polite", "aria-relevant": "additions" });
+  stack.addEventListener("pointerenter", () => setPaused(true));
+  stack.addEventListener("pointerleave", () => setPaused(false));
+  document.body.appendChild(stack);
+  return stack;
 }
 
-export function until(ts: number) {
-  const s = Math.max(0, ts - Date.now() / 1000);
-  const hh = Math.floor(s / 3600);
-  const mm = Math.floor((s % 3600) / 60);
-  return hh > 0 ? `in ${hh}h ${String(mm).padStart(2, "0")}m` : `in ${mm}m`;
+function setPaused(p: boolean) {
+  if (paused === p) return;
+  paused = p;
+  for (const t of live) {
+    if (t.left === Infinity) continue;
+    if (p && t.timer !== null) {
+      clearTimeout(t.timer);
+      t.timer = null;
+      t.left -= performance.now() - t.started;
+    } else if (!p) arm(t);
+  }
 }
 
-export function kfmt(n: number) {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
-  return String(n);
+function arm(t: Live) {
+  t.started = performance.now();
+  t.timer = window.setTimeout(() => dismiss(t), Math.max(400, t.left));
 }
+
+function dismiss(t: Live) {
+  const i = live.indexOf(t);
+  if (i < 0) return;
+  live.splice(i, 1);
+  if (t.timer !== null) clearTimeout(t.timer);
+  t.el.classList.add("leaving");
+  setTimeout(() => t.el.remove(), 150);
+}
+
+document.addEventListener("visibilitychange", () => setPaused(document.hidden));
 
 export function toast(text: string, level: "ok" | "err" | "dim" = "dim") {
-  const t = h("div", { class: `toast ${level}`, role: "status" }, text);
-  document.body.appendChild(t);
-  setTimeout(() => t.remove(), 3200);
+  const el = h("div", { class: `toast ${level} entering`, role: level === "err" ? "alert" : "status", title: level === "err" ? "Click to dismiss" : undefined },
+    level === "dim" ? null : h("span", { class: `dot ${level}` }), h("span", null, text));
+  const t: Live = { el, left: level === "err" ? Infinity : 3200, started: 0, timer: null };
+  if (level === "err") el.addEventListener("click", () => dismiss(t));
+  toastStack().appendChild(el);
+  live.push(t);
+  while (live.length > MAX_TOASTS) dismiss(live[0]);
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove("entering")));
+  if (t.left !== Infinity && !paused) arm(t);
 }

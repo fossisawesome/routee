@@ -171,6 +171,21 @@ pub enum Msg {
     ChatReply { text: String },
     /// routee → phone: how request `req` went. `session_id` is the session it made or used.
     Done { req: u64, ok: bool, message: String, session_id: Option<String> },
+    /// routee → phone: the desktop's theme, so the phone looks the same. Colours only, as
+    /// `#rrggbb`. Sent on connect and whenever the theme changes; an older phone skips it.
+    Theme {
+        name: String,
+        bg: String,
+        surface: String,
+        border: String,
+        fg: String,
+        dim: String,
+        accent: String,
+        accent2: String,
+        ok: String,
+        warn: String,
+        err: String,
+    },
 }
 
 /// Whether a control message that didn't parse is still well-formed: JSON with a type tag. A
@@ -201,5 +216,26 @@ mod tests {
         assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"t":"watch","session_id":null}"#);
         let m = Msg::Subscribe { on: true };
         assert_eq!(serde_json::from_str::<Msg>(r#"{"t":"subscribe","on":true}"#).unwrap(), m);
+    }
+
+    fn theme() -> Msg {
+        Msg::Theme {
+            name: "nothing".into(), bg: "#000000".into(), surface: "#111111".into(), border: "#222222".into(),
+            fg: "#ffffff".into(), dim: "#8a8a8a".into(), accent: "#d71921".into(), accent2: "#ffffff".into(),
+            ok: "#4caf50".into(), warn: "#f5a623".into(), err: "#d71921".into(),
+        }
+    }
+
+    #[test]
+    fn theme_round_trips() {
+        let j = serde_json::to_string(&theme()).unwrap();
+        assert!(j.starts_with(r#"{"t":"theme","name":"nothing""#), "{j}");
+        assert_eq!(serde_json::from_str::<Msg>(&j).unwrap(), theme());
+    }
+
+    #[test]
+    fn a_phone_that_predates_themes_skips_the_message() {
+        // An older decoder fails to parse the new kind but sees a well-formed message to skip.
+        assert!(is_unknown_kind(br##"{"t":"theme","name":"x","bg":"#000000"}"##));
     }
 }

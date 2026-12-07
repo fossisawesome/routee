@@ -5,6 +5,8 @@ import android.app.Application
 class RouteeApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // The theme routee sent last; "nothing" until a PC has sent one.
+        Palette.load(this)
         Phone.init(this)
         CallService.register(this)
         // Paired already: keep the link up from the start, so routee can ring.

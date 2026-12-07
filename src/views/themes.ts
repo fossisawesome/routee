@@ -1,75 +1,105 @@
-// Theme picker with a live preview, and "save as" for custom themes.
+// Theme picker: every theme as a miniature of the app in its own colours, plus custom themes
+// from ~/.routee/themes/*.toml.
 import { api, type Theme } from "../api";
-import { box, clear, h, span, toast } from "../dom";
+import { clear, h, toast } from "../dom";
 import { store } from "../state";
 import { applyTheme } from "../theme";
+import { button, card, pageHeader, textInput } from "../ui";
+
+const KEYS = "bg · panel · surface · border · fg · dim · accent · accent2 · ok · warn · err · font · mono · display";
 
 export class ThemesView {
-  el = h("div", { class: "view" });
-  private picked: string | null = null;
+  el = h("div", { class: "page" });
 
   show() {
-    this.picked = store.config.theme;
     this.render();
   }
 
   render() {
     clear(this.el);
     const themes = store.themes;
-    const cur = themes.find((t) => t.name === this.picked) ?? themes[0];
-    const list = box("themes", null,
-      themes.map((t) => h("button", {
-        class: "theme-row", "aria-current": t.name === cur?.name ? "true" : "false",
-        onclick: async () => {
-          this.picked = t.name;
-          applyTheme(t);
-          await api.setTheme(t.name);
-          store.config.theme = t.name;
-          store.notify();
-          this.render();
-        },
+    const current = themes.find((t) => t.name === store.config.theme) ?? themes[0];
+    const grid = h("div", { class: "theme-grid", role: "radiogroup", "aria-label": "Themes" },
+      ...themes.map((t) => h("button", {
+        class: "theme-card", type: "button", role: "radio", "aria-checked": t.name === current?.name ? "true" : "false",
+        title: t.name,
+        onclick: () => this.pick(t),
       },
-        span(t.name === cur?.name ? "acc" : "dim", t.name === cur?.name ? "▸" : " "),
-        h("span", { style: { flex: "1 1 auto" } }, t.name, t.builtin ? null : span("dim", " · custom")),
-        h("span", { class: "swatches", "aria-hidden": "true" },
-          ...[t.bg, t.accent, t.accent2, t.ok].map((c) => h("span", { style: { background: c } }))))));
-    const custom = box("custom", null,
-      h("div", { class: "dim" }, "~/.routee/themes/<name>.toml · reloads live on save"),
-      h("div", { class: "dim" }, "bg · panel · border · fg · dim · accent · accent2 · ok · warn · err · font"),
-      h("div", { class: "row" },
-        h("button", {
-          class: "btn",
-          onclick: async () => {
-            if (!cur) return;
-            const name = prompt("Name for the new theme", `${cur.name}-custom`);
-            if (!name) return;
-            const path = await api.saveTheme({ ...cur, name, builtin: false });
-            await store.refreshThemes();
-            toast(`saved ${path}`, "ok");
-            this.render();
-          },
-        }, "new from current"),
-        h("button", { class: "btn", onclick: () => store.tools && api.openPath(`${store.tools.routee_home}/themes`) }, "open folder")));
-    this.el.append(
-      h("div", { class: "col", style: { flex: "1 1 300px", maxWidth: "380px" } }, list, custom),
-      h("div", { class: "col", style: { flex: "999 1 520px" } }, box(`preview · ${cur?.name ?? ""}`, null, cur ? preview(cur) : null)),
-    );
+        miniature(t),
+        h("span", { class: "theme-name" }, h("span", { class: "ellipsis" }, t.name), t.builtin ? null : h("span", { class: "dim t-small" }, "Custom")))));
+    this.el.append(h("div", { class: "page-inner" },
+      pageHeader("Themes",
+        button("New from current", { onclick: () => { const t = store.themes.find((x) => x.name === store.config.theme) ?? store.themes[0]; if (t) this.saveAs(t); } }),
+        button("Open folder", { icon: "folder", onclick: () => store.tools && api.openPath(`${store.tools.routee_home}/themes`) })),
+      grid,
+      card("Custom themes",
+        h("div", null, "Add a ", h("span", { class: "mono" }, "<name>.toml"), " to ", h("span", { class: "mono" }, "~/.routee/themes"), ". It reloads live when you save it."),
+        h("div", { class: "dim t-small" }, `Keys: ${KEYS}. Any key you leave out comes from a sensible default.`))));
+  }
+
+  private async pick(t: Theme) {
+    if (t.name === store.config.theme) return;
+    applyTheme(t);
+    store.config.theme = t.name;
+    for (const el of this.el.querySelectorAll<HTMLElement>(".theme-card")) {
+      el.setAttribute("aria-checked", el.title === t.name ? "true" : "false");
+    }
+    try {
+      await api.setTheme(t.name);
+    } catch (e) {
+      toast(String(e), "err");
+    }
+    store.notify();
+  }
+
+  /** Asks for a name in a small dialog (window.prompt doesn't work in this webview), then saves a copy. */
+  private saveAs(from: Theme) {
+    const input = textInput({ value: `${from.name}-custom`, ariaLabel: "Theme name" });
+    const d = h("dialog", { class: "form-dialog", "aria-label": "New theme" }) as HTMLDialogElement;
+    const close = () => { d.close(); d.remove(); };
+    const save = async () => {
+      const name = input.value.trim();
+      if (!name) return;
+      try {
+        const path = await api.saveTheme({ ...from, name, builtin: false });
+        await store.refreshThemes();
+        toast(`Saved ${path}`, "ok");
+        close();
+        this.render();
+      } catch (e) {
+        toast(String(e), "err");
+      }
+    };
+    d.append(
+      h("h2", { class: "t-head" }, "New theme"),
+      h("p", { class: "dim dialog-text" }, `A copy of ${from.name} you can edit in ~/.routee/themes.`),
+      input,
+      h("div", { class: "design-add-row end" },
+        button("Cancel", { kind: "plain", onclick: close }),
+        button("Save", { kind: "primary", onclick: save })));
+    d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+    d.addEventListener("click", (e) => { if (e.target === d) close(); });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+    document.body.appendChild(d);
+    d.showModal();
+    input.select();
   }
 }
 
-function preview(t: Theme) {
-  const c = (color: string, ...kids: (Node | string)[]) => h("span", { style: { color } }, ...kids);
-  return h("div", { class: "preview", style: { background: t.bg, color: t.fg, borderColor: t.border, fontFamily: t.font } },
-    h("div", { class: "row", style: { padding: "8px 14px", borderBottom: `1px solid ${t.border}` } },
-      h("span", { style: { color: t.accent, fontWeight: "700" } }, "routee"), c(t.dim, "~/projects/shop-api")),
-    h("div", { style: { padding: "16px", display: "flex", flexDirection: "column", gap: "10px" } },
-      h("div", null, c(t.accent, "> "), "why does the checkout test flake on CI"),
-      c(t.accent2, "◆ router judge · strong → deepseek free · effort high"),
-      h("div", null, c(t.ok, "● "), "Grep ", c(t.dim, "\"sleep(\" in tests/ · 6 matches")),
-      h("div", null, c(t.ok, "● "), "Edit ", c(t.dim, "tests/checkout.rs "), c(t.ok, "+8 "), c(t.err, "−2")),
-      c(t.warn, "⚠ acct-1 at 95% · will switch to acct-2 on next limit"),
-      h("div", null, "The test races the payment mock. I replaced the fixed sleep with a wait on the mock's ready signal.")),
-    h("div", { style: { margin: "0 16px 16px", border: `1px solid ${t.accent}`, padding: "8px 10px", color: t.dim } }, "> ask, /command, /opus"),
-    h("div", { class: "row", style: { padding: "6px 14px", background: t.panel, borderTop: `1px solid ${t.border}`, color: t.dim } },
-      h("span", null, "⏵⏵ accept edits"), h("span", null, "ctx 31k"), h("span", null, "acct-1")));
+/** The app in miniature, in the theme's own colours: nav rail, a user bubble, a reply, a meter and an accent pill. */
+function miniature(t: Theme) {
+  const line = (w: string, color: string) => h("i", { class: "mini-line", style: { width: w, background: color } });
+  return h("span", { class: "mini", "aria-hidden": "true", style: { background: t.bg, borderColor: t.border, fontFamily: t.font } },
+    h("span", { class: "mini-nav", style: { background: t.panel, borderColor: t.border } },
+      h("i", { class: "mini-dot", style: { background: t.accent } }),
+      h("i", { class: "mini-dot", style: { background: t.dim } }),
+      h("i", { class: "mini-dot", style: { background: t.dim } })),
+    h("span", { class: "mini-main" },
+      h("span", { class: "mini-bubble", style: { background: t.surface, color: t.fg } }, "Aa"),
+      h("span", { class: "mini-reply" }, line("80%", t.fg), line("56%", t.dim)),
+      h("span", { class: "mini-meter", style: { background: t.border } }, h("i", { style: { background: t.ok } })),
+      h("span", { class: "mini-foot" },
+        h("i", { class: "mini-dot", style: { background: t.warn } }),
+        h("i", { class: "mini-dot", style: { background: t.err } }),
+        h("span", { class: "mini-pill", style: { background: t.accent } }))));
 }

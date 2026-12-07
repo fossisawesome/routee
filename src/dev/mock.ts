@@ -175,7 +175,7 @@ function preview(f: Fixture, mode: Mode): Decision {
   return {
     level: "mid", effort: "medium", model: "sonnet", alias: "sonnet", provider: "claude", free: false,
     axes: { scope: 0.3, reasoning: 0.4, ambiguity: mode === "empty" ? 0 : 0.2, risk: 0.1, context: 0.3, verify: 0.2 },
-    why: "a small change in one file", source: "heuristic", elapsed_ms: 0, judge_error: null, questions: [], fallbacks: [],
+    why: "a small change in one file", source: "default", elapsed_ms: 0, judge_error: null, questions: [], fallbacks: [],
   };
 }
 

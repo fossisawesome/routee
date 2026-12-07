@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type { Effort, ModelEntry, SessionSummary } from "../api";
 import { clear, h, span } from "../dom";
 import { store } from "../state";
+import { button, dot, icon, type DotState } from "../ui";
 
 export interface SlashItem {
   name: string;
@@ -14,7 +15,7 @@ export interface SlashItem {
 
 /** A menu of slash commands that opens above a prompt box while its text is a "/word". */
 export class SlashMenu {
-  el = h("div", { class: "slash-menu", role: "listbox", "aria-label": "Commands" });
+  el = h("div", { class: "slash-menu popover", role: "listbox", "aria-label": "Commands" });
   private items: SlashItem[] = [];
   private sel = 0;
   /** Overrides already typed before the word being completed ("/opus /high "). */
@@ -67,7 +68,7 @@ export class SlashMenu {
             e.preventDefault();
             this.pick(i);
           },
-        }, span("slash-name", `/${c.name}`), span("dim", c.hint)),
+        }, span("slash-name mono", `/${c.name}`), span("dim ellipsis", c.hint)),
       ),
     );
     this.el.hidden = false;
@@ -121,9 +122,9 @@ export class QueueBar {
     items.forEach((t, i) =>
       this.el.appendChild(
         h("div", { class: "queue-item" },
-          span("dim", `queued ${i + 1}`),
-          span("queue-text", t.split("\n")[0]),
-          h("button", { class: "link", type: "button", title: "take this prompt off the queue", "aria-label": "Remove from queue", onclick: () => this.remove(i) }, "×")),
+          span("dim t-small", `Queued ${i + 1}`),
+          h("span", { class: "queue-text ellipsis", title: t, dir: "auto" }, t.split("\n")[0]),
+          h("button", { class: "chip-x", type: "button", title: "Take this prompt off the queue", "aria-label": "Remove from queue", onclick: () => this.remove(i) }, icon("close", 14))),
       ),
     );
   }
@@ -134,12 +135,12 @@ const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 /** Files picked (or dropped) to go with the next prompt. */
 export class Attachments {
   el = h("div", { class: "attach-bar" });
-  button = h("button", {
-    class: "mode-btn",
-    type: "button",
+  button = button("", {
+    kind: "plain",
+    icon: "attach",
     title: "Attach files (or drop them on the window). Text files go into the prompt; images go to models that can see them (Claude, Codex).",
     onclick: () => this.pick(),
-  }, "+ attach");
+  });
   private paths: string[] = [];
 
   async pick() {
@@ -166,8 +167,8 @@ export class Attachments {
       const name = p.split(/[\\/]/).pop() || p;
       this.el.appendChild(
         h("span", { class: "attach-chip", title: p },
-          span("dim", IMAGE.test(name) ? "image" : "file"), ` ${name} `,
-          h("button", { class: "link", type: "button", "aria-label": `Remove ${name}`, onclick: () => { this.paths.splice(i, 1); this.render(); } }, "×")),
+          span("dim", IMAGE.test(name) ? "Image" : "File"), h("span", { class: "ellipsis" }, name),
+          h("button", { class: "chip-x", type: "button", "aria-label": `Remove ${name}`, onclick: () => { this.paths.splice(i, 1); this.render(); } }, icon("close", 12))),
       );
     });
   }
@@ -178,18 +179,18 @@ export function markSeen(id: string) {
   localStorage.setItem(`routee.seen.${id}`, String(Math.floor(Date.now() / 1000)));
 }
 
-/** The small icon before a session's name: running, waiting for approval, asked a question,
+/** The small dot before a session's name: running, waiting for approval, asked a question,
  * failed, or finished since the user last looked. */
 export function statusIcon(s: SessionSummary, current: boolean): HTMLElement {
   const seen = Number(localStorage.getItem(`routee.seen.${s.id}`) ?? 0);
-  const [cls, mark, label] =
-    s.status === "running" ? ["st run", "●", "running"]
-    : s.status === "waiting" ? ["st wait", "◆", "waiting for your approval"]
-    : s.status === "question" ? ["st ask", "?", "asked a question before starting"]
-    : s.status === "error" ? ["st err", "✕", "the last turn failed"]
-    : !current && seen > 0 && s.updated > seen ? ["st new", "•", "finished since you last looked"]
-    : ["st", "", ""];
-  return h("span", { class: cls, title: label || undefined, "aria-label": label || undefined }, mark);
+  const [state, label]: [DotState, string] =
+    s.status === "running" ? ["run", "Running"]
+    : s.status === "waiting" ? ["wait", "Waiting for your approval"]
+    : s.status === "question" ? ["ask", "Asked a question before starting"]
+    : s.status === "error" ? ["err", "The last turn failed"]
+    : !current && seen > 0 && s.updated > seen ? ["new", "Finished since you last looked"]
+    : ["idle", ""];
+  return dot(state, label || undefined);
 }
 
 const ALL_EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -207,8 +208,8 @@ export function effortOptions(m: ModelEntry): Effort[] {
 /** The model and effort pickers under a prompt box. The effort list follows the chosen model:
  * only the levels it offers (with "auto", the levels any eligible model offers). */
 export class ModelPicker {
-  model = h("select", { class: "field", "aria-label": "Model", style: { width: "auto", maxWidth: "260px" } }) as HTMLSelectElement;
-  effort = h("select", { class: "field", "aria-label": "Effort", style: { width: "auto" } }) as HTMLSelectElement;
+  model = h("select", { class: "field quiet", "aria-label": "Model", title: "Model" }) as HTMLSelectElement;
+  effort = h("select", { class: "field quiet", "aria-label": "Effort", title: "Effort" }) as HTMLSelectElement;
 
   constructor(private key: string, private eligible: (m: ModelEntry) => boolean) {
     this.model.addEventListener("change", () => {
@@ -236,7 +237,7 @@ export class ModelPicker {
     const models = this.models();
     const want = localStorage.getItem(`${this.key}.model`) ?? "";
     clear(this.model);
-    this.model.appendChild(h("option", { value: "" }, "auto · router picks"));
+    this.model.appendChild(h("option", { value: "" }, "Auto model"));
     // Grouped by who runs them, so Codex's and opencode's models are listed like Claude's.
     const groups = new Map<string, ModelEntry[]>();
     for (const m of models) groups.set(m.provider, [...(groups.get(m.provider) ?? []), m]);
@@ -255,7 +256,7 @@ export class ModelPicker {
     const offered = picked ? effortOptions(picked) : ALL_EFFORTS.filter((e) => this.models().some((m) => effortOptions(m).includes(e)));
     const want = localStorage.getItem(`${this.key}.effort`) ?? "";
     clear(this.effort);
-    this.effort.append(h("option", { value: "" }, "auto"), ...offered.map((e) => h("option", { value: e }, e)));
+    this.effort.append(h("option", { value: "" }, "Auto effort"), ...offered.map((e) => h("option", { value: e }, e)));
     this.effort.value = (offered as string[]).includes(want) ? want : "";
   }
 

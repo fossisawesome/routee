@@ -214,7 +214,7 @@ fn respond_permission(e: Eng, request_id: String, allow: bool, always: bool, mes
 
 #[tauri::command]
 async fn route_preview(e: Eng<'_>, prompt: String, mode: String) -> Res<router::Decision> {
-    Ok(e.route(&prompt, &mode, 0).await.0)
+    Ok(e.route(&prompt, &mode).await.0)
 }
 
 #[tauri::command]
@@ -430,8 +430,11 @@ fn list_themes() -> Vec<themes::Theme> {
 }
 
 #[tauri::command]
-fn set_theme(e: Eng, name: String) -> Res<()> {
-    e.update_cfg(|c| c.theme = name).map(|_| ()).map_err(err)
+fn set_theme(e: Eng, p: Ph, name: String) -> Res<()> {
+    e.update_cfg(|c| c.theme = name).map_err(err)?;
+    // Paired phones follow the desktop's theme.
+    p.push_theme(None);
+    Ok(())
 }
 
 #[tauri::command]

@@ -1,7 +1,8 @@
 // routee app shell: title bar with tabs, the active view, a status bar, the command palette
 // and approval prompts.
 import { api, onEvent as subscribe, type UiEvent } from "./api";
-import { bar, box, clear, h, kfmt, span, toast } from "./dom";
+import { clear, h, kfmt, toast } from "./dom";
+import { button, icon, meter, type IconName } from "./ui";
 import { MODES, store } from "./state";
 import { applyTheme } from "./theme";
 import { AccountsView } from "./views/accounts";
@@ -13,23 +14,25 @@ import { SessionView } from "./views/session";
 import { ThemesView } from "./views/themes";
 
 type ViewId = "session" | "accounts" | "router" | "extensions" | "design" | "themes" | "phone";
-const TABS: { id: ViewId; label: string; key: string }[] = [
-  { id: "session", label: "session", key: "1" },
-  { id: "accounts", label: "accounts", key: "2" },
-  { id: "router", label: "router", key: "3" },
-  { id: "extensions", label: "mcp & skills", key: "4" },
-  { id: "design", label: "design", key: "5" },
-  { id: "themes", label: "themes", key: "6" },
-  { id: "phone", label: "phone", key: "7" },
+const TABS: { id: ViewId; label: string; key: string; icon: IconName }[] = [
+  { id: "session", label: "Sessions", key: "1", icon: "session" },
+  { id: "accounts", label: "Accounts", key: "2", icon: "accounts" },
+  { id: "router", label: "Router", key: "3", icon: "router" },
+  { id: "extensions", label: "MCP & Skills", key: "4", icon: "extensions" },
+  { id: "design", label: "Design", key: "5", icon: "design" },
+  { id: "themes", label: "Themes", key: "6", icon: "themes" },
+  { id: "phone", label: "Phone", key: "7", icon: "phone" },
 ];
 
 let active: ViewId = "session";
 const app = document.getElementById("app")!;
-const titleRight = span("row");
-const tabBar = h("nav", { class: "tabs", "aria-label": "views" });
+const navList = h("nav", { class: "nav-list", "aria-label": "Views" });
+const navFoot = h("div", { class: "nav-foot" });
+const nav = h("aside", { class: "nav" });
 const mainEl = h("main");
-const status = h("footer", { class: "statusbar" });
 const lastPrompt = new Map<string, string>();
+/** The open dialog (approval or palette); global shortcuts wait while one is open. */
+let modal: HTMLDialogElement | null = null;
 
 const session = new SessionView((v) => show(v as ViewId));
 const views = {
@@ -52,47 +55,49 @@ function show(id: ViewId) {
 }
 
 function renderTabs() {
-  clear(tabBar);
+  clear(navList);
   for (const t of TABS) {
-    tabBar.appendChild(h("button", {
-      class: "tab", "data-view": t.id, "aria-current": active === t.id ? "page" : undefined,
-      onclick: () => show(t.id), title: `Ctrl+${t.key}`,
-    }, h("kbd", null, t.key), t.label));
+    navList.appendChild(h("button", {
+      class: "nav-item", "data-view": t.id, "aria-current": active === t.id ? "page" : undefined,
+      onclick: () => show(t.id), title: `${t.label} · Ctrl+${t.key}`,
+    }, icon(t.icon, 18), h("span", { class: "nav-label" }, t.label)));
   }
 }
 
+const RAIL_KEY = "routee.nav";
+function setRail(on: boolean) {
+  nav.classList.toggle("rail", on);
+  localStorage.setItem(RAIL_KEY, on ? "rail" : "full");
+}
+
+/** The quiet facts at the foot of the sidebar: account usage, then router, MCP and opencode. */
 function renderChrome() {
   // Thinking already in a transcript is hidden, not removed, so turning it back on shows it again.
   document.body.classList.toggle("hide-thinking", !store.config.show_thinking);
-  clear(titleRight);
+  clear(navFoot);
   const a = store.activeAccount;
   if (a) {
     const limited = !!a.limited_until;
-    titleRight.append(span("dim", "acct"), span("", `${a.account.name} · ${a.account.plan}`),
-      span(limited ? "err" : "ok", bar(limited ? 100 : a.pct ?? 0)),
-      span("dim", limited ? "limited" : a.pct !== null ? `${a.pct}% of 5h` : `${kfmt(a.window_tokens)} tokens`));
+    const pct = limited ? 100 : a.pct ?? 0;
+    navFoot.append(h("div", { class: "nav-acct", title: `${a.account.name} · ${a.account.plan}` },
+      h("div", { class: "nav-acct-top" }, h("span", { class: "ellipsis" }, a.account.name), h("span", { class: "dim" }, a.account.plan)),
+      meter(pct, { dots: true, tone: limited ? "err" : pct >= 85 ? "warn" : undefined, label: "Usage" }),
+      h("div", { class: "dim t-small" }, limited ? "Limited" : a.pct !== null ? `${a.pct}% of 5h window` : `${kfmt(a.window_tokens)} tokens`)));
   }
-  clear(status);
-  const m = MODES.find((x) => x.id === store.mode)!;
   const cfg = store.config;
-  const s = session.current;
-  status.append(
-    h("span", null, "mode ", h("span", { style: { color: m.colour } }, m.label)),
-    s ? h("span", null, "ctx ", span("", kfmt(s.context_tokens ?? 0))) : "",
-    h("span", null, "router ", span(cfg.router.enabled ? "acc2" : "dim", cfg.router.enabled ? (cfg.router.judge_enabled ? "judge" : "heuristics") : "off")),
-    h("span", null, "mcp ", span("", String(cfg.mcp_servers.filter((x) => x.enabled).length))),
-    h("span", null, "opencode ", span(store.tools?.opencode_path ? "ok" : "dim", store.tools?.opencode_path ? "ready" : "missing")),
-    cfg.optimize.enabled ? span("warn", "token saver") : "",
-    span("spacer"),
-    h("span", null, "theme ", span("", cfg.theme)),
-  );
+  const facts: [string, string, string][] = [
+    ["Router", cfg.router.enabled ? (cfg.router.judge_enabled ? "Judge" : "No judge") : "Off", cfg.router.enabled ? "" : "dim"],
+    ["MCP", String(cfg.mcp_servers.filter((x) => x.enabled).length), ""],
+    ["opencode", store.tools?.opencode_path ? "Ready" : "Missing", store.tools?.opencode_path ? "" : "dim"],
+  ];
+  if (cfg.optimize.enabled) facts.push(["Token saver", "On", "warn"]);
+  navFoot.append(h("dl", { class: "nav-facts" }, ...facts.map(([k, v, c]) => [h("dt", null, k), h("dd", { class: c }, v)])));
 }
 
 // ---------- approvals ----------
 
 interface Pending { request_id: string; session_id: string; tool_name: string; input: any }
 const queue: Pending[] = [];
-let overlay: HTMLElement | null = null;
 
 function describeInput(tool: string, input: any): string {
   if (!input) return "";
@@ -110,24 +115,53 @@ function describeInput(tool: string, input: any): string {
   return JSON.stringify(input, null, 2).slice(0, 3000);
 }
 
+let moreEl: HTMLElement | null = null;
+
+function updateMore() {
+  if (!moreEl) return;
+  const n = queue.length - 1;
+  moreEl.textContent = n > 0 ? `${n} more waiting` : "";
+}
+
+function openModal(d: HTMLDialogElement) {
+  modal = d;
+  document.body.appendChild(d);
+  d.showModal();
+}
+
+function closeModal() {
+  if (!modal) return;
+  const d = modal;
+  modal = null;
+  moreEl = null;
+  d.close();
+  d.remove();
+}
+
 function showPermission() {
-  if (overlay || !queue.length) return;
+  if (modal || !queue.length) return;
   const p = queue[0];
   const answer = (allow: boolean, always = false) => {
     api.respondPermission(p.request_id, allow, always, allow ? undefined : "The user denied this action in routee.");
     closePermission(p.request_id);
   };
-  const allowBtn = h("button", { class: "btn solid", onclick: () => answer(true) }, "allow  y");
-  overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Approve tool call" },
-    box(`approve · ${p.tool_name}`, { class: "modal" },
-      h("pre", { class: "mono-pre tool-body", style: { maxHeight: "50vh" } }, describeInput(p.tool_name, p.input)),
-      h("div", { class: "row", style: { marginTop: "10px" } },
-        allowBtn,
-        h("button", { class: "btn primary", onclick: () => answer(true, true) }, `always allow ${p.tool_name}  a`),
-        h("button", { class: "btn danger", onclick: () => answer(false) }, "deny  n"),
-        h("button", { class: "btn", title: "Deny and stop the whole turn", onclick: () => { answer(false); api.stopTurn(p.session_id); } }, "deny & stop  esc"),
-        span("spacer"), queue.length > 1 ? span("dim", `${queue.length - 1} more waiting`) : null)));
-  overlay.addEventListener("keydown", (e) => {
+  const kbd = (k: string) => h("kbd", { class: "kbd" }, k);
+  const allowBtn = button(["Allow", kbd("Y")], { kind: "primary", onclick: () => answer(true) });
+  moreEl = h("span", { class: "dim t-small" });
+  const d = h("dialog", { class: "approve", "aria-label": `Approve ${p.tool_name}` },
+    h("div", { class: "dlg-head" },
+      h("div", { class: "label", style: { margin: "0" } }, "Approval needed"),
+      h("h2", { class: "t-head ellipsis", title: p.tool_name }, p.tool_name)),
+    h("pre", { class: "dlg-code mono wrap-any" }, describeInput(p.tool_name, p.input)),
+    h("div", { class: "dlg-actions" },
+      button(["Deny and stop", kbd("Esc")], { kind: "plain", title: "Deny and stop the whole turn", onclick: () => { answer(false); api.stopTurn(p.session_id); } }),
+      moreEl,
+      h("span", { class: "spacer" }),
+      button(["Deny", kbd("N")], { onclick: () => answer(false) }),
+      button(["Always allow", kbd("A")], { title: `Always allow ${p.tool_name}`, onclick: () => answer(true, true) }),
+      allowBtn)) as HTMLDialogElement;
+  d.addEventListener("cancel", (e) => e.preventDefault());
+  d.addEventListener("keydown", (e) => {
     e.stopPropagation();
     const pick = e.key === "y" ? [true, false] : e.key === "a" ? [true, true] : e.key === "n" || e.key === "Escape" ? [false, false] : null;
     if (!pick) return;
@@ -137,60 +171,78 @@ function showPermission() {
     // Esc means stop, as everywhere else: deny this, and end the turn rather than let it carry on.
     if (e.key === "Escape") api.stopTurn(p.session_id);
   });
-  document.body.appendChild(overlay);
+  openModal(d);
+  updateMore();
   allowBtn.focus();
 }
 
 function closePermission(id: string) {
   const i = queue.findIndex((q) => q.request_id === id);
   if (i >= 0) queue.splice(i, 1);
-  if (overlay) {
-    overlay.remove();
-    overlay = null;
-  }
+  if (modal?.classList.contains("approve")) closeModal();
   showPermission();
-  if (!overlay && active === "session") session.focus();
+  if (!modal && active === "session") session.focus();
 }
 
 // ---------- command palette ----------
 
+/** True while any dialog is open: the shell's own, or one a view opened (design, themes). */
+const dialogOpen = () => !!modal || !!document.querySelector("dialog[open]");
+
 function openPalette() {
-  if (overlay) return;
-  const cmds: { label: string; hint: string; run: () => void }[] = [
-    ...TABS.map((t) => ({ label: `go to ${t.label}`, hint: `^${t.key}`, run: () => show(t.id) })),
-    { label: "new session", hint: "^n", run: () => { show("session"); session.newSession(); } },
-    { label: "new window", hint: "^⇧n", run: () => api.newWindow().catch((e) => toast(String(e), "err")) },
-    ...MODES.map((m) => ({ label: `mode: ${m.label}`, hint: "⇧tab", run: () => store.setMode(m.id) })),
-    ...store.themes.map((t) => ({ label: `theme: ${t.name}`, hint: "", run: async () => { applyTheme(t); await api.setTheme(t.name); store.config.theme = t.name; renderChrome(); } })),
-    { label: "toggle router", hint: "", run: () => store.saveConfig((c) => (c.router.enabled = !c.router.enabled)) },
-    { label: "toggle token saver", hint: "", run: () => store.saveConfig((c) => (c.optimize.enabled = !c.optimize.enabled)) },
-    { label: "toggle thinking", hint: "", run: () => store.saveConfig((c) => (c.show_thinking = !c.show_thinking)) },
-    { label: "stop current turn", hint: "esc", run: () => session.stop() },
+  if (dialogOpen()) return;
+  type Cmd = { label: string; hint: string; group: string; run: () => void };
+  const cmds: Cmd[] = [
+    ...TABS.map((t) => ({ group: "Go to", label: t.label, hint: `Ctrl ${t.key}`, run: () => show(t.id) })),
+    { group: "Actions", label: "New session", hint: "Ctrl N", run: () => { show("session"); session.newSession(); } },
+    { group: "Actions", label: "New window", hint: "Ctrl Shift N", run: () => api.newWindow().catch((e) => toast(String(e), "err")) },
+    { group: "Actions", label: "Stop current turn", hint: "Esc", run: () => session.stop() },
+    ...MODES.map((m) => ({ group: "Mode", label: `Mode: ${m.label}`, hint: "Shift Tab", run: () => store.setMode(m.id) })),
+    ...store.themes.map((t) => ({ group: "Theme", label: `Theme: ${t.name}`, hint: "", run: async () => { applyTheme(t); await api.setTheme(t.name); store.config.theme = t.name; renderChrome(); } })),
+    { group: "Settings", label: "Toggle router", hint: "", run: () => store.saveConfig((c) => (c.router.enabled = !c.router.enabled)) },
+    { group: "Settings", label: "Toggle token saver", hint: "", run: () => store.saveConfig((c) => (c.optimize.enabled = !c.optimize.enabled)) },
+    { group: "Settings", label: "Toggle thinking", hint: "", run: () => store.saveConfig((c) => (c.show_thinking = !c.show_thinking)) },
   ];
+  // Sessions arrive a moment later; they let you switch session from anywhere (and in a narrow window).
+  api.listSessions().then((list) => {
+    for (const x of list.slice(0, 200)) cmds.push({ group: "Sessions", label: x.title || "Untitled", hint: "", run: () => { show("session"); session.open(x.id); } });
+    if (modal === d) render();
+  }).catch(() => {});
   let sel = 0;
-  const input = h("input", { class: "field", placeholder: "type a command", "aria-label": "Command" });
-  const list = h("div", { class: "palette-list", role: "listbox" });
-  const filtered = () => cmds.filter((c) => c.label.includes(input.value.toLowerCase().trim()));
+  const input = h("input", { class: "pal-input", placeholder: "Search commands and sessions", "aria-label": "Command" });
+  const list = h("div", { class: "pal-list", role: "listbox" });
+  const filtered = () => {
+    const q = input.value.toLowerCase().trim();
+    return cmds.filter((c) => !q || c.label.toLowerCase().includes(q) || c.group.toLowerCase().startsWith(q));
+  };
   const render = () => {
     clear(list);
-    filtered().forEach((c, i) => list.appendChild(h("button", {
-      class: "palette-item", role: "option", "aria-selected": i === sel ? "true" : "false",
-      onclick: () => { close(); c.run(); },
-    }, span("", c.label), span("spacer"), span("dim", c.hint))));
+    const f = filtered();
+    sel = Math.min(sel, Math.max(0, f.length - 1));
+    let last = "";
+    f.forEach((c, i) => {
+      if (c.group !== last) { list.appendChild(h("div", { class: "pal-group" }, c.group)); last = c.group; }
+      list.appendChild(h("button", {
+        class: "pal-item", role: "option", "aria-selected": i === sel ? "true" : "false",
+        onclick: () => { closeModal(); c.run(); },
+      }, h("span", { class: "ellipsis", dir: c.group === "Sessions" ? "auto" : undefined }, c.label), h("span", { class: "spacer" }), c.hint ? h("kbd", { class: "kbd" }, c.hint) : null));
+    });
+    if (!f.length) list.appendChild(h("div", { class: "pal-none" }, "No matches"));
+    list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   };
-  const close = () => { overlay?.remove(); overlay = null; };
   input.addEventListener("input", () => { sel = 0; render(); });
   input.addEventListener("keydown", (e) => {
     const f = filtered();
     if (e.key === "ArrowDown") { sel = Math.min(f.length - 1, sel + 1); render(); e.preventDefault(); }
     else if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); render(); e.preventDefault(); }
-    else if (e.key === "Enter" && f[sel]) { close(); f[sel].run(); }
-    else if (e.key === "Escape") close();
+    else if (e.key === "Enter" && f[sel]) { closeModal(); f[sel].run(); }
+    else if (e.key === "Escape") { e.preventDefault(); closeModal(); }
     e.stopPropagation();
   });
-  overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Command palette", onclick: (e: Event) => e.target === overlay && close() },
-    box("palette", { class: "modal" }, input, list));
-  document.body.appendChild(overlay);
+  const d = h("dialog", { class: "palette", "aria-label": "Command palette" }, input, list) as HTMLDialogElement;
+  d.addEventListener("cancel", (e) => { e.preventDefault(); closeModal(); });
+  d.addEventListener("click", (e) => { if (e.target === d) closeModal(); });
+  openModal(d);
   render();
   input.focus();
 }
@@ -202,6 +254,7 @@ function onEvent(e: UiEvent) {
     case "permission":
       queue.push(e);
       showPermission();
+      updateMore();
       session.refreshSoon();
       return;
     case "permission_resolved":
@@ -243,7 +296,7 @@ function onEvent(e: UiEvent) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (overlay) return;
+  if (dialogOpen()) return;
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
   if (mod && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); api.newWindow().catch((er) => toast(String(er), "err")); return; }
@@ -267,16 +320,23 @@ async function boot() {
     app.textContent = `routee failed to start: ${e}`;
     return;
   }
-  applyTheme(store.themes.find((t) => t.name === store.config.theme) ?? store.themes[0]);
-  app.append(
-    h("header", { class: "titlebar" }, span("brand", "routee"), tabBar, span("spacer"), titleRight),
-    mainEl,
-    status,
-  );
+  // Dev only: ?view=<id>&theme=<name> open a view in a theme, for screenshots.
+  const devParams = import.meta.env.DEV ? new URLSearchParams(location.search) : null;
+  const devTheme = devParams?.get("theme");
+  applyTheme(store.themes.find((t) => t.name === (devTheme || store.config.theme)) ?? store.themes[0]);
+  nav.append(
+    h("div", { class: "nav-top" },
+      h("span", { class: "brand display" }, "routee"),
+      h("span", { class: "spacer" }),
+      button("", { kind: "plain", icon: "sidebar", title: "Collapse sidebar", onclick: () => setRail(!nav.classList.contains("rail")) })),
+    navList, h("div", { class: "spacer" }), navFoot);
+  setRail(localStorage.getItem(RAIL_KEY) === "rail");
+  app.append(nav, mainEl);
   store.on(renderChrome);
   await api.listSessions().catch(() => []);
   renderChrome();
-  show("session");
+  const devView = devParams?.get("view") as ViewId | null;
+  show(devView && TABS.some((t) => t.id === devView) ? devView : "session");
   await subscribe(onEvent);
   // Prompts handed back from a queue while this window was in the background come back on focus.
   window.addEventListener("focus", () => {

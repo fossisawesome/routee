@@ -1,6 +1,6 @@
 import type { Theme } from "./api";
 
-const KEYS: (keyof Theme)[] = ["bg", "panel", "border", "fg", "dim", "accent", "accent2", "ok", "warn", "err", "font"];
+const KEYS: (keyof Theme)[] = ["bg", "panel", "border", "fg", "dim", "accent", "accent2", "ok", "warn", "err", "surface", "font", "mono", "display"];
 
 /** Writes a theme into the CSS variables every style reads. */
 export function applyTheme(t: Theme | undefined) {

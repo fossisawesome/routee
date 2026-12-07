@@ -112,7 +112,7 @@ impl Default for Config {
             opencode_path: "opencode".into(),
             codex: CodexConfig::default(),
             default_cwd: None,
-            theme: "ember".into(),
+            theme: "nothing".into(),
             accounts: vec![Account::default_account()],
             failover: FailoverPolicy::default(),
             router: RouterConfig::default(),
@@ -318,10 +318,8 @@ pub struct RouterConfig {
     /// opencode model selector (`provider/model`) used to rank prompts.
     pub judge_model: String,
     pub judge_timeout_ms: u64,
-    /// Prompts shorter than this skip the judge and use heuristics.
+    /// Prompts shorter than this skip the judge and take mid level, medium effort.
     pub skip_short_chars: usize,
-    /// 0.0 leans cheaper, 1.0 leans smarter.
-    pub bias: f32,
     /// Prefer free models (no token cap) whenever one reaches the needed level.
     pub prefer_free: bool,
     pub learn_from_overrides: bool,
@@ -398,7 +396,6 @@ impl Default for RouterConfig {
             judge_model: "opencode/deepseek-v4.1-flash-free".into(),
             judge_timeout_ms: 8000,
             skip_short_chars: 40,
-            bias: 0.5,
             prefer_free: true,
             learn_from_overrides: true,
             ask_when_unclear: true,
@@ -583,6 +580,30 @@ pub fn load() -> Config {
     }
 }
 
+/// The longest name, alias or model id routee keeps. Longer ones are clipped when saved, so a
+/// pasted paragraph can't stretch every list it shows up in.
+pub const MAX_NAME: usize = 120;
+
+/// The first `max` characters of `s` (never splits a character).
+pub fn clip(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => s[..i].to_string(),
+        None => s.to_string(),
+    }
+}
+
+/// Clips every user-supplied name in the config to `MAX_NAME`.
+pub fn clip_names(cfg: &mut Config) {
+    let c = |s: &mut String| *s = clip(s, MAX_NAME);
+    cfg.accounts.iter_mut().for_each(|a| c(&mut a.name));
+    cfg.codex.accounts.iter_mut().for_each(|a| c(&mut a.name));
+    cfg.providers.iter_mut().for_each(|p| c(&mut p.name));
+    for m in cfg.router.catalog.iter_mut() {
+        c(&mut m.alias);
+        c(&mut m.id);
+    }
+}
+
 pub fn save(cfg: &Config) -> anyhow::Result<()> {
     let path = config_path();
     if let Some(parent) = path.parent() {
@@ -598,6 +619,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_names_are_clipped_to_max_name() {
+        let long = "x".repeat(500);
+        let mut cfg = Config::default();
+        cfg.accounts[0].name = long.clone();
+        cfg.codex.accounts.push(CodexAccount { name: long.clone(), ..Default::default() });
+        cfg.providers.push(ApiProvider { name: long.clone(), ..Default::default() });
+        cfg.router.catalog[0].alias = long.clone();
+        cfg.router.catalog[0].id = format!("api/{long}");
+        clip_names(&mut cfg);
+        assert_eq!(cfg.accounts[0].name.len(), MAX_NAME);
+        assert_eq!(cfg.codex.accounts.last().unwrap().name.len(), MAX_NAME);
+        assert_eq!(cfg.providers.last().unwrap().name.len(), MAX_NAME);
+        assert_eq!(cfg.router.catalog[0].alias.len(), MAX_NAME);
+        assert_eq!(cfg.router.catalog[0].id.len(), MAX_NAME);
+    }
+
+    #[test]
+    fn clipping_respects_character_boundaries() {
+        assert_eq!(clip("ab", 120), "ab");
+        let s = "é".repeat(130);
+        assert_eq!(clip(&s, 120).chars().count(), 120);
+    }
+
+    #[test]
     fn default_config_round_trips_through_toml() {
         let cfg = Config::default();
         let text = toml::to_string_pretty(&cfg).unwrap();
@@ -608,6 +653,7 @@ mod tests {
 
     #[test]
     fn missing_keys_fall_back_to_defaults() {
+        assert_eq!(Config::default().theme, "nothing");
         let back: Config = toml::from_str("theme = \"moss\"").unwrap();
         assert_eq!(back.theme, "moss");
         assert!(back.failover.auto_switch);

@@ -180,7 +180,8 @@ impl DeviceStore for DesktopStore {
         self.cache.by_fingerprint(fingerprint)
     }
 
-    fn add(&self, device: PairedDevice, secret: Secret) -> Result<(), String> {
+    fn add(&self, mut device: PairedDevice, secret: Secret) -> Result<(), String> {
+        device.name = crate::config::clip(&device.name, crate::config::MAX_NAME);
         // The same phone pairing again replaces its old entry, secret included.
         if let Some((old, _)) = self.cache.by_fingerprint(&device.fingerprint) {
             self.vault.delete(&device_key(&old.id));
@@ -234,6 +235,19 @@ mod tests {
 
     fn device(id: &str, fp: &str) -> PairedDevice {
         PairedDevice { id: id.into(), name: "Pixel".into(), fingerprint: fp.into(), paired_at: 1, last_seen: None }
+    }
+
+    #[test]
+    fn a_long_device_name_is_clipped_on_save() {
+        let dir = tmp_dir("clip");
+        let vault = Shared::default();
+        let s = DesktopStore::load(&dir, Box::new(vault.clone()));
+        let mut d = device("d1", "fp1");
+        d.name = "é".repeat(500);
+        s.add(d, Secret::generate()).unwrap();
+        assert_eq!(s.list()[0].name.chars().count(), crate::config::MAX_NAME);
+        let again = DesktopStore::load(&dir, Box::new(vault));
+        assert_eq!(again.list()[0].name.chars().count(), crate::config::MAX_NAME);
     }
 
     #[test]

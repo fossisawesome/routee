@@ -449,12 +449,6 @@ fn read_turn(msgs: &[serde_json::Value], prompt_id: &str) -> (String, Option<ser
     (replies.into_iter().filter(|r| !r.trim().is_empty()).collect::<Vec<_>>().join("\n\n"), idle)
 }
 
-/// Asks the judge model for a routing decision. Returns the raw reply text.
-pub async fn judge(cfg: &Config, prompt: &str) -> anyhow::Result<String> {
-    let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
-    ask(cfg, &cfg.router.judge_model, prompt, timeout, 400).await
-}
-
 /// One question to an opencode model, with no tools and no project folder. Paid models use the
 /// Zen API when a key is set; free ones go through the opencode CLI.
 pub async fn ask(cfg: &Config, model: &str, prompt: &str, timeout: Duration, max_tokens: u32) -> anyhow::Result<String> {

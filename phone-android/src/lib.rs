@@ -267,6 +267,20 @@ pub enum Message {
     Chat { req: u64, text: String },
     ChatReply { text: String },
     Done { req: u64, ok: bool, message: String, session_id: Option<String> },
+    /// The desktop's theme colours, each `#rrggbb`.
+    Theme {
+        name: String,
+        bg: String,
+        surface: String,
+        border: String,
+        fg: String,
+        dim: String,
+        accent: String,
+        accent2: String,
+        ok: String,
+        warn: String,
+        err: String,
+    },
 }
 
 fn name_of<T: serde::Serialize>(v: &T) -> String {
@@ -336,6 +350,9 @@ impl From<Msg> for Message {
             Msg::Chat { req, text } => Message::Chat { req, text },
             Msg::ChatReply { text } => Message::ChatReply { text },
             Msg::Done { req, ok, message, session_id } => Message::Done { req, ok, message, session_id },
+            Msg::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err } => {
+                Message::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err }
+            }
         }
     }
 }
@@ -411,6 +428,9 @@ impl TryFrom<Message> for Msg {
             Message::Chat { req, text } => Msg::Chat { req, text },
             Message::ChatReply { text } => Msg::ChatReply { text },
             Message::Done { req, ok, message, session_id } => Msg::Done { req, ok, message, session_id },
+            Message::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err } => {
+                Msg::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err }
+            }
         })
     }
 }
@@ -574,5 +594,22 @@ impl Link {
 impl Drop for Link {
     fn drop(&mut self) {
         self.disconnect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_converts_both_ways() {
+        let m = Msg::Theme {
+            name: "paper".into(), bg: "#f4efe6".into(), surface: "#fbf8f2".into(), border: "#d9d0c1".into(),
+            fg: "#2b2620".into(), dim: "#6b6257".into(), accent: "#9c4a00".into(), accent2: "#2b5f8a".into(),
+            ok: "#2e7d32".into(), warn: "#a15c00".into(), err: "#b3261e".into(),
+        };
+        let mine: Message = m.clone().into();
+        assert!(matches!(&mine, Message::Theme { name, accent, .. } if name == "paper" && accent == "#9c4a00"));
+        assert_eq!(Msg::try_from(mine).unwrap(), m);
     }
 }

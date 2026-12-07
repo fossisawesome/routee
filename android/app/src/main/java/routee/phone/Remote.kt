@@ -31,14 +31,15 @@ private fun modeNote(mode: String) = when (mode) {
 /** One approval: what it does, its exact input, and deny / approve once. */
 internal fun approvalCard(parent: LinearLayout, p: PendingInfo) {
     val ctx = parent.context
-    val box = Box(ctx, "approval · ${p.sessionTitle}")
-    box.tone = Tui.ACCENT
+    val box = Card(ctx, "approval · ${p.sessionTitle}")
+    box.tone = Palette.accent
     parent.addBlock(box)
-    box.line(spans { add(p.toolName, Tui.ACCENT); add("  ${p.summary}", Tui.FG) }, size = 13f)
+    box.line(p.toolName, Palette.fg, size = 15f, bold = true)
+    box.line(p.summary, Palette.dim, size = 14f, topDp = 2)
     val flagged = p.flags.isNotEmpty()
     val seen = p.requestId in Phone.pendingSeen
     if (flagged) {
-        box.line(spans { add("! look first: ", Tui.WARN); add(p.flags.joinToString(", "), Tui.WARN) }, size = 13f, topDp = 6)
+        box.statusLine("Look first: ${p.flags.joinToString(", ")}", "wait", Palette.warn, size = 14f, topDp = 8)
     }
     if (!flagged || seen) {
         box.code(p.detail)
@@ -52,12 +53,12 @@ internal fun approvalCard(parent: LinearLayout, p: PendingInfo) {
         row.confirmTap()
         Phone.decide(p.requestId, true)
     }.isEnabled = unlocked && (!flagged || seen)
-    if (!unlocked) box.line("Unlock the phone to approve.", Tui.DIM, size = 12f, topDp = 6)
+    if (!unlocked) box.line("Unlock the phone to approve.", Palette.dim, size = 13f, topDp = 8)
 }
 
 /** What routee said about the latest request, for the status bar. */
 internal fun doneLine(): CharSequence? = Phone.lastDone?.let { d ->
-    spans { add(if (d.ok) "✓ " else "✗ ", if (d.ok) Tui.OK else Tui.ERR); add(d.message, if (d.ok) Tui.FG else Tui.ERR) }
+    spans { add(d.message, if (d.ok) Palette.dim else Palette.err) }
 }
 
 // ---------- sessions ----------
@@ -105,29 +106,25 @@ class SessionsActivity : ComponentActivity() {
         screen.body.removeAllViews()
         val busy = Phone.sessions.count { it.busy }
         screen.titleRight.text = if (busy > 0) "$busy running" else ""
-        screen.titleRight.setTextColor(Tui.ACCENT)
+        screen.titleRight.setTextColor(Palette.accent)
 
         if (Phone.link == null) {
-            screen.box("offline").line("routee isn't connected. The lists come back when it is.", Tui.DIM, size = 13f)
+            screen.box("offline").statusLine("routee isn't connected. The lists come back when it is.", "idle", Palette.dim, size = 14f)
         }
         Phone.pending.forEach { approvalCard(screen.body, it) }
 
         val list = screen.box("sessions")
-        if (Phone.sessions.isEmpty()) list.line("No sessions yet.", Tui.DIM, size = 13f)
+        if (Phone.sessions.isEmpty()) list.line("No sessions yet.", Palette.dim, size = 14f)
         Phone.sessions.forEach { s ->
-            list.row {
-                SessionActivity.open(this, s.id)
-            }.apply {
-                line(spans {
-                    add(if (s.busy) "● " else "  ", Tui.ACCENT)
-                    add(s.title.ifBlank { "session" }, Tui.FG)
-                })
-                line(spans {
-                    add("  ${if (s.job) "assistant jobs" else s.folder}", Tui.DIM)
-                    if (!s.trusted) add(" · read-only", Tui.WARN)
-                    if (s.busy) add(" · running", Tui.ACCENT)
-                }, size = 12f)
-            }
+            list.listRow(
+                s.title.ifBlank { "Session" },
+                spans {
+                    add(if (s.job) "Assistant jobs" else s.folder, Palette.dim)
+                    if (!s.trusted) add(" · read-only", Palette.warn)
+                    if (s.busy) add(" · running", Palette.accent)
+                },
+                lead = StatusDot(this, if (s.busy) "run" else "idle"),
+            ) { SessionActivity.open(this, s.id) }
         }
 
         val fresh = screen.box("new session")
@@ -137,13 +134,13 @@ class SessionsActivity : ComponentActivity() {
                 render()
             }
         } else {
-            fresh.line("Pick a folder. New folders are added at the PC.", Tui.DIM, size = 13f)
+            fresh.line("Pick a folder. New folders are added at the PC.", Palette.dim, size = 14f)
             Phone.folders.forEach { f ->
-                fresh.row(topDp = 4) {
+                fresh.listRow(f, topDp = 4) {
                     picking = false
                     Phone.newSession(f)
                     render()
-                }.line(spans { add("> ", Tui.ACCENT); add(f, Tui.FG) }, size = 13f)
+                }
             }
             fresh.button("cancel", Look.PLAIN) {
                 picking = false
@@ -160,9 +157,9 @@ class SessionsActivity : ComponentActivity() {
 class SessionActivity : ComponentActivity() {
     private lateinit var screen: Screen
     private lateinit var prompt: EditText
-    private lateinit var modeButton: TuiButton
-    private lateinit var stopButton: TuiButton
-    private lateinit var sendButton: TuiButton
+    private lateinit var modeButton: PillButton
+    private lateinit var stopButton: PillButton
+    private lateinit var sendButton: PillButton
     private val refresh = { render() }
     private var shownFor: List<Any?>? = null
     private var sessionId = ""
@@ -206,8 +203,8 @@ class SessionActivity : ComponentActivity() {
     }
 
     private fun showMode() {
-        modeButton.text = "mode: $mode · ${modeNote(mode)}"
-        modeButton.textSize = 13f
+        modeButton.text = "${mode.replaceFirstChar { it.uppercase() }} · ${modeNote(mode)}"
+        modeButton.textSize = 14f
     }
 
     override fun onStart() {
@@ -243,22 +240,22 @@ class SessionActivity : ComponentActivity() {
             s.busy -> "running"
             else -> "idle"
         }
-        screen.titleRight.setTextColor(if (s?.busy == true) Tui.ACCENT else Tui.DIM)
+        screen.titleRight.setTextColor(if (s?.busy == true) Palette.accent else Palette.dim)
 
         val head = screen.box(s?.title?.ifBlank { "session" } ?: "session")
         if (s != null) {
             val kv = head.kv()
-            kv.row("folder", if (s.job) "assistant jobs · ${s.folder}" else s.folder)
-            if (!s.trusted) kv.row("trust", "not trusted: runs read-only in plan mode", Tui.WARN)
+            kv.row("Folder", if (s.job) "Assistant jobs · ${s.folder}" else s.folder)
+            if (!s.trusted) kv.row("Trust", "Not trusted: runs read-only in plan mode", Palette.warn)
         } else {
-            head.line(if (Phone.link == null) "routee isn't connected." else "Loading…", Tui.DIM, size = 13f)
+            head.line(if (Phone.link == null) "routee isn't connected." else "Loading…", Palette.dim, size = 14f)
         }
         mine.forEach { approvalCard(screen.body, it) }
 
         val log = screen.box("transcript")
-        if (Phone.transcript.isEmpty()) log.line("Nothing here yet.", Tui.DIM, size = 13f)
+        if (Phone.transcript.isEmpty()) log.line("Nothing here yet.", Palette.dim, size = 14f)
         Phone.transcript.forEach { entry(log, it) }
-        if (s?.busy == true) log.ticking(100, topDp = 6) { t -> spans { add(spinner(t) + " working", Tui.ACCENT) } }
+        if (s?.busy == true) log.ticking(400, topDp = 10) { t -> spans { add("Working " + spinner(t), Palette.dim) } }
 
         val busy = s?.busy == true
         stopButton.isEnabled = busy
@@ -267,14 +264,14 @@ class SessionActivity : ComponentActivity() {
         if (force || grew) screen.scroll.post { screen.scroll.scrollTo(0, screen.body.height) }
     }
 
-    private fun entry(box: Box, e: EntryInfo) {
+    private fun entry(box: Card, e: EntryInfo) {
         when (e.kind) {
-            "you" -> box.line(spans { add("> ", Tui.ACCENT); add(e.text, Tui.ACCENT) }, size = 13f, topDp = 10)
-            "reply" -> box.line(e.text, Tui.FG, size = 13f, topDp = 6)
-            "tool" -> box.line(spans { add("· ", Tui.DIM); add(e.text, Tui.DIM) }, size = 12f, topDp = 4)
-            "result" -> if (e.error) box.line(e.text.lines().take(6).joinToString("\n"), Tui.ERR, size = 12f, topDp = 2)
-            "notice" -> box.line(e.text, if (e.error) Tui.ERR else Tui.DIM, size = 12f, topDp = 4)
-            "done" -> box.line("— done —", Tui.DIM, size = 12f, topDp = 6)
+            "you" -> box.bubble(e.text, topDp = 14)
+            "reply" -> box.line(e.text, Palette.fg, size = 15f, topDp = 8).apply { textDirection = View.TEXT_DIRECTION_FIRST_STRONG }
+            "tool" -> box.statusLine(e.text, "ok", Palette.dim, size = 13f, topDp = 6).apply { typeface = Palette.mono; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+            "result" -> if (e.error) box.code(e.text.lines().take(6).joinToString("\n"), topDp = 4).apply { setTextColor(Palette.err) }
+            "notice" -> box.line(e.text, if (e.error) Palette.err else Palette.dim, size = 13f, topDp = 6)
+            "done" -> box.line("Done", Palette.dim, size = 12f, topDp = 8)
             else -> {}
         }
     }
@@ -333,16 +330,16 @@ class ChatActivity : ComponentActivity() {
         Phone.pending.forEach { approvalCard(screen.body, it) }
         val box = screen.box("chat")
         if (Phone.chat.isEmpty()) {
-            box.line("Ask a question, start work in a session, or give routee a job to run on the PC.", Tui.DIM, size = 13f)
+            box.line("Ask a question, start work in a session, or give routee a job to run on the PC.", Palette.dim, size = 14f)
         }
         Phone.chat.forEachIndexed { i, (you, text) ->
             if (you) {
-                box.line(spans { add("> ", Tui.ACCENT); add(text, Tui.ACCENT) }, size = 13f, topDp = if (i == 0) 0 else 10)
+                box.bubble(text, topDp = if (i == 0) 0 else 14)
             } else {
-                box.line(text, Tui.FG, size = 13f, topDp = 4)
+                box.line(text, Palette.fg, size = 15f, topDp = 8).apply { textDirection = View.TEXT_DIRECTION_FIRST_STRONG }
             }
         }
-        screen.status.text = doneLine() ?: if (Phone.link != null) "● connected" else "○ routee isn't connected"
+        screen.status.text = doneLine() ?: if (Phone.link != null) "Connected" else "routee isn't connected"
         if (force || grew) screen.scroll.post { screen.scroll.scrollTo(0, screen.body.height) }
     }
 }
