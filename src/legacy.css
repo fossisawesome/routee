@@ -1,4 +1,7 @@
 /* Old TUI view rules, kept only until each view moves to the new design. Deleted at the end. */
+.view { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 28px 32px; display: flex; flex-wrap: wrap; gap: 28px; align-content: flex-start; }
+.col { flex: 1 1 440px; min-width: 0; display: flex; flex-direction: column; gap: 28px; }
+
 /* ---------- boxes ---------- */
 .box { position: relative; border: 1px solid var(--border); padding: 16px 14px 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .box-label { position: absolute; top: -10px; left: 10px; background: var(--bg); padding: 0 6px; color: var(--dim); white-space: nowrap; }
@@ -16,24 +19,10 @@
 .mono-pre { white-space: pre-wrap; word-break: break-word; margin: 0; font: inherit; }
 
 /* ---------- controls ---------- */
-.btn {
-  background: transparent; border: 1px solid var(--border); color: var(--fg);
-  padding: 4px 12px; min-height: 32px; cursor: pointer;
-}
-.btn:hover { border-color: var(--dim); }
-.btn.primary { border-color: var(--accent); color: var(--accent); }
-.btn.solid { background: var(--accent); border-color: var(--accent); color: var(--bg); }
-.btn.danger { border-color: var(--err); color: var(--err); }
-.btn:disabled { opacity: .5; cursor: default; }
 .link { background: none; border: 0; padding: 0; color: var(--accent2); cursor: pointer; text-decoration: underline; min-height: 24px; }
 .check { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; color: var(--fg); min-height: 24px; }
 .check .mark { color: var(--dim); }
 .check[aria-checked="true"] .mark { color: var(--ok); }
-.field {
-  background: var(--panel); border: 1px solid var(--border); color: var(--fg);
-  padding: 6px 10px; min-height: 34px; width: 100%;
-}
-textarea.field { resize: vertical; min-height: 160px; line-height: 1.5; }
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; row-gap: 6px; align-items: center; }
 .kv label { color: var(--dim); }
 
@@ -126,14 +115,6 @@ body.hide-thinking .msg-thinking { display: none; }
 .mode-btn { background: transparent; border: 1px solid currentColor; padding: 2px 10px; min-height: 30px; cursor: pointer; }
 .spin { color: var(--accent); }
 
-/* ---------- modal ---------- */
-.overlay { position: fixed; inset: 0; background: color-mix(in srgb, var(--bg) 70%, transparent); display: flex; align-items: center; justify-content: center; z-index: 20; padding: 24px; }
-.modal { background: var(--bg); width: min(720px, 100%); max-height: 80vh; overflow: auto; border-color: var(--accent); }
-.modal > .box-label { color: var(--accent); }
-.palette-list { display: flex; flex-direction: column; }
-.palette-item { background: none; border: 0; text-align: left; padding: 4px 6px; cursor: pointer; color: var(--fg); min-height: 30px; display: flex; gap: 12px; }
-.palette-item[aria-selected="true"] { background: var(--hl); color: var(--accent); }
-
 /* ---------- grid (router matrix) ---------- */
 .matrix { display: grid; grid-template-columns: 70px repeat(5, minmax(48px, 1fr)); gap: 2px; text-align: center; min-width: 380px; }
 .matrix .cell { padding: 3px 0; background: var(--hl); }
@@ -183,7 +164,6 @@ body.hide-thinking .msg-thinking { display: none; }
 .comment-text { text-align: left; color: var(--fg); text-decoration: none; }
 .comment-pop { position: fixed; z-index: 25; width: 300px; background: var(--bg); transform: translate(8px, 8px); gap: 8px; }
 .design-composer { flex: 0 0 auto; gap: 8px; }
-.field.mono { font-family: inherit; white-space: pre; resize: vertical; }
 
 /* ---------- themes ---------- */
 .swatches { display: flex; gap: 2px; }
