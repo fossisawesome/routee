@@ -124,7 +124,7 @@ async fn run_once(
         cmd.current_dir(cwd);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
+    let mut child = proc_util::spawn(&mut cmd)?;
     if let (Some(tx), Some(pid)) = (pid_out, child.id()) {
         let _ = tx.send(pid);
     }
@@ -218,7 +218,7 @@ pub async fn server(cfg: &Config) -> anyhow::Result<Server> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn()?;
+    let mut child = proc_util::spawn(&mut cmd)?;
     let srv = Server { base: format!("http://127.0.0.1:{port}"), password };
     for _ in 0..80 {
         if let Ok(Some(st)) = child.try_wait() {

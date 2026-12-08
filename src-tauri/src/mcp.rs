@@ -200,7 +200,7 @@ async fn test_stdio(s: &McpServer) -> anyhow::Result<Vec<String>> {
         .ok_or_else(|| anyhow::anyhow!("command not found: {}", s.command))?;
     let mut cmd = proc_util::command(&bin);
     cmd.args(&s.args).envs(&s.env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = cmd.spawn()?;
+    let mut child = proc_util::spawn(&mut cmd)?;
     let mut stdin = child.stdin.take().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
     let send = |v: Value| format!("{}\n", v);
