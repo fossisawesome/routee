@@ -1,5 +1,6 @@
 // The chat view's state and everything it does. views/Chat.svelte draws it.
-import { ask, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
+import { confirm } from "./confirm";
 import { flushSync, mount, unmount } from "svelte";
 import { api, type Entry, type Session, type SessionSummary, type Task, type UiEvent } from "./api";
 import { type Artifact, type Block, fileArtifact, versionsOf } from "./artifacts";
@@ -350,7 +351,7 @@ export class SessionView {
     if (!session) return;
     const busy = open ? this.busy : await api.isBusy(session.id).catch(() => false);
     const running = busy ? " Its running turn is stopped." : "";
-    if (!(await ask(`Delete chat "${session.title}"? Its routee transcript is removed.${running}`, { title: "Delete chat", kind: "warning" }))) return;
+    if (!(await confirm(`Delete chat "${session.title}"? Its routee transcript is removed.${running}`, { title: "Delete chat", kind: "warning" }))) return;
     try {
       // A turn left running would carry on with nowhere to report to.
       await api.stopTurn(session.id);
@@ -441,7 +442,7 @@ export class SessionView {
   }
 
   async trust(cwd: string) {
-    const ok = await ask(
+    const ok = await confirm(
       `Trust ${cwd} and every folder inside it?\n\n` +
         "Agents will be able to edit files and run commands there (as your mode allows), and its hooks, " +
         "MCP servers, plugins and instruction files will load.",
@@ -459,7 +460,7 @@ export class SessionView {
 
   async untrust(cwd: string, by: string | null) {
     if (by && by !== cwd) {
-      const ok = await ask(`This folder is trusted through ${by}. Revoking removes trust from that folder and everything in it.`, {
+      const ok = await confirm(`This folder is trusted through ${by}. Revoking removes trust from that folder and everything in it.`, {
         title: "Revoke trust",
         kind: "warning",
         okLabel: "Revoke",
@@ -539,7 +540,7 @@ export class SessionView {
   async undoRewind(entry: number) {
     const id = this.session?.id;
     if (!id) return;
-    const ok = await ask("Put the files back as they were just before that rewind? Edits made since are undone.", { title: "Undo rewind", kind: "warning", okLabel: "Undo rewind", cancelLabel: "Cancel" });
+    const ok = await confirm("Put the files back as they were just before that rewind? Edits made since are undone.", { title: "Undo rewind", kind: "warning", okLabel: "Undo rewind", cancelLabel: "Cancel" });
     if (ok) await this.rewind(id, entry, null, false, true);
   }
 

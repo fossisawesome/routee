@@ -1,6 +1,6 @@
 <!-- Claude and Codex subscription accounts, failover policy, model APIs and the opencode key. -->
 <script lang="ts">
-  import { ask } from "@tauri-apps/plugin-dialog";
+  import { confirm } from "../../confirm";
   import { untrack } from "svelte";
   import { api, type AccountView } from "../../api";
   import { toast } from "../../toasts.svelte";
@@ -50,7 +50,7 @@
   }
 
   async function remove(a: AccountView) {
-    if (await ask(`Remove ${a.account.name} from routee? Its config folder stays on disk.`, { title: "Remove account", kind: "warning" })) act(api.removeAccount(a.account.id));
+    if (await confirm(`Remove ${a.account.name} from routee? Its config folder stays on disk.`, { title: "Remove account", kind: "warning" })) act(api.removeAccount(a.account.id));
   }
 
   function clampInt(v: string, lo: number, hi: number) {
