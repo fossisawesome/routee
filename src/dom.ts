@@ -33,14 +33,6 @@ function append(el: Node, children: Child[]) {
   }
 }
 
-export function span(cls: string, ...children: Child[]) {
-  return h("span", { class: cls }, ...children);
-}
-
 export function clear(el: Element) {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
-
-export { ago, cost, duration, kfmt, until } from "./format";
-
-export { toast } from "./toasts.svelte";

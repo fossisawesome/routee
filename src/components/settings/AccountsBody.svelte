@@ -3,7 +3,7 @@
   import { ask } from "@tauri-apps/plugin-dialog";
   import { untrack } from "svelte";
   import { api, type AccountView } from "../../api";
-  import { toast } from "../../dom";
+  import { toast } from "../../toasts.svelte";
   import { kfmt, until } from "../../format";
   import { store } from "../../state.svelte";
   import Button from "../Button.svelte";

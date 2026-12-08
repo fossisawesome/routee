@@ -5,7 +5,8 @@
 // Mouse: drag the background to pan, ctrl+wheel to zoom, drag an artboard's label to move it,
 // drag its corner to resize. Keys: c comment mode, f fit, esc leave comment mode.
 import { api, type Artboard, type DesignComment, type DesignState } from "../api";
-import { clear, h, toast } from "../dom";
+import { clear, h } from "../dom";
+import { toast } from "../toasts.svelte";
 import { store } from "../state.svelte";
 import { button, card, dot, empty, group, icon, row, selectEl, textInput } from "../ui";
 import type { SessionView } from "../chat.svelte";

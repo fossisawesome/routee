@@ -12,7 +12,8 @@
   import Row from "../components/Row.svelte";
   import Switch from "../components/Switch.svelte";
   import SwitchRow from "../components/SwitchRow.svelte";
-  import { ago, toast } from "../dom";
+  import { ago } from "../format";
+  import { toast } from "../toasts.svelte";
   import { phone } from "../phone-events.svelte";
   import { store } from "../state.svelte";
   import type { DotState } from "../ui";

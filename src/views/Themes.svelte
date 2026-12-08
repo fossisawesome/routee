@@ -7,7 +7,7 @@
   import Card from "../components/Card.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import ThemeMini from "../components/ThemeMini.svelte";
-  import { toast } from "../dom";
+  import { toast } from "../toasts.svelte";
   import { store } from "../state.svelte";
   import { applyTheme } from "../theme";
 

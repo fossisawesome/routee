@@ -21,7 +21,7 @@
   import Row from "../components/Row.svelte";
   import Switch from "../components/Switch.svelte";
   import Toggle from "../components/Toggle.svelte";
-  import { toast } from "../dom";
+  import { toast } from "../toasts.svelte";
   import { store } from "../state.svelte";
 
   const PLACEHOLDER = 'npx -y @modelcontextprotocol/server-github\nhttps://mcp.example.com/mcp\n{"mcpServers": {...}}';

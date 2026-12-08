@@ -20,7 +20,7 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Catalog from "../components/settings/Catalog.svelte";
   import Toggle from "../components/Toggle.svelte";
-  import { toast } from "../dom";
+  import { toast } from "../toasts.svelte";
   import { duration } from "../format";
   import { rebuild } from "../rebuild";
   import { routes } from "../routes";

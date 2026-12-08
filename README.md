@@ -1,6 +1,6 @@
 # routee
 
-A clean, minimal desktop harness for AI coding. Built with Tauri 2, TypeScript and a Rust backend.
+A clean, minimal desktop harness for AI coding. Built with Tauri 2, Svelte 5, TypeScript and a Rust backend.
 
 routee runs coding turns three ways, and one chat can move between all of them:
 

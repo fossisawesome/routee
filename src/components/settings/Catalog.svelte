@@ -2,7 +2,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api, type Level, type ModelEntry } from "../../api";
-  import { toast } from "../../dom";
+  import { toast } from "../../toasts.svelte";
   import { store } from "../../state.svelte";
   import Button from "../Button.svelte";
   import Card from "../Card.svelte";

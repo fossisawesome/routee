@@ -4,7 +4,7 @@
   import { untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { api, type CodexAccount, type CodexStatus } from "../../api";
-  import { toast } from "../../dom";
+  import { toast } from "../../toasts.svelte";
   import { kfmt, until } from "../../format";
   import { store } from "../../state.svelte";
   import Button from "../Button.svelte";

@@ -1,6 +1,6 @@
 // What the Phone page knows, kept between visits, and the backend events that reach it.
 import { api, type PhoneConfig, type PhoneIface, type PhonePairing, type PhoneStatus } from "./api";
-import { toast } from "./dom";
+import { toast } from "./toasts.svelte";
 import { store } from "./state.svelte";
 
 class Phone {
