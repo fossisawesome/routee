@@ -1,7 +1,7 @@
 <!-- Phone calls: turn them on, choose where routee listens, pair phones with a QR code, and set
      when routee rings you. Spec: docs/phone.md. -->
 <script lang="ts">
-  import { ask } from "@tauri-apps/plugin-dialog";
+  import { confirm } from "../confirm";
   import { onDestroy, onMount } from "svelte";
   import { api, type PhoneConfig, type PhoneIface, type PhoneModel, type PhonePairing } from "../api";
   import Button from "../components/Button.svelte";
@@ -110,7 +110,7 @@
   }
 
   async function leave() {
-    const ok = await ask(`Stop using ${host}? Phones paired through it can't reach routee until you pair them again. The relay's owner can also remove routee there.`, { title: "Leave relay", kind: "warning" });
+    const ok = await confirm(`Stop using ${host}? Phones paired through it can't reach routee until you pair them again. The relay's owner can also remove routee there.`, { title: "Leave relay", kind: "warning" });
     if (!ok) return;
     try {
       await api.phone.relayLeave();
@@ -168,7 +168,7 @@
   // ---------- devices ----------
   async function revoke(id: string, name: string) {
     // The plugin's dialog, awaited: window.confirm doesn't block in this webview.
-    const ok = await ask(`Forget ${name}? It disconnects now and has to pair again.`, { title: "Revoke phone", kind: "warning" });
+    const ok = await confirm(`Forget ${name}? It disconnects now and has to pair again.`, { title: "Revoke phone", kind: "warning" });
     if (!ok) return;
     try {
       await api.phone.revoke(id);

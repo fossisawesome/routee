@@ -1,6 +1,6 @@
 <!-- Model APIs that routee's own agent loop calls directly. -->
 <script lang="ts">
-  import { ask } from "@tauri-apps/plugin-dialog";
+  import { confirm } from "../../confirm";
   import { untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { api, type ApiProvider, type ProviderStatus } from "../../api";
@@ -38,7 +38,7 @@
   }
 
   async function remove(p: ApiProvider, i: number) {
-    if (await ask(`Remove ${p.name}?`, { title: "Remove model API", kind: "warning" })) save((l) => l.splice(i, 1));
+    if (await confirm(`Remove ${p.name}?`, { title: "Remove model API", kind: "warning" })) save((l) => l.splice(i, 1));
   }
 
   function add() {

@@ -15,8 +15,8 @@
     sidebar.tick;
     if (sidebar.view === "design") return "Design";
     if (sidebar.view === "settings") return "Settings";
-    const chat = sidebar.chats.find((c) => c.id === sidebar.current);
-    return chat ? chat.title || "Untitled" : "";
+    // A chat's name is in its own header, where it can be renamed: not repeated here.
+    return "";
   });
 
   const act = (what: "minimize" | "toggleMaximize" | "close") => getCurrentWindow()[what]().catch((e) => toast(String(e), "err"));

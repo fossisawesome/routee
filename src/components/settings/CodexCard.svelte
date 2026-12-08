@@ -1,6 +1,6 @@
 <!-- OpenAI's Codex CLI with one or more ChatGPT accounts, each signed in through Codex itself. -->
 <script lang="ts">
-  import { ask } from "@tauri-apps/plugin-dialog";
+  import { confirm } from "../../confirm";
   import { untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { api, type CodexAccount, type CodexStatus } from "../../api";
@@ -57,11 +57,11 @@
   }
 
   async function signOut(a: CodexAccount) {
-    if (await ask(`Sign ${a.name} out of Codex?`, { title: "Sign out", kind: "warning" })) act(api.codexLogout(a.id), `${a.name} signed out`);
+    if (await confirm(`Sign ${a.name} out of Codex?`, { title: "Sign out", kind: "warning" })) act(api.codexLogout(a.id), `${a.name} signed out`);
   }
 
   async function remove(a: CodexAccount, i: number) {
-    if (await ask(`Remove ${a.name} from routee? Its folder (and sign-in) stays on disk: ${a.home}`, { title: "Remove account", kind: "warning" })) save((l) => l.splice(i, 1));
+    if (await confirm(`Remove ${a.name} from routee? Its folder (and sign-in) stays on disk: ${a.home}`, { title: "Remove account", kind: "warning" })) save((l) => l.splice(i, 1));
   }
 
   const move = (from: number, to: number) => {
