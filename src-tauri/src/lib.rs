@@ -32,6 +32,7 @@ use engine::{Engine, PermReply, UiEvent};
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::{Manager, State};
+use tauri_plugin_window_state::StateFlags;
 
 type Eng<'a> = State<'a, Arc<Engine>>;
 type Res<T> = Result<T, String>;
@@ -877,6 +878,13 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        // The main window comes back where and how big it was. Extra windows open fresh.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .with_filter(|label| label == "main")
+                .build(),
+        )
         .setup(|app| {
             let engine = Engine::new(app.handle().clone());
             app.manage(engine.clone());
