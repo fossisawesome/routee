@@ -523,6 +523,7 @@ export const api = {
   setTheme: (name: string) => invoke<void>("set_theme", { name }),
   saveTheme: (theme: Theme) => invoke<string>("save_theme", { theme }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
+  gitChanges: (cwd: string) => invoke<GitView>("git_changes", { cwd }),
   folderTrust: (cwd: string) => invoke<FolderTrust>("folder_trust", { cwd }),
   trustFolder: (cwd: string) => invoke<string>("trust_folder", { cwd }),
   untrustFolder: (cwd: string) => invoke<string[]>("untrust_folder", { cwd }),
@@ -560,4 +561,22 @@ export const api = {
 
 export function onEvent(cb: (e: UiEvent) => void): Promise<UnlistenFn> {
   return listen<UiEvent>("routee://event", (msg) => cb(msg.payload));
+}
+
+/** What a folder has that its remote doesn't (src-tauri/src/gitview.rs). */
+export interface GitView {
+  state: "ok" | "no_folder" | "untrusted" | "no_git" | "not_repo" | "error";
+  message: string;
+  base: string;
+  files: GitFile[];
+  more: number;
+}
+export interface GitFile {
+  path: string;
+  from: string | null;
+  kind: "modified" | "new" | "deleted" | "renamed";
+  add: number;
+  del: number;
+  note: "binary" | "large" | "link" | null;
+  hunks: { n: number; add: boolean; text: string }[][];
 }

@@ -8,6 +8,7 @@ mod codex;
 mod config;
 mod design;
 mod engine;
+mod gitview;
 #[allow(dead_code)] // wired into the agent loop in the next part of step 2
 mod guard;
 mod llm;
@@ -713,6 +714,17 @@ fn design_brief(cwd: String, selected: Option<String>, request: String) -> Res<S
     design::agent_brief(&cwd, selected.as_deref(), &request).map_err(err)
 }
 
+// ---------- the changes panel ----------
+
+#[tauri::command]
+async fn git_changes(e: Eng<'_>, cwd: String) -> Res<gitview::GitView> {
+    // Checked here, not only in the page: git can run what a repository's config names.
+    if !cwd.is_empty() && !trust::is_trusted(&e.cfg(), &cwd) {
+        return Ok(gitview::GitView::state("untrusted"));
+    }
+    tauri::async_runtime::spawn_blocking(move || gitview::changes(&cwd)).await.map_err(|x| x.to_string())
+}
+
 // ---------- folder trust ----------
 
 #[derive(Serialize)]
@@ -1015,6 +1027,7 @@ pub fn run() {
             design_brief,
             open_path,
             open_link,
+            git_changes,
             folder_trust,
             trust_folder,
             untrust_folder,

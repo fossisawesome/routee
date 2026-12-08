@@ -60,6 +60,9 @@ export class SessionView {
   /** The folder the "isn't trusted" notice is about, and whether its details are open. */
   untrusted = $state<string | null>(null);
   details = $state(false);
+  /** The changes panel: open or not (remembered), and a count that asks it to read again. */
+  changes = $state(localStorage.getItem("routee.changes") === "open");
+  changed = $state(0);
   context = $state("");
 
   // Filled in by Chat.svelte as it is drawn.
@@ -365,8 +368,14 @@ export class SessionView {
     this.focus();
   }
 
+  toggleChanges() {
+    this.changes = !this.changes;
+    localStorage.setItem("routee.changes", this.changes ? "open" : "closed");
+  }
+
   /** Untrusted folders get a one-line notice explaining the read-only limits, with a way to trust them. */
   private async renderTrust() {
+    this.changed++;
     this.untrusted = null;
     this.trusted = null;
     const cwd = this.session?.cwd;
@@ -537,6 +546,7 @@ export class SessionView {
       case "entry":
         this.session!.entries.push(e.entry);
         this.appendEntry(e.entry);
+        if (e.entry.kind === "tool_result") this.changed++;
         break;
       case "delta":
         this.log.delta(e.text);
@@ -561,6 +571,7 @@ export class SessionView {
         this.busy = e.busy;
         if (!e.busy) {
           this.stopping = false;
+          this.changed++;
           this.log.settle();
           markSeen(e.session_id);
           this.claudeCommands = null; // a run may have offered new ones
