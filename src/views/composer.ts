@@ -1,10 +1,10 @@
 // Composer pieces for the session view: the "/" menu, the prompt queue,
-// attachments, and the status icon beside each session's name.
+// and attachments.
 import { open } from "@tauri-apps/plugin-dialog";
-import type { Effort, ModelEntry, SessionSummary } from "../api";
+import type { Effort, ModelEntry } from "../api";
 import { clear, h, span } from "../dom";
 import { sessionKey, store } from "../state.svelte";
-import { button, dot, icon, type DotState } from "../ui";
+import { button, icon } from "../ui";
 
 export interface SlashItem {
   name: string;
@@ -175,24 +175,6 @@ export class Attachments {
 }
 
 /** Remembers that the user has seen a session as it is now. */
-export function markSeen(id: string) {
-  localStorage.setItem(`routee.seen.${id}`, String(Math.floor(Date.now() / 1000)));
-}
-
-/** The small dot before a session's name: running, waiting for approval, asked a question,
- * failed, or finished since the user last looked. */
-export function statusIcon(s: SessionSummary, current: boolean): HTMLElement {
-  const seen = Number(localStorage.getItem(`routee.seen.${s.id}`) ?? 0);
-  const [state, label]: [DotState, string] =
-    s.status === "running" ? ["run", "Running"]
-    : s.status === "waiting" ? ["wait", "Waiting for your approval"]
-    : s.status === "question" ? ["ask", "Asked a question before starting"]
-    : s.status === "error" ? ["err", "The last turn failed"]
-    : !current && seen > 0 && s.updated > seen ? ["new", "Finished since you last looked"]
-    : ["idle", ""];
-  return dot(state, label || undefined);
-}
-
 const ALL_EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 
 /** The effort levels a model offers, lowest first: what its provider lists, else a guess by

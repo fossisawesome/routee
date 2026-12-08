@@ -1,25 +1,21 @@
 // routee app shell: the sidebar, the active view (chat, design or settings), the command
 // palette and approval prompts.
+import { mount } from "svelte";
 import { api, onEvent as subscribe, type UiEvent } from "./api";
 import { clear, h, toast } from "./dom";
-import type { SettingsPage } from "./projects";
-import { button } from "./ui";
+import { phoneEvent, phoneLine } from "./phone-events.svelte";
+import { SETTINGS_PAGES, type SettingsPage } from "./projects";
+import { rebuild } from "./rebuild";
+import { logRoute } from "./routes";
+import { openSettings, settings } from "./settings-state.svelte";
+import { sidebar } from "./sidebar-state.svelte";
 import { MODES, store } from "./state.svelte";
 import { applyTheme } from "./theme";
+import { button } from "./ui";
 import { DesignView } from "./views/design";
-import Themes from "./views/Themes.svelte";
-import Tools from "./views/Tools.svelte";
-import { phoneEvent, phoneLine } from "./phone-events.svelte";
-import Phone from "./views/Phone.svelte";
-import { logRoute } from "./routes";
-import Accounts from "./views/Accounts.svelte";
-import Models from "./views/Models.svelte";
 import { SessionView } from "./views/session";
-import { sveltePage } from "./svelte-page";
-import Advanced from "./views/Advanced.svelte";
-import General from "./views/General.svelte";
-import { SETTINGS_PAGES, SettingsView } from "./views/settings";
-import { Sidebar } from "./views/sidebar";
+import Settings from "./views/Settings.svelte";
+import Sidebar from "./views/Sidebar.svelte";
 
 type ViewId = "chat" | "design" | "settings";
 
@@ -34,36 +30,20 @@ const session = new SessionView(
   (to) => (to === "design" ? show("design") : showSettings(to)),
   (list, current) => sidebar.render(list, current),
 );
-const models = sveltePage(Models);
-const phone = sveltePage(Phone);
 const design = new DesignView(session, () => show("chat"));
-const settings = new SettingsView({
-  general: sveltePage(General),
-  appearance: sveltePage(Themes),
-  accounts: sveltePage(Accounts),
-  models,
-  tools: sveltePage(Tools),
-  phone,
-  advanced: sveltePage(Advanced),
-});
-const sidebar = new Sidebar({
-  open: (id) => { show("chat"); session.open(id); },
-  newChat: (cwd) => newChat(cwd),
-  design: () => show("design"),
-  settings: (page) => showSettings(page),
-  hide: () => setHidden(true),
-});
+const settingsEl = h("div", { class: "settings" });
+mount(Settings, { target: settingsEl });
 
 function show(id: ViewId, page?: SettingsPage) {
   // A field being typed in saves on blur; taking its view away must not lose it.
   if (mainEl.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
   active = id;
-  sidebar.setOpen(false);
-  sidebar.setActive(id);
+  sidebar.open = false;
+  sidebar.view = id;
   clear(mainEl);
   if (id === "settings") {
-    mainEl.appendChild(settings.el);
-    settings.show(page);
+    mainEl.appendChild(settingsEl);
+    openSettings(page);
   } else if (id === "design") {
     mainEl.appendChild(design.el);
     design.show();
@@ -88,14 +68,14 @@ function setHidden(on: boolean) {
   localStorage.setItem(SIDE_KEY, on ? "hidden" : "shown");
 }
 function toggleSide() {
-  if (window.matchMedia("(max-width: 860px)").matches) sidebar.setOpen(!sidebar.isOpen);
+  if (window.matchMedia("(max-width: 860px)").matches) sidebar.open = !sidebar.open;
   else setHidden(false);
 }
 
 function renderChrome() {
   // Thinking already in a transcript is hidden, not removed, so turning it back on shows it again.
   document.body.classList.toggle("hide-thinking", !store.config.show_thinking);
-  sidebar.renderNotices();
+  sidebar.redraw();
 }
 
 // ---------- approvals ----------
@@ -293,7 +273,7 @@ function onEvent(e: UiEvent) {
         store.notify();
         // Only engine changes (a re-rank) re-render: a save from the Models page itself would
         // otherwise rebuild the form under the cursor.
-        if (active === "settings" && settings.page === "models" && e.summary) models.show();
+        if (active === "settings" && settings.page === "models" && e.summary) rebuild(() => settings.visit++);
         if (e.summary) toast(`catalog · ${e.summary}`, "ok");
       });
       return;
@@ -314,7 +294,7 @@ document.addEventListener("keydown", (e) => {
   if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); newChat(); return; }
   if (mod && e.key === ",") { e.preventDefault(); showSettings(); return; }
   if (e.key === "Escape") {
-    if (sidebar.isOpen) sidebar.setOpen(false);
+    if (sidebar.open) sidebar.open = false;
     else if (active !== "chat") show("chat");
     else session.stop();
   }
@@ -336,8 +316,20 @@ async function boot() {
   const devTheme = devParams?.get("theme");
   applyTheme(store.themes.find((t) => t.name === (devTheme || store.config.theme)) ?? store.themes[0]);
   const strip = h("div", { class: "side-strip" }, button("", { kind: "plain", icon: "sidebar", title: "Show sidebar", onclick: toggleSide }));
-  const scrim = h("div", { class: "side-scrim", onclick: () => sidebar.setOpen(false) });
-  app.append(sidebar.el, scrim, strip, mainEl);
+  const scrim = h("div", { class: "side-scrim", onclick: () => (sidebar.open = false) });
+  mount(Sidebar, {
+    target: app,
+    props: {
+      act: {
+        open: (id: string) => { show("chat"); session.open(id); },
+        newChat,
+        design: () => show("design"),
+        settings: showSettings,
+        hide: () => setHidden(true),
+      },
+    },
+  });
+  app.append(scrim, strip, mainEl);
   setHidden(localStorage.getItem(SIDE_KEY) === "hidden");
   store.on(renderChrome);
   await session.refreshSessions().catch(() => {});

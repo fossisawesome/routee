@@ -10,7 +10,8 @@ import { Drafts } from "../drafts";
 import { renderMarkdown } from "../markdown";
 import { recentFolders, showContext, type SettingsPage } from "../projects";
 import { finishThinking, liveThinkingEl, thinkingEl } from "./common";
-import { Attachments, markSeen, ModelPicker, QueueBar, SlashMenu, type SlashItem } from "./composer";
+import { markSeen } from "../chat-status";
+import { Attachments, ModelPicker, QueueBar, SlashMenu, type SlashItem } from "./composer";
 
 /** routee's own session commands, for the "/" menu (anything else goes to Claude Code). */
 const ROUTEE_COMMANDS: SlashItem[] = [
