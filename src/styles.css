@@ -773,3 +773,38 @@ body.hide-thinking .msg-thinking { display: none; }
   .tasks[open]::details-content { block-size: auto; }
   .design-world.gliding { transition: transform 250ms var(--ease-in-out); }
 }
+
+/* ---------- the changes panel ---------- */
+.chat { position: relative; }
+.chat.with-changes { padding-right: var(--changes); }
+.chat { --changes: min(440px, 42%); }
+.changes {
+  position: absolute; z-index: 6; top: 0; right: 0; bottom: 0; width: var(--changes);
+  display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-left: 1px solid var(--sep);
+  transition: transform 220ms var(--ease-out), opacity 220ms var(--ease-out);
+}
+@starting-style { .changes { opacity: 0; transform: translateX(12px); } }
+.changes-head { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 8px 8px 8px 14px; white-space: nowrap; }
+.changes-base { padding: 0 14px 6px; }
+.changes-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 6px 12px; }
+.changes-why { padding: 12px 8px; }
+.change-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 0 8px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--fg); text-align: left; }
+@media (hover: hover) and (pointer: fine) { .change-row:hover { background: var(--fill); } }
+.change-row .icon { flex: 0 0 auto; color: var(--dim); transition: transform 120ms var(--ease-out); }
+.change-row[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.change-kind { flex: 0 0 auto; width: 10px; font-size: 11px; font-weight: 600; color: var(--warn); }
+.change-kind.new { color: var(--ok); }
+.change-kind.deleted { color: var(--err); }
+.change-path { flex: 1 1 auto; min-width: 0; direction: rtl; text-align: left; }
+.change-diff { margin: 2px 2px 8px; padding: 6px 0; border: 1px solid var(--sep); border-radius: var(--r-sm); background: var(--surface); font-size: 12px; line-height: 1.5; overflow-x: auto; }
+.change-diff > div { display: flex; width: max-content; min-width: 100%; padding: 0 10px; }
+.change-diff hr { border: 0; border-top: 1px dashed var(--sep); margin: 4px 0; }
+.change-n { flex: 0 0 4ch; text-align: right; color: var(--dim); user-select: none; -webkit-user-select: none; }
+.change-sign { flex: 0 0 3ch; text-align: center; user-select: none; -webkit-user-select: none; }
+.change-text { white-space: pre; user-select: text; -webkit-user-select: text; }
+/* No room beside the chat: over it. */
+@media (max-width: 1000px) {
+  .chat { --changes: min(440px, 100%); }
+  .chat.with-changes { padding-right: 0; }
+  .changes { box-shadow: var(--shadow); }
+}

@@ -107,6 +107,19 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
     case "stop_turn":
     case "respond_permission":
       return null;
+    case "git_changes":
+      if (!a.cwd) return { state: "no_folder", message: "", base: "", files: [], more: 0 };
+      // The other project shows the panel's empty states.
+      if (String(a.cwd).endsWith("routee")) return { state: "untrusted", message: "", base: "", files: [], more: 0 };
+      return {
+        state: "ok", message: "", base: "origin/main", more: 0,
+        files: [
+          { path: "tests/checkout.rs", from: null, kind: "modified", add: 1, del: 1, note: null, hunks: [[{ n: 41, add: false, text: "    sleep(Duration::from_millis(200));" }, { n: 41, add: true, text: "    mock.ready().await;" }]] },
+          { path: "packages/checkout-service/src/very/deeply/nested/folder/with/a/long/name/PaymentRetryScheduler.integration.test.ts", from: null, kind: "new", add: 2, del: 0, note: null, hunks: [[{ n: 1, add: true, text: "<img src=x onerror=alert(1)> is shown as text, and this line is long enough that the box has to scroll sideways to show it" }, { n: 2, add: true, text: "" }]] },
+          { path: "assets/logo.png", from: null, kind: "modified", add: 0, del: 0, note: "binary", hunks: [] },
+          { path: "old.md", from: null, kind: "deleted", add: 0, del: 3, note: null, hunks: [] },
+        ],
+      };
     case "folder_trust":
       // The worst case opens on an untrusted folder, so the read-only banner shows.
       return mode === "worst" && a.cwd === sessions[0]?.cwd ? { trusted: false, by: null } : { trusted: true, by: "C:/Users/sam/projects" };

@@ -107,6 +107,9 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   running app, so every window shows the same chats, turns and approvals live. routee draws its own
   title bar, which stays usable while one of its dialogs is open, and the first window comes back at
   the size and place it was left.
+- **Changes.** The "Changes" button in a chat lists the files in its folder that differ from the
+  remote (unpushed commits, uncommitted edits, new files) and the changed lines in each. It only
+  reads, never contacts the remote, and runs no git in a folder you haven't trusted.
 - **Right-click.** routee's own menu: cut, copy, paste and select all in text boxes, copy on selected
   text, rename and delete on a chat. The clipboard is read only when you choose Paste.
 - **Status and commands.** Icons beside chat names show running, waiting for approval, a question,
