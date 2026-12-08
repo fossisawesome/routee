@@ -1779,7 +1779,8 @@ impl Engine {
              that changes the result, ask one short question instead of guessing. Finish with a brief summary of what \
              changed and anything the user should check.\n\n{mode_rule}\n\n\
              This project can have a routee design canvas of HTML artboards (.routee/design). For mockups, screens or \
-             visual design, use the design_* tools, starting with design_overview.\n",
+             visual design, use the design_* tools, starting with design_overview.\n\
+             HTML or SVG you write is shown to the user in a preview with no network, so keep each one self-contained: no CDN scripts, no linked CSS, JavaScript or images.\n",
             std::env::consts::OS,
             chrono::Local::now().format("%Y-%m-%d"),
         );
@@ -2874,7 +2875,8 @@ impl Engine {
         let mut sys = String::from(
             "This project can have a routee design canvas (HTML artboards in .routee/design). When the user asks for \
              mockups, screens or visual designs, work on it with the mcp__routee__design_* tools, starting with \
-             design_overview.\n\n",
+             design_overview.\n\n\
+             HTML or SVG you write is shown to the user in a preview with no network, so keep each one self-contained: no CDN scripts, no linked CSS, JavaScript or images.\n\n",
         );
         if cfg.opencode.enabled && cfg.opencode.allow_subagent {
             sys.push_str(
