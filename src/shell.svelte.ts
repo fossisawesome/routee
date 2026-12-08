@@ -13,7 +13,7 @@ import { MODES, store } from "./state.svelte";
 import { applyTheme } from "./theme";
 import { toast } from "./toasts.svelte";
 import type { DesignView } from "./views/design";
-import type { SessionView } from "./views/session";
+import type { SessionView } from "./chat.svelte";
 import Settings from "./views/Settings.svelte";
 
 export type ViewId = "chat" | "design" | "settings";

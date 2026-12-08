@@ -10,7 +10,7 @@ import { store } from "./state.svelte";
 import { applyTheme } from "./theme";
 import { toast } from "./toasts.svelte";
 import { DesignView } from "./views/design";
-import { SessionView } from "./views/session";
+import { SessionView } from "./chat.svelte";
 
 const app = document.getElementById("app")!;
 // Apart from the app: a failure while starting still has somewhere to say so.

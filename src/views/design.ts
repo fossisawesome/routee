@@ -8,7 +8,7 @@ import { api, type Artboard, type DesignComment, type DesignState } from "../api
 import { clear, h, toast } from "../dom";
 import { store } from "../state.svelte";
 import { button, card, dot, empty, group, icon, row, selectEl, textInput } from "../ui";
-import type { SessionView } from "./session";
+import type { SessionView } from "../chat.svelte";
 
 const PRESETS: { label: string; w: number; h: number }[] = [
   { label: "Desktop", w: 1440, h: 900 },
