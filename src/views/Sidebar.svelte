@@ -17,7 +17,6 @@
       newChat(cwd?: string): void;
       design(): void;
       settings(page?: SettingsPage): void;
-      hide(): void;
     };
   } = $props();
 
@@ -109,11 +108,6 @@
 </script>
 
 <aside class={["side", sidebar.open && "open"]} aria-label="Chats" data-view={sidebar.view} {@attach escape}>
-  <div class="side-top">
-    <span class="brand display">routee</span>
-    <span class="spacer"></span>
-    <button class="btn plain icon side-hide" title="Hide sidebar" aria-label="Hide sidebar" onclick={() => act.hide()}><Icon name="sidebar" /></button>
-  </div>
   <button class="side-row" onclick={() => act.newChat()}><Icon name="plus" /><span class="ellipsis">New chat</span><kbd class="kbd">Ctrl N</kbd></button>
   <input bind:this={search} bind:value={query} class="field side-search" type="search" placeholder="Search" aria-label="Search chats" />
   <div class="side-list" bind:this={list}>

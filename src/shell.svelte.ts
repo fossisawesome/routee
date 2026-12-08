@@ -81,7 +81,7 @@ export function openChat(id: string) {
   session.open(id);
 }
 
-// A hidden sidebar (and a narrow window) leaves a strip with the button that brings it back.
+// The title bar's button hides the sidebar, or in a narrow window slides it over the view.
 const SIDE_KEY = "routee.side";
 export function setHidden(on: boolean) {
   document.body.classList.toggle("side-hidden", on);
@@ -90,7 +90,7 @@ export function setHidden(on: boolean) {
 export const restoreSide = () => setHidden(localStorage.getItem(SIDE_KEY) === "hidden");
 export function toggleSide() {
   if (window.matchMedia("(max-width: 860px)").matches) sidebar.open = !sidebar.open;
-  else setHidden(false);
+  else setHidden(!document.body.classList.contains("side-hidden"));
 }
 
 export function renderChrome() {

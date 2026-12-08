@@ -2,6 +2,7 @@
 import { flushSync, mount } from "svelte";
 import App from "./App.svelte";
 import { onEvent as subscribe } from "./api";
+import TitleBar from "./components/TitleBar.svelte";
 import Toasts from "./components/Toasts.svelte";
 import Layers from "./Layers.svelte";
 import { layer } from "./modal";
@@ -15,7 +16,9 @@ import { DesignView } from "./views/design";
 import { SessionView } from "./chat.svelte";
 
 const app = document.getElementById("app")!;
-// Apart from the app: a failure while starting still has somewhere to say so.
+// Apart from the app: a failure while starting still has somewhere to say so, and a window that
+// can be moved and closed.
+const bar = mount(TitleBar, { target: document.body }) as unknown as { watch(): Promise<void> };
 mount(Toasts, { target: document.body });
 
 const session = new SessionView(
@@ -29,6 +32,7 @@ async function boot() {
   // `npm run dev` in a plain browser: fixture data and a worst-case switch (src/dev/mock.ts).
   // Never in a production build, never in the app window.
   if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) (await import("./dev/mock")).install();
+  bar.watch().catch((e) => console.warn("routee: window state:", e));
   try {
     await store.init();
   } catch (e) {

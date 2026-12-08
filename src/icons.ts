@@ -2,7 +2,7 @@
 
 export type IconName =
   | "session" | "accounts" | "router" | "extensions" | "design" | "themes" | "phone"
-  | "plus" | "search" | "close" | "chevron" | "folder" | "stop" | "send" | "attach" | "sidebar" | "trash" | "rewind" | "settings";
+  | "plus" | "search" | "close" | "chevron" | "folder" | "stop" | "send" | "attach" | "sidebar" | "trash" | "rewind" | "settings" | "minimise" | "maximise" | "restore";
 
 export const PATHS: Record<IconName, string[]> = {
   session: ["M6 4.5h12A2 2 0 0 1 20 6.5v9a2 2 0 0 1-2 2h-7l-4.5 3v-3H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z"],
@@ -15,6 +15,9 @@ export const PATHS: Record<IconName, string[]> = {
   plus: ["M12 5v14", "M5 12h14"],
   search: ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", "M20 20l-4-4"],
   close: ["M6 6l12 12", "M18 6 6 18"],
+  minimise: ["M5 12h14"],
+  maximise: ["M5 5h14v14H5Z"],
+  restore: ["M5 8h11v11H5Z", "M8 8V5h11v11h-3"],
   chevron: ["M9 6l6 6-6 6"],
   folder: ["M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v8.5A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5Z"],
   stop: ["M7 7h10v10H7Z"],
