@@ -59,7 +59,7 @@
     {:else}
       <div class="scroll-x">
         <Group>
-          {#each cfg.providers as p, i (p.id)}
+          {#each cfg.providers as p, i}
             {@const st = status.find((s) => s.id === p.id)}
             {@const result = results.get(p.id)}
             <div class="prov-row">

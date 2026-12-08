@@ -143,7 +143,7 @@
   </div>
   <button class="side-row" aria-current={sidebar.view === "design" ? "page" : "false"} onclick={() => act.design()}><Icon name="design" /><span class="ellipsis">Design</span></button>
   <div class="side-notices">
-    {#each notices as n (n.text)}
+    {#each notices as n}
       <button class="side-notice {n.tone}" title={n.text} onclick={() => act.settings(n.page)}>
         <span class="row-flex"><Dot state={n.tone === "err" ? "err" : "wait"} /><span class="ellipsis">{n.text}</span></span>
         {#if n.pct !== undefined}<Meter pct={n.pct} dots tone={n.tone} label="Usage" />{/if}

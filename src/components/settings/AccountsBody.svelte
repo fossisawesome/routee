@@ -71,7 +71,7 @@
   <Card title="Claude subscriptions · failover order">
     {#if accounts.length}
       <Group>
-        {#each accounts as a, i (a.account.id)}
+        {#each accounts as a, i}
           {@const s = stateOf(a)}
           {@const pct = a.pct}
           <Row current={a.active}>

@@ -80,7 +80,7 @@
   {#if all.length}
     <div class="scroll-x">
       <Group>
-        {#each shown as m (m.id)}
+        {#each shown as m}
           <div class={["cat-row", (m.unlisted || !m.enabled) && "off"]}>
             <Switch on={m.enabled} onchange={() => upd(m.id, (e) => (e.enabled = !e.enabled))} label="Use {m.alias}" />
             <input class="field" value={m.alias} aria-label="Alias for {m.id}" onchange={(ev) => { const v = ev.currentTarget.value.trim(); upd(m.id, (e) => (e.alias = v || e.alias)); }} />
@@ -114,7 +114,7 @@
   {/if}
   <div class="row-flex">
     <input id="add-model" class="field" placeholder="claude alias · opencode/model · codex/model · anthropic/claude-opus-5-5 · openrouter/vendor/model" list="oc-models" aria-label="Model to add" bind:value={adding} />
-    <datalist id="oc-models">{#each suggestions as m (m)}<option value={m}></option>{/each}</datalist>
+    <datalist id="oc-models">{#each suggestions as m}<option value={m}></option>{/each}</datalist>
     <Button kind="primary" icon="plus" onclick={add}>Add</Button>
   </div>
   <div class="dim t-small">Claude levels are fixed by tier (Opus frontier, Sonnet strong, Haiku mid, whatever the version), and Codex's default is frontier. Everything else is ranked by the judge from each model's published details and how it has done here. Pick a level yourself to pin it.</div>

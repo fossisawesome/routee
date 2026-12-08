@@ -121,7 +121,7 @@
         <Card title="MCP servers · {servers.length}">
           {#if servers.length}
             <Group>
-              {#each servers as s (s.name)}
+              {#each servers as s, i (`${i} ${s.name}`)}
                 {@const st = status.get(s.name)}
                 <Row>
                   {#snippet lead()}<Switch on={s.enabled} onchange={async () => { await api.toggleMcp(s.name); await reload(); }} label="Enable {s.name}" />{/snippet}
@@ -171,7 +171,7 @@
         <Card title="Skills · {skills.length}">
           {#if skills.length}
             <Group>
-              {#each skills as s (s.name)}
+              {#each skills as s, i (`${i} ${s.name}`)}
                 <Row>
                   {#snippet lead()}<Switch on={s.enabled} onchange={async () => { await api.toggleSkill(s.name); await reload(); await list(); }} label="Enable {s.name}" />{/snippet}
                   {#snippet label()}<span class="ellipsis" title="#{s.name}">#{s.name}</span>{/snippet}

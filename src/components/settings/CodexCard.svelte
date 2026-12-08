@@ -82,7 +82,7 @@
       <Empty title="No Codex accounts" hint="Add one below, then sign it in." />
     {:else}
       <Group>
-        {#each cfg.codex.accounts as a, i (a.id)}
+        {#each cfg.codex.accounts as a, i}
           {@const v = view(a)}
           <Row>
             {#snippet lead()}<span class="order">{i + 1}</span>{/snippet}

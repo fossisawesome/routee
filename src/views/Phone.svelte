@@ -260,7 +260,7 @@
 {#snippet selectField(id: string, label: string, key: TextKey, choices: [string, string][])}
   <label for={id}>{label}</label>
   <select {id} class="field" value={cfg[key]} onchange={(e) => text(e, key)}>
-    {#each choices as [value, name] (value)}<option {value}>{name}</option>{/each}
+    {#each choices as [value, name]}<option {value}>{name}</option>{/each}
   </select>
 {/snippet}
 
@@ -294,7 +294,7 @@
           <h4 class="label sub">Listen on</h4>
           {#if addresses.length}
             <Group>
-              {#each addresses as a (a.addr)}
+              {#each addresses as a, i (`${i} ${a.addr}`)}
                 {#snippet trailing()}
                   {#key phone.failed}<Switch on={cfg.bind_addrs.includes(a.addr)} onchange={() => toggleAddr(a.addr)} label="Listen on {a.addr}" />{/key}
                 {/snippet}

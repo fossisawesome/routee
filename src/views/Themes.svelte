@@ -75,7 +75,7 @@
     <Button icon="folder" onclick={() => store.tools && api.openPath(`${store.tools.routee_home}/themes`)}>Open folder</Button>
   </PageHeader>
   <div class="theme-grid" role="radiogroup" aria-label="Themes">
-    {#each themes as t (t.name)}
+    {#each themes as t, i (`${i} ${t.name}`)}
       <button class="theme-card" type="button" role="radio" aria-checked={t.name === current?.name} title={t.name} onclick={() => pick(t)}>
         <ThemeMini theme={t} />
         <span class="theme-name"><span class="ellipsis">{t.name}</span>{#if !t.builtin}<span class="dim t-small">Custom</span>{/if}</span>
