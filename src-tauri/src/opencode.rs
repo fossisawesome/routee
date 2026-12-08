@@ -248,13 +248,41 @@ fn model_ref(selector: &str) -> serde_json::Value {
     v
 }
 
+/// Whether a turn in this mode may only read. This runner can't ask, so a mode that would ask
+/// (manual, or one it doesn't know) reads only too.
+pub fn read_only(mode: &str) -> bool {
+    !matches!(mode, "accept-edits" | "auto")
+}
+
+/// The session's rules, applied over the agent's own; the last match wins. Nothing is ever "ask",
+/// which would leave the turn waiting for an answer nobody can give. The folder is already trusted
+/// (checked before any opencode turn).
+fn permissions(mode: &str) -> serde_json::Value {
+    let rule = |action: &str, resource: &str, effect: &str| serde_json::json!({ "action": action, "resource": resource, "effect": effect });
+    if !read_only(mode) {
+        return serde_json::json!([rule("*", "*", "allow")]);
+    }
+    serde_json::json!([
+        rule("*", "*", "deny"),
+        rule("read", "*", "allow"),
+        rule("grep", "*", "allow"),
+        rule("glob", "*", "allow"),
+        rule("read", "*.env", "deny"),
+        rule("read", "*.env.*", "deny"),
+        rule("read", "*.env.example", "allow"),
+    ])
+}
+
 /// Continues `existing` when the server still has it, else starts a session in `cwd`. The bool is
 /// whether the conversation was continued: only then can the caller skip the handoff.
-pub async fn ensure_session(srv: &Server, cwd: &str, existing: Option<&str>, selector: &str) -> anyhow::Result<(String, bool)> {
+pub async fn ensure_session(srv: &Server, cwd: &str, existing: Option<&str>, selector: &str, mode: &str) -> anyhow::Result<(String, bool)> {
     if let Some(id) = existing {
         let (st, v) = srv.json(reqwest::Method::GET, &format!("/api/session/{id}"), None).await?;
         let same_dir = v.pointer("/data/location/directory").and_then(|d| d.as_str()).is_some_and(|d| same_path(d, cwd));
         if st == 200 && same_dir {
+            // The session keeps the last turn's rules. Without this turn's, it doesn't run.
+            let (st, _) = srv.json(reqwest::Method::PATCH, &format!("/api/session/{id}"), Some(serde_json::json!({ "permissions": permissions(mode) }))).await?;
+            anyhow::ensure!((200..300).contains(&st), "opencode wouldn't take this turn's permissions ({st})");
             let want = model_ref(selector);
             if v.pointer("/data/model") != Some(&want) {
                 // A different model of the same conversation: keep the thread, change who answers.
@@ -271,9 +299,7 @@ pub async fn ensure_session(srv: &Server, cwd: &str, existing: Option<&str>, sel
     loop {
         let mut body = serde_json::json!({
             "model": model_ref(&sel),
-            // The folder is already trusted (checked before any opencode turn), and this runner can't
-            // ask.
-            "permissions": [{ "action": "*", "resource": "*", "effect": "allow" }],
+            "permissions": permissions(mode),
         });
         if !cwd.is_empty() {
             body["location"] = serde_json::json!({ "directory": cwd });
@@ -562,6 +588,22 @@ mod tests {
     fn paths_compare_across_separators_and_case() {
         assert!(same_path("C:\\Users\\example\\proj\\", "c:/users/example/proj"));
         assert!(!same_path("C:/a", "C:/b"));
+    }
+
+    #[test]
+    fn only_the_editing_modes_get_more_than_reading() {
+        for mode in ["plan", "manual", "default", "something"] {
+            let rules = permissions(mode);
+            let rules = rules.as_array().unwrap();
+            assert_eq!(rules[0], serde_json::json!({"action":"*","resource":"*","effect":"deny"}), "{mode}");
+            for r in &rules[1..] {
+                assert_ne!(r["effect"], "ask", "{mode}");
+                assert!(r["effect"] == "deny" || ["read", "grep", "glob"].contains(&r["action"].as_str().unwrap()), "{mode}: {r}");
+            }
+        }
+        for mode in ["accept-edits", "auto"] {
+            assert_eq!(permissions(mode), serde_json::json!([{"action":"*","resource":"*","effect":"allow"}]), "{mode}");
+        }
     }
 
     #[test]

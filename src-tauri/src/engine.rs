@@ -1252,11 +1252,6 @@ impl Engine {
                 self.notice(session_id, "dim", format!("skipped {}: the opencode CLI can't ask before it acts, and jobs here ask for everything but reading", entry.alias));
                 continue;
             }
-            // Nor can it be held to reading, which is all a side chat may do.
-            if matches!(runner, Runner::OpencodeCli) && self.session(session_id).is_ok_and(|s| s.side_of.is_some()) {
-                self.notice(session_id, "dim", format!("skipped {}: the opencode CLI can't be kept read-only", entry.alias));
-                continue;
-            }
             if matches!(runner, Runner::OpencodeCli | Runner::Codex) && !self.turn_rules(session_id).1 {
                 let what = if matches!(runner, Runner::Codex) { "Codex" } else { "the opencode CLI" };
                 self.notice(session_id, "dim", format!("skipped {}: {what} doesn't run in untrusted folders", entry.alias));
@@ -2050,7 +2045,7 @@ impl Engine {
         // Preferred path: the opencode server, which keeps the conversation between turns.
         if let Ok(srv) = opencode::server(&cfg).await {
             let known = session.opencode_session.as_deref();
-            let (oc_id, resumed) = opencode::ensure_session(&srv, &session.cwd, known, &selector).await?;
+            let (oc_id, resumed) = opencode::ensure_session(&srv, &session.cwd, known, &selector, mode).await?;
             if known != Some(oc_id.as_str()) {
                 self.edit(session_id, |s| s.opencode_session = Some(oc_id.clone()));
             }
@@ -2087,6 +2082,11 @@ impl Engine {
             return self.opencode_failed(session_id, &cfg, &out.error, out.retry_after_ms);
         }
 
+        // `opencode run` takes no permission rules, so it can't be held to reading.
+        if opencode::read_only(mode) {
+            self.notice(session_id, "warn", "this opencode has no server, and without one it can't be kept read-only");
+            return Ok(TurnEnd::Unavailable("opencode can't be kept read-only without its server".into()));
+        }
         // No usable server: one `opencode run` per turn, which can't continue a conversation.
         // This prompt goes on the command line (Windows allows 32k), so even a replay stays short.
         let ctx = match self.session(session_id) {
