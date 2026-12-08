@@ -2,7 +2,6 @@
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { api, type Entry, type Session, type SessionSummary, type Task, type UiEvent } from "../api";
 import { clear, duration, h, kfmt, span, toast } from "../dom";
-import { FolderPicker } from "./folderpicker";
 import { MODES, sessionKey, store } from "../state.svelte";
 import { button, dot, segmented } from "../ui";
 import { chunkStart } from "../paging";
@@ -11,7 +10,13 @@ import { renderMarkdown } from "../markdown";
 import { recentFolders, showContext, type SettingsPage } from "../projects";
 import { finishThinking, liveThinkingEl, thinkingEl } from "./common";
 import { markSeen } from "../chat-status";
-import { Attachments, ModelPicker, QueueBar, SlashMenu, type SlashItem } from "./composer";
+import { mount } from "svelte";
+import Attachments from "../components/Attachments.svelte";
+import FolderPicker from "../components/FolderPicker.svelte";
+import ModelPicker from "../components/ModelPicker.svelte";
+import QueueBar from "../components/QueueBar.svelte";
+import SlashMenu from "../components/SlashMenu.svelte";
+import type { AttachHandle, FolderHandle, PickerHandle, QueueHandle, SlashHandle, SlashItem } from "../composer-types";
 
 /** routee's own session commands, for the "/" menu (anything else goes to Claude Code). */
 const ROUTEE_COMMANDS: SlashItem[] = [
@@ -162,17 +167,12 @@ export class SessionView {
   }) as HTMLTextAreaElement;
   private modeSlot = h("span", { class: "mode-slot" });
   private ctxEl = span("dim t-small");
-  private folder = new FolderPicker({
-    current: () => this.session?.cwd ?? "",
-    recent: () => recentFolders(this.sessions, Infinity),
-    pick: (cwd) => this.setFolder(cwd, true, this.session?.id),
-    browse: () => this.pickFolder(),
-    scratch: () => this.scratch(),
-  });
-  private picker = new ModelPicker(() => true);
-  private slashMenu: SlashMenu;
-  private queueBar = new QueueBar((i) => this.session && api.unqueuePrompt(this.session.id, i));
-  private attachments = new Attachments();
+  // The pieces around the prompt box, mounted by the constructor.
+  private folder: FolderHandle;
+  private picker: PickerHandle;
+  private slashMenu: SlashHandle;
+  private queueBar: QueueHandle;
+  private attachments: AttachHandle;
   private drafts = new Drafts();
   /** Counts moves to another session, so a slower, older one can't win. */
   private switches = 0;
@@ -195,16 +195,39 @@ export class SessionView {
   constructor(private nav: (to: SettingsPage | "design") => void, private onList: (list: SessionSummary[], current: string | null) => void) {
     this.input.addEventListener("keydown", (e) => this.onKey(e));
     this.input.addEventListener("input", () => this.autosize());
-    this.slashMenu = new SlashMenu(this.input, () => this.commands());
     const send = button("", { kind: "primary", icon: "send", title: "Send · Enter", onclick: () => this.submit() });
     send.classList.add("send-btn");
-    const composer = h("div", { class: "composer" },
-      h("div", { class: "composer-inner" },
-        this.tasks,
-        this.queueBar.el,
-        this.attachments.el,
-        h("div", { class: "prompt" }, this.slashMenu.el, this.input, h("div", { class: "prompt-actions" }, this.attachments.button, h("span", { class: "spacer" }), send)),
-        h("div", { class: "composer-meta" }, this.folder.el, this.modeSlot, this.picker.model, this.picker.effort, h("span", { class: "spacer" }), this.ctxEl)));
+    // Mounted in the order they sit in: mount() adds at the end.
+    const inner = h("div", { class: "composer-inner" }, this.tasks);
+    this.queueBar = mount(QueueBar, { target: inner, props: { remove: (i: number) => { if (this.session) api.unqueuePrompt(this.session.id, i); } } }) as unknown as QueueHandle;
+    this.attachments = mount(Attachments, { target: inner }) as unknown as AttachHandle;
+    const attach = button("", {
+      kind: "plain",
+      icon: "attach",
+      title: "Attach files (or drop them on the window). Text files go into the prompt; images go to models that can see them (Claude, Codex).",
+      onclick: () => this.attachments.pick(),
+    });
+    const prompt = h("div", { class: "prompt" });
+    this.slashMenu = mount(SlashMenu, { target: prompt, props: { input: this.input, source: () => this.commands() } }) as unknown as SlashHandle;
+    prompt.append(this.input, h("div", { class: "prompt-actions" }, attach, h("span", { class: "spacer" }), send));
+    const meta = h("div", { class: "composer-meta" });
+    this.folder = mount(FolderPicker, {
+      target: meta,
+      props: {
+        source: {
+          current: () => this.session?.cwd ?? "",
+          recent: () => recentFolders(this.sessions, Infinity),
+          pick: (cwd: string) => this.setFolder(cwd, true, this.session?.id),
+          browse: () => this.pickFolder(),
+          scratch: () => this.scratch(),
+        },
+      },
+    }) as unknown as FolderHandle;
+    meta.append(this.modeSlot);
+    this.picker = mount(ModelPicker, { target: meta }) as unknown as PickerHandle;
+    meta.append(h("span", { class: "spacer" }), this.ctxEl);
+    inner.append(prompt, meta);
+    const composer = h("div", { class: "composer" }, inner);
     this.transcript.append(this.topSentinel, this.thread);
     // A link in a message opens in the browser; followed here it would replace the app.
     const follow = (e: Event) => {
@@ -993,7 +1016,7 @@ export class SessionView {
     const id = this.session.id;
     try {
       // While a turn runs, the engine queues the prompt and runs it next.
-      if (await api.sendPrompt(id, text, store.mode, { ...this.picker.value, attachments })) toast("Queued · runs when this turn ends", "dim");
+      if (await api.sendPrompt(id, text, store.mode, { ...this.picker.value(), attachments })) toast("Queued · runs when this turn ends", "dim");
     } catch (err) {
       // The prompt wasn't taken: give it back, in front of anything typed since.
       this.giveBack(id, text, attachments);
