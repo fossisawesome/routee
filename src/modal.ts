@@ -85,7 +85,8 @@ export function openModal(d: HTMLDialogElement, o: ModalOpts = {}): () => void {
   return untrack(() => {
     opening();
     const shade = document.createElement("div");
-    shade.className = d.classList.contains("approve") ? "backdrop fade" : "backdrop";
+    // The palette opens from the keyboard, so its backdrop doesn't fade (see styles.css).
+    shade.className = d.classList.contains("palette") ? "backdrop" : "backdrop fade";
     if (o.backdrop) shade.addEventListener("click", o.backdrop);
     d.before(shade);
     const me: Open = { d, shade, top: !!o.top, from: document.activeElement as HTMLElement | null };
