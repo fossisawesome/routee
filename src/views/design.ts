@@ -44,6 +44,7 @@ export class DesignView {
   private zoomText = document.createTextNode("50%");
   private viewport = h("div", { class: "design-viewport", tabindex: "0", "aria-label": "Design canvas" });
   private world = h("div", { class: "design-world" });
+  private glide = 0;
   private ask = h("textarea", {
     class: "prompt-input", rows: 2, id: "design-ask", "aria-label": "Ask an agent about this design",
     placeholder: "Ask an agent: “a settings screen with profile, API keys and a danger zone”",
@@ -330,6 +331,7 @@ export class DesignView {
     // Pan by dragging the background.
     let pan: { x: number; y: number; px: number; py: number } | null = null;
     this.viewport.addEventListener("pointerdown", (e) => {
+      this.world.classList.remove("gliding");
       if (e.button !== 0 && e.button !== 1) return;
       pan = { x: e.clientX, y: e.clientY, px: this.px, py: this.py };
       this.viewport.setPointerCapture(e.pointerId);
@@ -349,6 +351,7 @@ export class DesignView {
     // Ctrl+wheel zooms around the cursor; plain wheel pans.
     this.viewport.addEventListener("wheel", (e) => {
       e.preventDefault();
+      this.world.classList.remove("gliding");
       if (e.ctrlKey || e.metaKey) {
         const r = this.viewport.getBoundingClientRect();
         this.zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
@@ -442,7 +445,12 @@ export class DesignView {
 
   private focusBoard(id: string) {
     const a = this.board(id);
-    if (a) this.showBounds(this.bounds([a]));
+    if (!a) return;
+    // Glide there, so you keep your place on the canvas. Touching the canvas ends it.
+    this.world.classList.add("gliding");
+    this.showBounds(this.bounds([a]));
+    clearTimeout(this.glide);
+    this.glide = window.setTimeout(() => this.world.classList.remove("gliding"), 260);
   }
 
   private board(id: string) {

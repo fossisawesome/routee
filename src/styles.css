@@ -203,6 +203,9 @@ dialog {
   transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
 }
 .popover[hidden] { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style { .popover:not([hidden]) { opacity: 0; transform: scale(0.97); } }
+}
 
 /* The right-click menu. Above dialogs and toasts; it appears at once, like a system menu. */
 .ctx {
@@ -222,10 +225,10 @@ dialog {
   pointer-events: auto; max-width: min(420px, calc(100vw - 40px)); overflow-wrap: anywhere;
   background: var(--surface); border: 1px solid var(--sep); border-radius: var(--r); box-shadow: var(--shadow);
   padding: 10px 14px; display: flex; gap: 10px; align-items: center;
-  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+  transition: opacity 300ms var(--ease-out), transform 300ms var(--ease-out);
 }
 .toast.entering { opacity: 0; transform: translateY(8px); }
-.toast.leaving { opacity: 0; transform: translateY(8px); transition-duration: 150ms; }
+.toast.leaving { opacity: 0; transform: translateY(8px); transition-duration: 200ms; }
 
 
 /* ---------- shell ---------- */
@@ -294,9 +297,9 @@ dialog {
   .side {
     position: fixed; z-index: 8; inset: var(--titlebar) auto 0 0; width: min(300px, 85%); box-shadow: var(--shadow);
     transform: translateX(-102%); visibility: hidden;
-    transition: transform 240ms var(--ease-drawer), visibility 0s linear 240ms;
+    transition: transform 220ms var(--ease-out), visibility 0s linear 220ms;
   }
-  .side.open { transform: none; visibility: visible; transition: transform 240ms var(--ease-drawer); }
+  .side.open { transform: none; visibility: visible; transition: transform 220ms var(--ease-out); }
   .side.open ~ .side-scrim { display: block; position: fixed; inset: var(--titlebar) 0 0 0; z-index: 7; background: rgb(0 0 0 / 0.3); }
 }
 
@@ -341,10 +344,30 @@ dialog.palette:not([open]) { display: none; }
 .pal-item[aria-selected="true"] { background: var(--fill); }
 .pal-none { padding: 18px; color: var(--dim); text-align: center; }
 @media (prefers-reduced-motion: no-preference) {
-  dialog.approve[open] { transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); }
-  @starting-style { dialog.approve[open] { opacity: 0; transform: scale(0.97); } }
-  .backdrop.fade { transition: opacity 150ms ease; }
+  /* Dialogs scale in from centre; the approval only fades (it can't be missed, and must not be slow). */
+  :where(#layers) dialog:not(.palette, .approve)[open] { transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
+  @starting-style { :where(#layers) dialog:not(.palette, .approve)[open] { opacity: 0; transform: scale(0.96); } }
+  dialog.approve[open] { transition: opacity 180ms var(--ease-out); }
+  @starting-style { dialog.approve[open] { opacity: 0; } }
+  .backdrop.fade { transition: opacity 200ms ease; }
   @starting-style { .backdrop.fade { opacity: 0; } }
+
+  /* The thinking box folds open and shut instead of jumping. */
+  :root { interpolate-size: allow-keywords; }
+  .msg-thinking::details-content { block-size: 0; overflow: clip; transition: block-size 200ms var(--ease-out), content-visibility 200ms allow-discrete; }
+  .msg-thinking[open]::details-content { block-size: auto; }
+
+  /* Presses: every pressable thing gives way a little under the finger. Icon buttons give more. */
+  :is(.tb-btn, .chip-x, .proj-add, .proj-toggle, .sess-item, .sess-more, .folder-chip, .trust-pill, .folder-btn,
+      .pal-item, .folder-opt, .slash-item, .rewind-choice, .side-notice, .more-row) {
+    transition: transform 160ms var(--ease-out), background-color 150ms ease, color 150ms ease;
+  }
+  :is(.tb-btn, .chip-x, .proj-add):active { transform: scale(0.92); }
+  :is(.proj-toggle, .sess-item, .sess-more, .folder-chip, .trust-pill, .pal-item, .folder-opt, .slash-item, .rewind-choice, .side-notice, .more-row):active:not(:disabled) { transform: scale(0.97); }
+  /* The switch's thumb stretches as it is pressed, the way iOS does. */
+  .switch::after { transition: transform 200ms var(--ease-out), width 150ms var(--ease-out); }
+  .switch:active::after { width: 22px; }
+  .switch[aria-checked="true"]:active::after { transform: translateX(12px); }
 }
 
 /* ---------- chat ---------- */
@@ -718,4 +741,35 @@ body.hide-thinking .msg-thinking { display: none; }
   *, *::before, *::after { transition-property: opacity, background-color, color !important; transition-duration: 100ms !important; }
   .btn:active, .seg button:active, .li[role="button"]:active, .theme-card:active { transform: none; }
   .toast.entering, .toast.leaving { transform: none; }
+}
+
+/* ---------- entrances ---------- */
+/* Opacity and transform only, and nothing here delays input. */
+.chat, .settings, .design-view { transition: opacity 120ms var(--ease-out); }
+@starting-style { .chat, .settings, .design-view { opacity: 0; } }
+
+/* Only what is new in a turn. A finished reply or thinking block replaces its live element, so those
+   must not fade again. */
+.thread :is(.msg-user, .msg-ai.live, .msg-thinking.live, .tool, .notice, .clarify) { transition: opacity 150ms var(--ease-out); }
+@starting-style { .thread :is(.msg-user, .msg-ai.live, .msg-thinking.live, .tool, .notice, .clarify) { opacity: 0; } }
+
+.meter > i { transform-origin: left; transition: width 300ms var(--ease-out), transform 300ms var(--ease-out); }
+@starting-style { .meter > i { transform: scaleX(0); } }
+.dots > i { transition: background-color 200ms ease; }
+
+.trust-note, .pair-qr { transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); }
+@starting-style {
+  .trust-note { opacity: 0; transform: translateY(-4px); }
+  .pair-qr { opacity: 0; transform: scale(0.97); }
+}
+
+.comment-pop { --origin: top left; }
+.proj-toggle .icon { transition: transform 120ms var(--ease-out); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(#layers) dialog.palette[open] { transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out); }
+  @starting-style { :where(#layers) dialog.palette[open] { opacity: 0; transform: scale(0.98); } }
+  .tasks::details-content { block-size: 0; overflow: clip; transition: block-size 200ms var(--ease-out), content-visibility 200ms allow-discrete; }
+  .tasks[open]::details-content { block-size: auto; }
+  .design-world.gliding { transition: transform 250ms var(--ease-in-out); }
 }

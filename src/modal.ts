@@ -79,13 +79,31 @@ function wrap(d: HTMLElement, e: KeyboardEvent) {
   next?.focus();
 }
 
+/** A copy that fades away while the real one closes at once, so no key or click waits for it. It has
+ * no `open` attribute (shortcuts look for that), takes no input and sits under any new dialog. */
+function fadeOut(el: HTMLElement) {
+  const g = el.cloneNode(true) as HTMLElement;
+  g.style.display = getComputedStyle(el).display;
+  g.removeAttribute("open");
+  g.removeAttribute("aria-label");
+  g.classList.remove("fade");
+  g.classList.add("ghost");
+  g.inert = true;
+  g.setAttribute("aria-hidden", "true");
+  g.style.zIndex = "39";
+  g.style.pointerEvents = "none";
+  el.parentElement!.appendChild(g);
+  g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140, easing: "ease-out", fill: "forwards" });
+  setTimeout(() => g.remove(), 150);
+}
+
 /** Opens `d` (already in the layer). The returned close is immediate and safe to call twice. */
 export function openModal(d: HTMLDialogElement, o: ModalOpts = {}): () => void {
   // Untracked: moving focus runs handlers, and a caller's effect must not come to depend on them.
   return untrack(() => {
     opening();
     const shade = document.createElement("div");
-    shade.className = d.classList.contains("approve") ? "backdrop fade" : "backdrop";
+    shade.className = "backdrop fade";
     if (o.backdrop) shade.addEventListener("click", o.backdrop);
     d.before(shade);
     const me: Open = { d, shade, top: !!o.top, from: document.activeElement as HTMLElement | null };
@@ -119,6 +137,11 @@ export function openModal(d: HTMLDialogElement, o: ModalOpts = {}): () => void {
       d.removeEventListener("keydown", esc);
       d.inert = false;
       arrange();
+      // Only the last one out fades: another dialog must be seen at once.
+      if (!open.length && d.open && d.isConnected) {
+        fadeOut(shade);
+        fadeOut(d);
+      }
       if (d.open) d.close();
       shade.remove();
       if (!had) return;
