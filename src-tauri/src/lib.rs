@@ -875,6 +875,7 @@ pub fn run() {
                 }
             });
         }))
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let engine = Engine::new(app.handle().clone());

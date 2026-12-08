@@ -81,6 +81,17 @@ export function openChat(id: string) {
   session.open(id);
 }
 
+/** Renaming happens in the chat's header, so the chat opens first. */
+export async function renameChat(id: string) {
+  if (active !== "chat" || session.current?.id !== id) {
+    show("chat");
+    await session.open(id);
+  }
+  if (session.current?.id === id) session.rename();
+}
+
+export const deleteChat = (id: string) => session.remove(id);
+
 // The title bar's button hides the sidebar, or in a narrow window slides it over the view.
 const SIDE_KEY = "routee.side";
 export function setHidden(on: boolean) {

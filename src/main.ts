@@ -2,6 +2,7 @@
 import { flushSync, mount } from "svelte";
 import App from "./App.svelte";
 import { onEvent as subscribe } from "./api";
+import ContextMenu from "./components/ContextMenu.svelte";
 import TitleBar from "./components/TitleBar.svelte";
 import Toasts from "./components/Toasts.svelte";
 import Layers from "./Layers.svelte";
@@ -19,6 +20,7 @@ const app = document.getElementById("app")!;
 // Apart from the app: a failure while starting still has somewhere to say so, and a window that
 // can be moved and closed.
 const bar = mount(TitleBar, { target: document.body }) as unknown as { watch(): Promise<void> };
+mount(ContextMenu, { target: document.body });
 mount(Toasts, { target: document.body });
 
 const session = new SessionView(

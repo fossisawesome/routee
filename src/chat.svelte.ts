@@ -333,12 +333,14 @@ export class SessionView {
     box.select();
   }
 
-  /** Deletes the open session, after asking. */
-  async remove() {
+  /** Deletes a session (the open one unless told otherwise), after asking. */
+  async remove(id = this.session?.id) {
     // The session the dialog names, even if another one is open by the time it's answered.
-    const session = this.session;
+    const open = id === this.session?.id;
+    const session = open ? this.session : this.sessions.find((s) => s.id === id);
     if (!session) return;
-    const running = this.busy ? " Its running turn is stopped." : "";
+    const busy = open ? this.busy : await api.isBusy(session.id).catch(() => false);
+    const running = busy ? " Its running turn is stopped." : "";
     if (!(await ask(`Delete chat "${session.title}"? Its routee transcript is removed.${running}`, { title: "Delete chat", kind: "warning" }))) return;
     try {
       // A turn left running would carry on with nowhere to report to.
@@ -349,13 +351,15 @@ export class SessionView {
       return;
     }
     for (const what of ["mode", "model", "effort"] as const) localStorage.removeItem(sessionKey(what, session.id));
-    if (this.session?.id === session.id) {
+    const here = this.session?.id === session.id;
+    if (here) {
       this.session = null;
       this.input.value = "";
       this.attachments.take();
       store.setSession(null);
     }
-    await this.show();
+    if (here || open) await this.show();
+    else await this.refreshSessions();
   }
 
   /** Untrusted folders get a one-line notice explaining the read-only limits, with a way to trust them. */

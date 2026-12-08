@@ -34,6 +34,9 @@ export function install() {
 
 const clone = <T>(v: T): T => structuredClone(v);
 
+/** Stands in for the system clipboard. */
+let clipboard = "";
+
 function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): unknown {
   const sessions = f.sessions;
   const find = (id: string) => sessions.find((s) => s.id === id);
@@ -176,6 +179,8 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
     case "plugin:window|minimize":
     case "plugin:window|toggle_maximize":
     case "plugin:window|close": return null;
+    case "plugin:clipboard-manager|read_text": return clipboard;
+    case "plugin:clipboard-manager|write_text": clipboard = a.text; return null;
     case "plugin:dialog|message": {
       // The plugin sends custom labels as { OkCancelCustom: [ok, cancel] } and wants one back.
       const [ok, cancel] = a.buttons?.OkCancelCustom ?? ["Yes", "No"];

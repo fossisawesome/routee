@@ -23,6 +23,10 @@ interface Open {
 const FOCUSABLE = "button, input, textarea, select, a[href], [tabindex]";
 const open: Open[] = [];
 let el: HTMLElement | undefined;
+let opening = () => {};
+
+/** For what floats over everything (the right-click menu) and must go when a dialog comes. */
+export const whenModalOpens = (fn: () => void) => (opening = fn);
 
 /** Where every dialog lives: outside #app, which is inert while one is open. */
 export function layer(): HTMLElement {
@@ -79,6 +83,7 @@ function wrap(d: HTMLElement, e: KeyboardEvent) {
 export function openModal(d: HTMLDialogElement, o: ModalOpts = {}): () => void {
   // Untracked: moving focus runs handlers, and a caller's effect must not come to depend on them.
   return untrack(() => {
+    opening();
     const shade = document.createElement("div");
     shade.className = d.classList.contains("approve") ? "backdrop fade" : "backdrop";
     if (o.backdrop) shade.addEventListener("click", o.backdrop);
