@@ -3,6 +3,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { SessionView } from "../chat.svelte";
+  import ArtifactPane from "../components/ArtifactPane.svelte";
   import Attachments from "../components/Attachments.svelte";
   import Button from "../components/Button.svelte";
   import Dot from "../components/Dot.svelte";
@@ -25,12 +26,18 @@
   const done = $derived(view.tasks.filter((t) => t.status === "completed").length);
   // The view's element makes room for the panel.
   $effect(() => {
-    view.el.classList.toggle("with-changes", view.changes || view.side.open);
+    view.el.classList.toggle("with-changes", view.changes || view.side.open || !!view.artifact);
   });
 </script>
 
 {#if view.changes}<GitPane cwd={view.head.session?.cwd ?? ""} tick={view.changed} close={() => view.toggleChanges()} />{/if}
 {#if view.side.open}<SidePanel side={view.side} parent={view.head.session ? (view.current?.id ?? null) : null} cwd={view.head.session?.cwd ?? ""} close={() => { view.openSide(false); view.focus(); }} />{/if}
+
+{#if view.artifact && view.head.session}
+  {#key `${view.artifact.path ?? ""}|${view.artifact.kind}|${view.artifact.name}`}
+    <ArtifactPane artifact={view.artifact} session={view.current!.id} tick={view.changed} trusted={!!view.head.trust} pick={(a) => (view.artifact = a)} close={() => { view.artifact = null; view.focus(); }} />
+  {/key}
+{/if}
 
 <div class="chat-head">
   {#if view.head.session}
@@ -93,7 +100,7 @@
       {#if item.kind === "entry"}
         <Entry {item} {view} />
       {:else if item.kind === "tool"}
-        <Tool call={item} />
+        <Tool call={item} open={(path) => view.openFile(path)} />
       {:else if item.kind === "reply"}
         <div class="msg-ai live md" dir="auto">{@html renderMarkdown(item.text)}</div>
       {:else if item.kind === "live-thinking"}

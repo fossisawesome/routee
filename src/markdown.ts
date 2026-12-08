@@ -5,3 +5,7 @@ import MarkdownIt from "markdown-it";
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true }).disable("image");
 
 export const renderMarkdown = (text: string): string => md.render(text);
+
+/** The fenced code blocks, each with the language it names. */
+export const fences = (text: string): { lang: string; code: string }[] =>
+  md.parse(text, {}).filter((t) => t.type === "fence").map((t) => ({ lang: t.info.trim().split(/\s/)[0].toLowerCase(), code: t.content }));

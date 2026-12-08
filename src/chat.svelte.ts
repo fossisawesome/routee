@@ -2,6 +2,7 @@
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { flushSync, mount, unmount } from "svelte";
 import { api, type Entry, type Session, type SessionSummary, type Task, type UiEvent } from "./api";
+import { type Artifact, type Block, fileArtifact, versionsOf } from "./artifacts";
 import { SideChat } from "./side-chat.svelte";
 import { markSeen } from "./chat-status";
 import RewindDialog from "./components/RewindDialog.svelte";
@@ -66,6 +67,7 @@ export class SessionView {
   changes = $state(localStorage.getItem("routee.changes") === "open");
   changed = $state(0);
   readonly side = new SideChat();
+  artifact = $state.raw<Artifact | null>(null);
   context = $state("");
 
   // Filled in by Chat.svelte as it is drawn.
@@ -371,16 +373,47 @@ export class SessionView {
     this.focus();
   }
 
-  /** Changes and the side chat share one spot. */
+  /** Changes, the side chat and artifacts share one spot. */
   openSide(on = !this.side.open) {
+    if (on) this.artifact = null;
     this.side.open = on;
     if (on && this.changes) this.toggleChanges();
   }
 
   toggleChanges() {
-    if (!this.changes) this.side.open = false;
+    if (!this.changes) {
+      this.side.open = false;
+      this.artifact = null;
+    }
     this.changes = !this.changes;
     localStorage.setItem("routee.changes", this.changes ? "open" : "closed");
+  }
+
+  openArtifact(a: Artifact) {
+    if (this.changes) this.toggleChanges();
+    this.side.open = false;
+    this.artifact = a;
+  }
+
+  openFile(path: string) {
+    this.openArtifact(fileArtifact(path));
+  }
+
+  openBlock(b: Block) {
+    const versions = this.versions(b.kind, b.name);
+    this.openArtifact({ kind: b.kind, name: b.name, versions, at: Math.max(0, versions.lastIndexOf(b.code)) });
+  }
+
+  private versions(kind: Block["kind"], name: string) {
+    return versionsOf((this.session?.entries ?? []).flatMap((e) => (e.kind === "assistant" ? [e.text] : [])), kind, name);
+  }
+
+  /** A new version arrived: someone looking at the latest one moves to it. */
+  private followArtifact() {
+    const a = this.artifact;
+    if (!a || a.path !== undefined) return;
+    const versions = this.versions(a.kind, a.name);
+    if (versions.length > a.versions.length) this.artifact = { ...a, versions, at: a.at === a.versions.length - 1 ? versions.length - 1 : a.at };
   }
 
   /** Untrusted folders get a one-line notice explaining the read-only limits, with a way to trust them. */
@@ -444,6 +477,7 @@ export class SessionView {
   }
 
   private renderEmpty() {
+    this.artifact = null;
     this.log.showEmpty();
     this.untrusted = null;
     this.renderTasks([]);
@@ -464,6 +498,7 @@ export class SessionView {
 
   private renderTranscript() {
     if (!this.session) return this.renderEmpty();
+    this.artifact = null;
     this.log.load(this.session);
     flushSync();
     this.scroll(true);
@@ -558,6 +593,7 @@ export class SessionView {
         this.session!.entries.push(e.entry);
         this.appendEntry(e.entry);
         if (e.entry.kind === "tool_result") this.changed++;
+        if (e.entry.kind === "assistant") this.followArtifact();
         break;
       case "delta":
         this.log.delta(e.text);

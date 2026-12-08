@@ -214,7 +214,7 @@ function demo(): Fixture {
     { kind: "tool_result", tool_use_id: "t1", content: "tests/checkout.rs:41\ntests/checkout.rs:88\ntests/cart.rs:12", is_error: false },
     { kind: "tool_use", id: "t2", name: "Edit", input: { file_path: "tests/checkout.rs", old_string: "sleep(Duration::from_millis(200));", new_string: "mock.ready().await;" }, subagent: false },
     { kind: "tool_result", tool_use_id: "t2", content: "ok", is_error: false },
-    { kind: "assistant", text: "The test **races the payment mock**. I replaced the fixed `sleep` with a wait:\n\n- the mock signals when ready\n- the test awaits it\n\n```rust\nmock.ready().await;\n```\n\nSee the [tokio docs](https://docs.rs/tokio).", provider: "claude" },
+    { kind: "assistant", text: "The test **races the payment mock**. I replaced the fixed `sleep` with a wait:\n\n- the mock signals when ready\n- the test awaits it\n\n```rust\nmock.ready().await;\n```\n\nSee the [tokio docs](https://docs.rs/tokio).\n\n```html\n<!doctype html>\n<title>Flake report</title>\n<style>body { font: 15px system-ui; margin: 20px; }</style>\n<h1>Checkout test</h1>\n<p>Runs since the fix:</p>\n<ul>\n  <li>CI: 40 passed</li>\n  <li>Local: 12 passed</li>\n</ul>\n<button id=b>Count</button>\n<output id=o>0</output>\n<script>\n  let n = 0;\n  b.onclick = () => (o.textContent = ++n);\n</script>\n```", provider: "claude" },
     { kind: "turn_done", cost_usd: 0.042, input_tokens: 18200, output_tokens: 940, account: "work" },
   ], {
     checkpoints: [{ entry: 0, commit: "a1", ts: t - 300 }],

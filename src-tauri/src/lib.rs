@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agent_tools;
+mod artifacts;
 mod checkpoint;
 mod claude;
 mod codex;
@@ -726,6 +727,33 @@ async fn side_clear(e: Eng<'_>, parent: String) -> Res<()> {
     e.clear_side_chat(&parent).await.map_err(err)
 }
 
+// ---------- artifacts ----------
+
+#[tauri::command]
+async fn artifact_publish(e: Eng<'_>, server: tauri::State<'_, artifacts::Server>, session: String, kind: String, content: String) -> Res<String> {
+    // Checked here, not only in the page: nothing from an untrusted folder's chat runs.
+    let cwd = e.session(&session).map_err(err)?.cwd;
+    if !e.is_trusted(&cwd) {
+        return Err("This folder isn't trusted, so nothing in it runs.".into());
+    }
+    server.publish(&kind, content).await.map_err(err)
+}
+
+#[tauri::command]
+async fn artifact_read(e: Eng<'_>, session: String, path: String) -> Res<String> {
+    let cwd = e.session(&session).map_err(err)?.cwd;
+    artifacts::read_file(&cwd, &path).map_err(err)
+}
+
+/// The user picks where in the system's own dialog: the page never names a path to write.
+#[tauri::command]
+async fn artifact_save(window: tauri::WebviewWindow, name: String, content: String) -> Res<()> {
+    use tauri_plugin_dialog::DialogExt;
+    let name: String = name.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c) && !c.is_control()).take(100).collect();
+    let Some(to) = window.dialog().file().set_parent(&window).set_file_name(name).blocking_save_file() else { return Ok(()) };
+    std::fs::write(to.into_path().map_err(err)?, content).map_err(err)
+}
+
 // ---------- the changes panel ----------
 
 #[tauri::command]
@@ -912,6 +940,7 @@ pub fn run() {
         .setup(|app| {
             let engine = Engine::new(app.handle().clone());
             app.manage(engine.clone());
+            app.manage(artifacts::Server::default());
             app.manage(phone::Phone::start(engine.clone()));
             let e2 = engine.clone();
             tauri::async_runtime::spawn(async move {
@@ -1042,6 +1071,9 @@ pub fn run() {
             side_chat,
             side_clear,
             git_changes,
+            artifact_publish,
+            artifact_read,
+            artifact_save,
             folder_trust,
             trust_folder,
             untrust_folder,

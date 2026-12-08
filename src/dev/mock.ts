@@ -115,6 +115,11 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
         ], tasks: [],
       };
     case "side_clear": return null;
+    // The browser has no artifact server; a data: page runs in the same sandboxed frame.
+    case "artifact_publish":
+      return `data:${a.kind === "svg" ? "image/svg+xml" : "text/html"};charset=utf-8,${encodeURIComponent(String(a.content))}`;
+    case "artifact_read": return "# Notes\n\nRead from `" + String(a.path) + "`.";
+    case "artifact_save": return null;
     case "git_changes":
       if (!a.cwd) return { state: "no_folder", message: "", base: "", files: [], more: 0 };
       // The other project shows the panel's empty states.
