@@ -9,7 +9,8 @@ import { applyTheme } from "./theme";
 import { DesignView } from "./views/design";
 import Themes from "./views/Themes.svelte";
 import Tools from "./views/Tools.svelte";
-import { PhoneView } from "./views/phone";
+import { phoneEvent, phoneLine } from "./phone-events.svelte";
+import Phone from "./views/Phone.svelte";
 import { logRoute } from "./routes";
 import Accounts from "./views/Accounts.svelte";
 import Models from "./views/Models.svelte";
@@ -34,7 +35,7 @@ const session = new SessionView(
   (list, current) => sidebar.render(list, current),
 );
 const models = sveltePage(Models);
-const phone = new PhoneView();
+const phone = sveltePage(Phone);
 const design = new DesignView(session, () => show("chat"));
 const settings = new SettingsView({
   general: sveltePage(General),
@@ -281,10 +282,10 @@ function onEvent(e: UiEvent) {
       design.onEvent(e.cwd);
       return;
     case "phone":
-      phone.onEvent();
+      phoneEvent();
       return;
     case "phone_line":
-      phone.onLine(e);
+      phoneLine(e);
       return;
     case "config":
       api.getConfig().then((c) => {
