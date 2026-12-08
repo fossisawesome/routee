@@ -6,6 +6,7 @@
   import Attachments from "../components/Attachments.svelte";
   import Button from "../components/Button.svelte";
   import Dot from "../components/Dot.svelte";
+  import SidePanel from "../components/SidePanel.svelte";
   import GitPane from "../components/GitPane.svelte";
   import FolderPicker from "../components/FolderPicker.svelte";
   import ModelPicker from "../components/ModelPicker.svelte";
@@ -24,11 +25,12 @@
   const done = $derived(view.tasks.filter((t) => t.status === "completed").length);
   // The view's element makes room for the panel.
   $effect(() => {
-    view.el.classList.toggle("with-changes", view.changes);
+    view.el.classList.toggle("with-changes", view.changes || view.side.open);
   });
 </script>
 
 {#if view.changes}<GitPane cwd={view.head.session?.cwd ?? ""} tick={view.changed} close={() => view.toggleChanges()} />{/if}
+{#if view.side.open}<SidePanel side={view.side} parent={view.head.session ? (view.current?.id ?? null) : null} cwd={view.head.session?.cwd ?? ""} close={() => { view.openSide(false); view.focus(); }} />{/if}
 
 <div class="chat-head">
   {#if view.head.session}
@@ -47,6 +49,7 @@
   {#if view.head.busy}
     <span class="busy"><Dot state={view.head.stopping ? "wait" : "run"} />{view.head.stopping ? "Stopping…" : "Working"}{#if !view.head.stopping}<kbd class="kbd">Esc</kbd>{/if}</span>
   {/if}
+  {#if view.head.session}<Button kind="plain" title="Ask on the side (/btw)" onclick={() => view.openSide()}>Side chat</Button>{/if}
   {#if view.head.session}<Button kind="plain" title={view.changes ? "Hide changes" : "Show changes"} onclick={() => view.toggleChanges()}>Changes</Button>{/if}
   {#if view.head.session}<Button kind="plain" icon="trash" title="Delete chat" onclick={() => view.remove()} />{/if}
 </div>

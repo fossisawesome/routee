@@ -808,3 +808,8 @@ body.hide-thinking .msg-thinking { display: none; }
   .chat.with-changes { padding-right: 0; }
   .changes { box-shadow: var(--shadow); }
 }
+
+.side-thread { display: flex; flex-direction: column; gap: 10px; padding: 4px 14px 12px; margin: 0; max-width: none; }
+.side-thread > * { flex: 0 0 auto; }
+.side-ask { padding: 8px 12px 12px; display: flex; flex-direction: column; gap: 6px; }
+.side-ask textarea.field { min-height: 56px; resize: none; }

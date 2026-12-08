@@ -714,6 +714,18 @@ fn design_brief(cwd: String, selected: Option<String>, request: String) -> Res<S
     design::agent_brief(&cwd, selected.as_deref(), &request).map_err(err)
 }
 
+// ---------- side chat ----------
+
+#[tauri::command]
+fn side_chat(e: Eng, parent: String) -> Res<store::Session> {
+    e.side_chat(&parent).map_err(err)
+}
+
+#[tauri::command]
+async fn side_clear(e: Eng<'_>, parent: String) -> Res<()> {
+    e.clear_side_chat(&parent).await.map_err(err)
+}
+
 // ---------- the changes panel ----------
 
 #[tauri::command]
@@ -1027,6 +1039,8 @@ pub fn run() {
             design_brief,
             open_path,
             open_link,
+            side_chat,
+            side_clear,
             git_changes,
             folder_trust,
             trust_folder,

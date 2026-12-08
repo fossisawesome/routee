@@ -1431,7 +1431,8 @@ impl Phone {
                 self.push_live_soon();
                 let flags = self.turns.lock().unwrap().remove(&session_id).unwrap_or_default();
                 let from_phone = self.from_phone.lock().unwrap().remove(&session_id);
-                let chat = self.engine.session(&session_id).map(|s| s.chat).unwrap_or(false);
+                // Hidden chats (the assistant's, side chats) and deleted ones never ring.
+                let hidden = self.engine.session(&session_id).map(|s| s.chat || s.side_of.is_some()).unwrap_or(true);
                 // A call or chat that sent this turn hears how it went, instead of a ring.
                 let following = self.following(&session_id);
                 if !following.is_empty() {
@@ -1445,7 +1446,7 @@ impl Phone {
                     return;
                 }
                 let promised = self.callbacks.lock().unwrap().remove(&session_id);
-                if chat || (flags.clarify && !promised) {
+                if hidden || (flags.clarify && !promised) {
                     return;
                 }
                 let reason = if flags.clarify {

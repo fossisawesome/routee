@@ -21,6 +21,10 @@ pub fn permission_mode_flag(mode: &str) -> &'static str {
 /// - `--strict-mcp-config`: only the MCP servers routee passes with `--mcp-config`.
 pub const UNTRUSTED_FLAGS: &[&str] = &["--restricted", "--safe-mode", "--strict-mcp-config"];
 
+/// Flags for a side chat, on top of plan mode: the user's own allow rules and MCP servers could
+/// still run something there, so only the reading tools and routee's own MCP server are loaded.
+pub const SIDE_CHAT_FLAGS: &[&str] = &["--tools", "Read,Grep,Glob", "--strict-mcp-config"];
+
 pub struct RunSpec {
     pub model: String,
     pub effort: String,

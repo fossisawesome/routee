@@ -110,6 +110,9 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 - **Changes.** The "Changes" button in a chat lists the files in its folder that differ from the
   remote (unpushed commits, uncommitted edits, new files) and the changed lines in each. It only
   reads, never contacts the remote, and runs no git in a folder you haven't trusted.
+- **Side chat.** "Side chat", `/btw` or `/btw <question>` asks something beside the chat, even
+  while a turn runs. It is told what the chat has said, can read the project, changes nothing, and
+  is gone when you clear it or restart routee.
 - **Right-click.** routee's own menu: cut, copy, paste and select all in text boxes, copy on selected
   text, rename and delete on a chat. The clipboard is read only when you choose Paste.
 - **Status and commands.** Icons beside chat names show running, waiting for approval, a question,

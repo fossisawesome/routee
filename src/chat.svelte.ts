@@ -2,6 +2,7 @@
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { flushSync, mount, unmount } from "svelte";
 import { api, type Entry, type Session, type SessionSummary, type Task, type UiEvent } from "./api";
+import { SideChat } from "./side-chat.svelte";
 import { markSeen } from "./chat-status";
 import RewindDialog from "./components/RewindDialog.svelte";
 import type { AttachHandle, FolderHandle, FolderSource, PickerHandle, QueueHandle, SlashHandle, SlashItem } from "./composer-types";
@@ -23,6 +24,7 @@ const ROUTEE_COMMANDS: SlashItem[] = [
   { name: "stop", hint: "stop the running turn" },
   { name: "mode", hint: "manual · accept-edits · plan · auto" },
   { name: "delete", hint: "delete this chat" },
+  { name: "btw", hint: "ask on the side, without touching this chat" },
   { name: "window", hint: "open another routee window" },
   { name: "accounts", hint: "settings: accounts" },
   { name: "router", hint: "settings: models" },
@@ -63,6 +65,7 @@ export class SessionView {
   /** The changes panel: open or not (remembered), and a count that asks it to read again. */
   changes = $state(localStorage.getItem("routee.changes") === "open");
   changed = $state(0);
+  readonly side = new SideChat();
   context = $state("");
 
   // Filled in by Chat.svelte as it is drawn.
@@ -368,7 +371,14 @@ export class SessionView {
     this.focus();
   }
 
+  /** Changes and the side chat share one spot. */
+  openSide(on = !this.side.open) {
+    this.side.open = on;
+    if (on && this.changes) this.toggleChanges();
+  }
+
   toggleChanges() {
+    if (!this.changes) this.side.open = false;
     this.changes = !this.changes;
     localStorage.setItem("routee.changes", this.changes ? "open" : "closed");
   }
@@ -527,6 +537,7 @@ export class SessionView {
   }
 
   onEvent(e: UiEvent) {
+    this.side.onEvent(e);
     if (e.type === "sessions") {
       this.refreshSoon();
       return;
@@ -758,11 +769,18 @@ export class SessionView {
       case "delete":
         await this.remove();
         return true;
+      case "btw": {
+        if (!this.session) await this.newSession();
+        const question = text.slice("/btw".length).trim();
+        this.openSide(true);
+        if (question) this.side.ask(this.session?.id ?? null, question);
+        return true;
+      }
       case "help":
         this.appendEntry({
           kind: "notice",
           level: "dim",
-          text: "/new · /folder · /clear · /stop · /mode <manual|accept-edits|plan|auto> · /delete · /window · /accounts · /router · /mcp · /skills · /theme · /design\nPrefix a prompt with a model alias (/opus /deepseek …), a level (/light … /frontier), an effort (/low … /max), /free, or /go to skip the clarify step.\nOther /commands (e.g. /compact) go to Claude Code. Type / to see them all.\nPrompts sent while a turn runs wait in a queue and run in order; esc stops the turn and puts them back.",
+          text: "/new · /folder · /clear · /stop · /mode <manual|accept-edits|plan|auto> · /delete · /btw <question> · /window · /accounts · /router · /mcp · /skills · /theme · /design\nPrefix a prompt with a model alias (/opus /deepseek …), a level (/light … /frontier), an effort (/low … /max), /free, or /go to skip the clarify step.\nOther /commands (e.g. /compact) go to Claude Code. Type / to see them all.\nPrompts sent while a turn runs wait in a queue and run in order; esc stops the turn and puts them back.",
         });
         return true;
     }
