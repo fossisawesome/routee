@@ -1252,6 +1252,11 @@ impl Engine {
                 self.notice(session_id, "dim", format!("skipped {}: the opencode CLI can't ask before it acts, and jobs here ask for everything but reading", entry.alias));
                 continue;
             }
+            // Nor can it be held to reading, which is all a side chat may do.
+            if matches!(runner, Runner::OpencodeCli) && self.session(session_id).is_ok_and(|s| s.side_of.is_some()) {
+                self.notice(session_id, "dim", format!("skipped {}: the opencode CLI can't be kept read-only", entry.alias));
+                continue;
+            }
             if matches!(runner, Runner::OpencodeCli | Runner::Codex) && !self.turn_rules(session_id).1 {
                 let what = if matches!(runner, Runner::Codex) { "Codex" } else { "the opencode CLI" };
                 self.notice(session_id, "dim", format!("skipped {}: {what} doesn't run in untrusted folders", entry.alias));
@@ -2975,6 +2980,9 @@ impl Engine {
         if cfg.safety.max_turn_usd > 0.0 {
             args.push("--max-budget-usd".into());
             args.push(format!("{:.2}", cfg.safety.max_turn_usd));
+        }
+        if session.side_of.is_some() {
+            args.extend(claude::SIDE_CHAT_FLAGS.iter().map(|f| f.to_string()));
         }
         // Attached images go in as content blocks, which needs the stream-json input format.
         let images: Vec<(&str, Vec<u8>)> = self
