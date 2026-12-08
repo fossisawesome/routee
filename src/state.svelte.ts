@@ -1,6 +1,8 @@
 // Shared app state and a minimal change notifier.
 import { untrack } from "svelte";
 import { api, type Config, type Mode, type Theme, type ToolStatus, type AccountView } from "./api";
+import { serial } from "./serial";
+import { toast } from "./toasts.svelte";
 
 export const MODES: { id: Mode; label: string; icon: string; colour: string }[] = [
   { id: "manual", label: "manual", icon: "◼", colour: "var(--fg)" },
@@ -93,13 +95,22 @@ class Store {
     this.notify();
   }
 
-  async saveConfig(mut: (c: Config) => void) {
-    // Start from the saved config, not this copy: the engine may have changed it since (a re-rank).
-    const c: Config = await api.getConfig();
-    mut(c);
-    await api.saveConfig(c);
-    this.config = await api.getConfig();
-    this.notify();
+  /** Settings writes, one at a time: one started before the last had landed would undo it. */
+  readonly write = serial();
+
+  saveConfig(mut: (c: Config) => void) {
+    return this.write(async () => {
+      // Start from the saved config, not this copy: the engine may have changed it since (a re-rank).
+      const c: Config = await api.getConfig();
+      mut(c);
+      await api.saveConfig(c);
+      this.config = await api.getConfig();
+      this.notify();
+    }).catch((e) => {
+      // Most callers don't wait, so a save that failed is said here.
+      toast(`Not saved: ${e}`, "err");
+      throw e;
+    });
   }
 
   async refreshAccounts() {

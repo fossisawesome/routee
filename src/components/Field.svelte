@@ -9,17 +9,22 @@
     id: string;
     label: string;
     value: string | number;
-    save: (c: Config, v: string) => void;
+    /** Puts `v` into the config; for a number field, returns the number it put there. */
+    save: (c: Config, v: string) => unknown;
     type?: string;
     placeholder?: string;
     width?: string;
   } = $props();
   const initial = untrack(() => String(value ?? ""));
 
-  function change(e: Event & { currentTarget: HTMLInputElement }) {
+  async function change(e: Event & { currentTarget: HTMLInputElement }) {
     // Read now: saveConfig waits before it calls back, and the event is over by then.
-    const v = e.currentTarget.value;
-    store.saveConfig((c) => save(c, v));
+    const el = e.currentTarget;
+    const v = el.value;
+    let kept: unknown;
+    await store.saveConfig((c) => (kept = save(c, v)));
+    // A clamped number shows as the limit it was saved at, unless more has been typed since.
+    if (type === "number" && typeof kept === "number" && el.value === v) el.value = String(kept);
   }
 </script>
 

@@ -867,6 +867,8 @@ fn phone_save(e: Eng, p: Ph, settings: config::PhoneConfig) -> Res<()> {
     if speech_changed {
         p.speech_settings_changed();
     }
+    // So other windows show the new settings too.
+    e.emit(UiEvent::Config { summary: String::new() });
     Ok(())
 }
 
