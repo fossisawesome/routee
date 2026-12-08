@@ -5,10 +5,12 @@
 // Mouse: drag the background to pan, ctrl+wheel to zoom, drag an artboard's label to move it,
 // drag its corner to resize. Keys: c comment mode, f fit, esc leave comment mode.
 import { api, type Artboard, type DesignComment, type DesignState } from "../api";
-import { clear, h, toast } from "../dom";
-import { store } from "../state";
+import { clear, h } from "../dom";
+import { layer, openModal } from "../modal";
+import { toast } from "../toasts.svelte";
+import { store } from "../state.svelte";
 import { button, card, dot, empty, group, icon, row, selectEl, textInput } from "../ui";
-import type { SessionView } from "./session";
+import type { SessionView } from "../chat.svelte";
 
 const PRESETS: { label: string; w: number; h: number }[] = [
   { label: "Desktop", w: 1440, h: 900 },
@@ -496,7 +498,8 @@ export class DesignView {
       if (e.key === "Enter") save();
       if (e.key === "Escape") pop.remove();
     });
-    document.body.appendChild(pop);
+    // Inside the app, so it goes inert with it when a dialog opens.
+    document.getElementById("app")!.appendChild(pop);
     // Focus after the click that opened it has finished.
     requestAnimationFrame(() => input.focus());
   }
@@ -504,7 +507,8 @@ export class DesignView {
   /** A small native dialog with a body and Cancel / save buttons. Enter in a single-line input saves. */
   private dialog(title: string, body: HTMLElement, onSave: () => Promise<void>, saveLabel = "Save", danger = false) {
     const d = h("dialog", { class: "form-dialog", "aria-label": title }) as HTMLDialogElement;
-    const close = () => { d.close(); d.remove(); };
+    let release = () => {};
+    const close = () => { release(); d.remove(); };
     const save = async () => {
       try { await onSave(); close(); } catch (e) { toast(String(e), "err"); }
     };
@@ -514,13 +518,11 @@ export class DesignView {
       h("div", { class: "design-add-row end" },
         button("Cancel", { kind: "plain", onclick: close }),
         button(saveLabel, { kind: danger ? "danger" : "primary", onclick: save })));
-    d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
-    d.addEventListener("click", (e) => { if (e.target === d) close(); });
     d.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") { e.preventDefault(); save(); }
     });
-    document.body.appendChild(d);
-    d.showModal();
+    layer().appendChild(d);
+    release = openModal(d, { escape: close, backdrop: close });
     (body.matches("textarea, input") ? body : body.querySelector("textarea, input") as HTMLElement | null)?.focus();
   }
 

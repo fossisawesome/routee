@@ -1,6 +1,5 @@
-// The building blocks every view is made of. Text always goes through textContent.
+// The building blocks of the design view, the one view still built by hand. Text always goes through textContent.
 import { h } from "./dom";
-import { meterCells } from "./format";
 import { icon, type IconName } from "./icons";
 
 export { icon, type IconName };
@@ -51,53 +50,6 @@ export function row(o: RowOpts): HTMLElement {
     o.trailing != null && o.trailing !== false ? h("span", { class: "row-trail", onclick: (e: Event) => pressable && e.stopPropagation() }, o.trailing) : null);
 }
 
-/** A pill switch. */
-export function switchEl(on: boolean, onchange: (v: boolean) => void, label: string): HTMLButtonElement {
-  const b = h("button", { class: "switch", type: "button", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": label });
-  b.addEventListener("click", () => {
-    const next = b.getAttribute("aria-checked") !== "true";
-    b.setAttribute("aria-checked", next ? "true" : "false");
-    onchange(next);
-  });
-  return b;
-}
-
-/** A switch with its label and an optional hint, as one clickable line. */
-export function switchRow(label: string, on: boolean, onchange: (v: boolean) => void, hint?: string): HTMLElement {
-  const sw = switchEl(on, onchange, label);
-  return h("label", { class: "switch-row", onclick: (e: Event) => { if (e.target !== sw) { e.preventDefault(); sw.click(); } } },
-    h("span", { class: "switch-text" }, h("span", null, label), hint ? h("div", { class: "dim t-small" }, hint) : null),
-    sw);
-}
-
-/** A segmented control. */
-export function segmented<T extends string>(options: { value: T; label: string; title?: string }[], value: T, onchange: (v: T) => void): HTMLElement {
-  const wrap = h("div", { class: "seg", role: "group" });
-  for (const o of options) {
-    wrap.appendChild(h("button", {
-      type: "button", title: o.title, "aria-pressed": o.value === value ? "true" : "false",
-      onclick: () => {
-        for (const b of wrap.children) b.setAttribute("aria-pressed", "false");
-        wrap.children[options.indexOf(o)].setAttribute("aria-pressed", "true");
-        onchange(o.value);
-      },
-    }, o.label));
-  }
-  return wrap;
-}
-
-/** A thin bar, or a ten-dot matrix with `dots`. Any value above zero shows. */
-export function meter(pct: number, opts: { dots?: boolean; tone?: "ok" | "warn" | "err"; label?: string } = {}): HTMLElement {
-  const tone = opts.tone ?? "";
-  const aria = { role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(Math.max(0, Math.min(100, pct)))), "aria-label": opts.label };
-  if (opts.dots) {
-    const n = meterCells(pct, 10);
-    return h("span", { class: `dots ${tone}`, ...aria }, ...Array.from({ length: 10 }, (_, i) => h("i", { class: i < n ? "on" : "" })));
-  }
-  const w = pct > 0 ? Math.max(4, Math.min(100, pct)) : 0;
-  return h("span", { class: `meter ${tone}`, ...aria }, h("i", { style: { width: `${w}%` } }));
-}
-
 export type DotState = "run" | "wait" | "ask" | "err" | "new" | "ok" | "idle";
 export function dot(state: DotState, title?: string): HTMLElement {
   return h("span", { class: `dot ${state}`, title, role: title ? "img" : undefined, "aria-label": title });
@@ -139,9 +91,4 @@ export function selectEl(o: { options: { value: string; label: string }[]; value
 /** A quiet empty state. */
 export function empty(title: string, hint?: string): HTMLElement {
   return h("div", { class: "empty" }, h("div", { class: "empty-title" }, title), hint ? h("div", null, hint) : null);
-}
-
-/** A view's page header: large title, optional trailing controls. */
-export function pageHeader(title: string, ...trailing: Child[]): HTMLElement {
-  return h("header", { class: "page-head" }, h("h1", { class: "t-title" }, title), h("span", { class: "spacer" }), ...trailing);
 }

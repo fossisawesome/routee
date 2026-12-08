@@ -1,6 +1,6 @@
 # routee
 
-A clean, minimal desktop harness for AI coding. Built with Tauri 2, TypeScript and a Rust backend.
+A clean, minimal desktop harness for AI coding. Built with Tauri 2, Svelte 5, TypeScript and a Rust backend.
 
 routee runs coding turns three ways, and one chat can move between all of them:
 
@@ -104,7 +104,11 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   starts another there. The folder button under the prompt offers recent folders, the system dialog or
   a new empty one in `~/routee-scratch`. Everything set once is in Settings (Ctrl+,).
 - **Windows.** Opening routee again (or Ctrl+Shift+N, or `/window`) opens another window of the same
-  running app, so every window shows the same chats, turns and approvals live.
+  running app, so every window shows the same chats, turns and approvals live. routee draws its own
+  title bar, which stays usable while one of its dialogs is open, and the first window comes back at
+  the size and place it was left.
+- **Right-click.** routee's own menu: cut, copy, paste and select all in text boxes, copy on selected
+  text, rename and delete on a chat. The clipboard is read only when you choose Paste.
 - **Status and commands.** Icons beside chat names show running, waiting for approval, a question,
   a failed turn, or new output since you last looked. Typing `/` lists routee's commands and the ones
   Claude Code offered on its last run.

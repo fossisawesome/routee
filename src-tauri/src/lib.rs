@@ -32,6 +32,7 @@ use engine::{Engine, PermReply, UiEvent};
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::{Manager, State};
+use tauri_plugin_window_state::StateFlags;
 
 type Eng<'a> = State<'a, Arc<Engine>>;
 type Res<T> = Result<T, String>;
@@ -206,12 +207,18 @@ async fn new_window(app: tauri::AppHandle) -> Res<()> {
 fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let n = app.webview_windows().len();
     let label = (n..).map(|i| format!("main-{i}")).find(|l| app.get_webview_window(l).is_none()).unwrap_or_default();
-    tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()))
+    let window = tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()))
         .title("routee")
         .inner_size(1280.0, 820.0)
         .min_inner_size(720.0, 480.0)
-        .background_color(tauri::window::Color(0x0d, 0x0f, 0x12, 0xff))
-        .build()?;
+        .background_color(tauri::window::Color(0x0d, 0x0f, 0x12, 0xff));
+    // The page draws the title bar (as tauri.conf.json and tauri.macos.conf.json do for the first
+    // window).
+    #[cfg(not(target_os = "macos"))]
+    let window = window.decorations(false);
+    #[cfg(target_os = "macos")]
+    let window = window.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+    window.build()?;
     Ok(())
 }
 
@@ -869,7 +876,15 @@ pub fn run() {
                 }
             });
         }))
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        // The main window comes back where and how big it was. Extra windows open fresh.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .with_filter(|label| label == "main")
+                .build(),
+        )
         .setup(|app| {
             let engine = Engine::new(app.handle().clone());
             app.manage(engine.clone());

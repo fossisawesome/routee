@@ -1,0 +1,67 @@
+<!-- A transcript entry that never changes once shown, so it is read once, not followed. -->
+<script lang="ts">
+  import { untrack } from "svelte";
+  import type { SessionView } from "../../chat.svelte";
+  import { duration, kfmt } from "../../format";
+  import { renderMarkdown } from "../../markdown";
+  import { store } from "../../state.svelte";
+  import { designRequest } from "../../tools";
+  import type { Item } from "../../transcript.svelte";
+  import Button from "../Button.svelte";
+  import Dot from "../Dot.svelte";
+  import Collapsible from "./Collapsible.svelte";
+
+  let { item, view }: { item: Extract<Item, { kind: "entry" }>; view: SessionView } = $props();
+
+  const { entry: e, rewind } = untrack(() => item);
+
+  function routeTip(r: Extract<typeof e, { kind: "route" }>) {
+    const d = r.decision;
+    const src = d.source === "judge" ? `judge ${(d.judged_by ?? store.config.router.judge_model).split("/").pop()}` : d.source;
+    return [`${src} · ${d.level}`, d.why, d.elapsed_ms ? `decided in ${duration(d.elapsed_ms)}` : ""].filter(Boolean).join("\n");
+  }
+  const tip = e.kind === "route" ? routeTip(e) : "";
+</script>
+
+{#if e.kind === "user"}
+  <!-- Design-tab prompts carry a long brief; show only what the user asked. -->
+  {@const req = designRequest(e.text)}
+  <div class="msg-user">
+    {#if rewind !== undefined}<Button kind="plain" icon="rewind" class="rewind-btn" title="Rewind to before this message" onclick={() => view.chooseRewind(rewind, e.ts)} />{/if}
+    <div class="bubble md" dir="auto">{#if req !== null}<span class="bubble-tag">Design</span>{/if}{@html renderMarkdown(req ?? e.text)}</div>
+  </div>
+{:else if e.kind === "route"}
+  <div class="msg-route" title={tip}>
+    <span>{e.decision.alias}</span><span>{e.decision.effort}</span>{#if e.decision.free}<span>free</span>{/if}{#if e.account}<span>{e.account}</span>{/if}
+  </div>
+{:else if e.kind === "assistant"}
+  <div class="msg-ai md" dir="auto">{@html renderMarkdown(e.text)}</div>
+{:else if e.kind === "tool_result"}
+  <Collapsible text={e.content} />
+{:else if e.kind === "subagent"}
+  {@const first = e.prompt.split("\n")[0]}
+  <div class="tool">
+    <div class="tool-head">
+      <Dot state={e.ok ? "ok" : "err"} /><span class="tool-name">Subagent</span><span class="tool-sum mono ellipsis" title={first}>{`${e.model} · ${duration(e.elapsed_ms)} · ${first}`}</span>
+    </div>
+    <Collapsible text={e.output} />
+  </div>
+{:else if e.kind === "notice"}
+  {#if e.level === "attach"}
+    <div class="notice dim t-small">{`Attached ${e.text.split("\n").join(" · ")}`}</div>
+  {:else}
+    <div class="notice {e.level}" dir="auto">{e.text}</div>
+  {/if}
+{:else if e.kind === "clarify"}
+  <div class="clarify">
+    <div class="bold">A few questions first</div>
+    <div class="dim">For the best result, answer these, or run it as it is.</div>
+    <ul>{#each e.questions as q}<li dir="auto">{q}</li>{/each}</ul>
+    <div class="row-flex">
+      <Button kind="primary" onclick={() => view.answer(e.prompt, e.questions)}>Answer in prompt</Button>
+      <Button onclick={() => view.runAnyway(e.prompt)}>Run as is</Button>
+    </div>
+  </div>
+{:else if e.kind === "turn_done"}
+  <div class="turn-done">{[e.account, e.input_tokens || e.output_tokens ? `${kfmt(e.input_tokens)} in · ${kfmt(e.output_tokens)} out` : ""].filter(Boolean).join(" · ")}</div>
+{/if}

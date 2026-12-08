@@ -4,6 +4,16 @@ import type { AccountView, Config, SessionSummary, ToolStatus } from "./api";
 
 export type SettingsPage = "general" | "appearance" | "accounts" | "models" | "tools" | "phone" | "advanced";
 
+export const SETTINGS_PAGES: { id: SettingsPage; label: string }[] = [
+  { id: "general", label: "General" },
+  { id: "appearance", label: "Appearance" },
+  { id: "accounts", label: "Accounts" },
+  { id: "models", label: "Models" },
+  { id: "tools", label: "Tools" },
+  { id: "phone", label: "Phone" },
+  { id: "advanced", label: "Advanced" },
+];
+
 export interface Project {
   key: string;
   cwd: string;

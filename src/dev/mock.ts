@@ -5,7 +5,7 @@
 //
 // The data enters where the real data does: Tauri's IPC. Views and styles are untouched.
 import { emit } from "@tauri-apps/api/event";
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { Config, Decision, DesignState, McpServer, PhonePairing, Session } from "../api";
 import { build, MODES, summary, type Fixture, type Mode } from "./fixtures";
 
@@ -24,6 +24,7 @@ export function install() {
   if (first) localStorage.setItem("routee.session", first.id);
   else localStorage.removeItem("routee.session");
 
+  mockWindows("main");
   mockIPC((cmd, args) => handle(f, mode, cmd, (args ?? {}) as Record<string, any>), { shouldMockEvents: true });
   // For poking the UI from the console or a test script: __routeeEmit({ type: "busy", ... }).
   (window as any).__routeeEmit = (e: unknown) => emit(EVENT, e);
@@ -32,6 +33,9 @@ export function install() {
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
+
+/** Stands in for the system clipboard. */
+let clipboard = "";
 
 function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): unknown {
   const sessions = f.sessions;
@@ -171,6 +175,12 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
     case "design_brief": return `[routee design]\nRequest:\n${a.request}\n\nWhen done, reply in one line.`;
 
     // ---------- plugins ----------
+    case "plugin:window|is_maximized": return false;
+    case "plugin:window|minimize":
+    case "plugin:window|toggle_maximize":
+    case "plugin:window|close": return null;
+    case "plugin:clipboard-manager|read_text": return clipboard;
+    case "plugin:clipboard-manager|write_text": clipboard = a.text; return null;
     case "plugin:dialog|message": {
       // The plugin sends custom labels as { OkCancelCustom: [ok, cancel] } and wants one back.
       const [ok, cancel] = a.buttons?.OkCancelCustom ?? ["Yes", "No"];
