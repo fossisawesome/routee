@@ -244,6 +244,7 @@ fn turn_mode(trusted: bool, workspace: bool, asked: String) -> String {
 
 impl Engine {
     pub fn new(app: AppHandle) -> Arc<Engine> {
+        store::purge_side_chats();
         Arc::new(Engine {
             app,
             cfg: RwLock::new(config::load()),
@@ -431,7 +432,52 @@ impl Engine {
         Ok(())
     }
 
+    /// The side chat beside `parent`, made if there is none, in the parent's folder.
+    pub fn side_chat(&self, parent: &str) -> anyhow::Result<Session> {
+        let main = self.session(parent)?;
+        anyhow::ensure!(main.side_of.is_none(), "a side chat has no side chat of its own");
+        let mut map = self.sessions.lock().unwrap();
+        let found = map.values().find(|s| s.side_of.as_deref() == Some(parent)).map(|s| s.id.clone());
+        let mut side = match found {
+            Some(id) => map[&id].clone(),
+            None => {
+                let mut s = Session::new(main.cwd.clone());
+                s.side_of = Some(parent.to_string());
+                s.title = "side chat".into();
+                s
+            }
+        };
+        if side.cwd != main.cwd {
+            side.set_folder(main.cwd.clone());
+        }
+        store::save(&side)?;
+        map.insert(side.id.clone(), side.clone());
+        Ok(side)
+    }
+
+    /// Stops and forgets the side chat beside `parent`.
+    pub async fn clear_side_chat(self: &Arc<Self>, parent: &str) -> anyhow::Result<()> {
+        for id in self.side_chats_of(parent) {
+            self.stop(&id).await;
+            self.delete_session(&id)?;
+        }
+        Ok(())
+    }
+
+    fn side_chats_of(&self, parent: &str) -> Vec<String> {
+        let map = self.sessions.lock().unwrap();
+        map.values().filter(|s| s.side_of.as_deref() == Some(parent)).map(|s| s.id.clone()).collect()
+    }
+
     pub fn delete_session(&self, id: &str) -> anyhow::Result<()> {
+        // A side chat goes with its chat, and so does an answer it is still writing.
+        for side in self.side_chats_of(id) {
+            if let Some(pid) = self.halt(&side) {
+                tauri::async_runtime::spawn(proc_util::kill_tree(pid));
+            }
+            self.sessions.lock().unwrap().remove(&side);
+            store::delete(&side)?;
+        }
         self.sessions.lock().unwrap().remove(id);
         store::delete(id)?;
         self.emit(UiEvent::Sessions);
@@ -974,11 +1020,16 @@ impl Engine {
             cap <= 0.0 || spent < cap,
             "today's spend cap is reached (${spent:.2} of ${cap:.2}); raise it in the router tab's safety settings, or wait until tomorrow"
         );
-        let (attached_text, images, attached_names) = self.take_attachments(&session_id, &opts.attachments)?;
+        let (mut attached_text, images, attached_names) = self.take_attachments(&session_id, &opts.attachments)?;
+        let side = session.side_of.as_deref();
+        if let Some(main) = side {
+            attached_text.push_str(&self.session(main)?.for_side_chat(16_000));
+        }
         let cancelled = Arc::new(AtomicBool::new(false));
         // An untrusted folder only gets read and plan: nothing in it runs and nothing changes.
         let trusted = self.is_trusted(&session.cwd);
-        let mode = turn_mode(trusted, Self::is_assistant_dir(&session.cwd), mode);
+        // A side chat only ever reads, whatever the window asks for.
+        let mode = if side.is_some() { "plan".into() } else { turn_mode(trusted, Self::is_assistant_dir(&session.cwd), mode) };
         {
             let mut running = self.running.lock().unwrap();
             if running.contains_key(&session_id) {
@@ -1007,7 +1058,7 @@ impl Engine {
         }
         // Snapshot the folder before the prompt, so the session can be rewound to this point.
         // Only in a trusted project folder; a failure (no git, say) never stops the turn.
-        if trusted && !Self::is_assistant_dir(&session.cwd) {
+        if trusted && side.is_none() && !Self::is_assistant_dir(&session.cwd) {
             let (cwd, label) = (session.cwd.clone(), clip(raw_prompt.lines().next().unwrap_or("turn"), 60));
             match tokio::task::spawn_blocking(move || crate::checkpoint::snapshot(&routee_home(), &cwd, &label)).await {
                 Ok(Ok(commit)) => {
@@ -1099,6 +1150,7 @@ impl Engine {
         // Ask first when the request is too vague for a good result.
         if cfg.router.ask_when_unclear
             && !go
+            && snapshot.as_ref().is_none_or(|s| s.side_of.is_none())
             && !decision.questions.is_empty()
             && decision.axes.ambiguity >= cfg.router.unclear_threshold
         {
@@ -1374,15 +1426,7 @@ impl Engine {
 
     /// Stops the session's turn. Prompts queued behind it go back to the composer, not on.
     pub async fn stop(&self, session_id: &str) {
-        self.return_queue(session_id);
-        let pid = {
-            let map = self.running.lock().unwrap();
-            map.get(session_id).map(|h| {
-                h.cancelled.store(true, Ordering::SeqCst);
-                h.pid
-            })
-        };
-        if let Some(Some(pid)) = pid {
+        if let Some(pid) = self.halt(session_id) {
             proc_util::kill_tree(pid).await;
         }
         let waiting: Vec<String> = self
@@ -1396,6 +1440,16 @@ impl Engine {
         for rid in waiting {
             self.resolve_permission(&rid, PermReply { allow: false, always: false, message: "stopped by user".into() });
         }
+    }
+
+    /// Marks the turn cancelled and returns the process still to be killed.
+    fn halt(&self, session_id: &str) -> Option<u32> {
+        self.return_queue(session_id);
+        let map = self.running.lock().unwrap();
+        map.get(session_id).and_then(|h| {
+            h.cancelled.store(true, Ordering::SeqCst);
+            h.pid
+        })
     }
 
     fn set_pid(&self, session_id: &str, pid: Option<u32>) {
@@ -3285,6 +3339,15 @@ impl Engine {
     /// Shows the approval prompt (unless the user already chose "always allow" for this tool in
     /// this session) and waits up to 15 minutes for the answer.
     async fn ask_user(&self, session_id: &str, tool_name: &str, input: Value) -> PermReply {
+        // A side chat only reads. Anything that needs permission (leaving plan mode among them) is
+        // refused without asking, so no stray "allow" can let it change something.
+        if self.sessions.lock().unwrap().get(session_id).is_some_and(|s| s.side_of.is_some()) {
+            return PermReply { allow: false, always: false, message: "This is a read-only side chat. Answer from what you can read.".into() };
+        }
+        // A stopped turn asks nothing more, including one whose chat was just deleted.
+        if self.running.lock().unwrap().get(session_id).is_some_and(|h| h.cancelled.load(Ordering::SeqCst)) {
+            return PermReply { allow: false, always: false, message: "stopped by user".into() };
+        }
         if self.always_allow.lock().unwrap().get(session_id).is_some_and(|s| s.contains(tool_name)) {
             return PermReply { allow: true, always: false, message: String::new() };
         }

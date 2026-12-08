@@ -107,6 +107,14 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
     case "stop_turn":
     case "respond_permission":
       return null;
+    case "side_chat":
+      return {
+        ...f.sessions[0], id: `side-${a.parent}`, entries: [
+          { kind: "user", text: "what is it doing to the checkout test?", ts: 0 },
+          { kind: "assistant", text: "Replacing the fixed `sleep` with a wait on the mock, so it no longer races.", ts: 0 },
+        ], tasks: [],
+      };
+    case "side_clear": return null;
     case "git_changes":
       if (!a.cwd) return { state: "no_folder", message: "", base: "", files: [], more: 0 };
       // The other project shows the panel's empty states.

@@ -70,6 +70,9 @@ pub struct Session {
     /// Set on sessions from the removed chat tab. They are kept on disk but never listed.
     #[serde(default)]
     pub chat: bool,
+    /// Set on a side chat: the chat it sits beside. Hidden, read-only and gone at the next start.
+    #[serde(default)]
+    pub side_of: Option<String>,
     /// Set by a conversation rewind until a turn finishes: the next model gets the transcript.
     #[serde(default)]
     pub replay: bool,
@@ -167,6 +170,7 @@ impl Session {
             codex_account: None,
             opencode_session: None,
             chat: false,
+            side_of: None,
             replay: false,
             checkpoints: vec![],
         }
@@ -363,6 +367,20 @@ impl Session {
         )
     }
 
+    /// What a side chat is told about the chat it sits beside.
+    pub fn for_side_chat(&self, max_chars: usize) -> String {
+        let mut whole = self.clone();
+        // An empty prompt at the end, so "before the latest request" means all of it.
+        whole.entries.push(Entry::User { text: String::new(), ts: 0 });
+        let so_far = whole.transcript_before_request(max_chars);
+        let so_far = if so_far.is_empty() { "Nothing has been said in it yet." } else { &so_far };
+        format!(
+            "\n\n<main-chat>\nYou are answering a side question beside the user's main chat. Answer it directly and \
+             briefly. Read what you need, change nothing, and don't write a plan unless asked. The main chat may \
+             still be working.\n\n{so_far}\n</main-chat>"
+        )
+    }
+
     pub fn tasks_text(&self) -> String {
         self.tasks
             .iter()
@@ -497,6 +515,16 @@ pub fn delete(id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Deletes the side chats a previous run left behind: they only live as long as routee does.
+pub fn purge_side_chats() {
+    let Ok(rd) = std::fs::read_dir(sessions_dir()) else { return };
+    for e in rd.flatten() {
+        if std::fs::read(e.path()).ok().and_then(|b| read_session(&b).ok()).is_some_and(|s| s.side_of.is_some()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 pub fn list() -> Vec<SessionSummary> {
     let mut out = vec![];
     if let Ok(rd) = std::fs::read_dir(sessions_dir()) {
@@ -507,7 +535,7 @@ pub fn list() -> Vec<SessionSummary> {
             }
             if let Ok(bytes) = std::fs::read(&p) {
                 if let Ok(s) = read_session(&bytes) {
-                    if !s.chat {
+                    if !s.chat && s.side_of.is_none() {
                         out.push(s.summary());
                     }
                 }
@@ -658,6 +686,15 @@ mod tests {
         s.seen.insert("claude".into(), 4);
         s.context_tokens = 900;
         s
+    }
+
+    #[test]
+    fn a_side_chat_is_told_everything_said_including_the_latest_request() {
+        let told = talked_twice().for_side_chat(16_000);
+        let s = talked_twice();
+        let last = s.entries.iter().rev().find_map(|e| match e { Entry::User { text, .. } => Some(text.clone()), _ => None }).unwrap();
+        assert!(told.contains(&format!("User: {last}")), "{told}");
+        assert!(Session::new("/p".into()).for_side_chat(16_000).contains("Nothing has been said"));
     }
 
     #[test]
