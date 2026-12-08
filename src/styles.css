@@ -742,3 +742,34 @@ body.hide-thinking .msg-thinking { display: none; }
   .btn:active, .seg button:active, .li[role="button"]:active, .theme-card:active { transform: none; }
   .toast.entering, .toast.leaving { transform: none; }
 }
+
+/* ---------- entrances ---------- */
+/* Opacity and transform only, and nothing here delays input. */
+.chat, .settings, .design-view { transition: opacity 120ms var(--ease-out); }
+@starting-style { .chat, .settings, .design-view { opacity: 0; } }
+
+/* Only what is new in a turn. A finished reply or thinking block replaces its live element, so those
+   must not fade again. */
+.thread :is(.msg-user, .msg-ai.live, .msg-thinking.live, .tool, .notice, .clarify) { transition: opacity 150ms var(--ease-out); }
+@starting-style { .thread :is(.msg-user, .msg-ai.live, .msg-thinking.live, .tool, .notice, .clarify) { opacity: 0; } }
+
+.meter > i { transform-origin: left; transition: width 300ms var(--ease-out), transform 300ms var(--ease-out); }
+@starting-style { .meter > i { transform: scaleX(0); } }
+.dots > i { transition: background-color 200ms ease; }
+
+.trust-note, .pair-qr { transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); }
+@starting-style {
+  .trust-note { opacity: 0; transform: translateY(-4px); }
+  .pair-qr { opacity: 0; transform: scale(0.97); }
+}
+
+.comment-pop { --origin: top left; }
+.proj-toggle .icon { transition: transform 120ms var(--ease-out); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(#layers) dialog.palette[open] { transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out); }
+  @starting-style { :where(#layers) dialog.palette[open] { opacity: 0; transform: scale(0.98); } }
+  .tasks::details-content { block-size: 0; overflow: clip; transition: block-size 200ms var(--ease-out), content-visibility 200ms allow-discrete; }
+  .tasks[open]::details-content { block-size: auto; }
+  .design-world.gliding { transition: transform 250ms var(--ease-in-out); }
+}

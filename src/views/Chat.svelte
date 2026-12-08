@@ -84,7 +84,7 @@
       {:else if item.kind === "tool"}
         <Tool call={item} />
       {:else if item.kind === "reply"}
-        <div class="msg-ai md" dir="auto">{@html renderMarkdown(item.text)}</div>
+        <div class="msg-ai live md" dir="auto">{@html renderMarkdown(item.text)}</div>
       {:else if item.kind === "live-thinking"}
         <LiveThinking think={item} />
       {:else if item.kind === "thinking"}
