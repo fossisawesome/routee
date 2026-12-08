@@ -9,7 +9,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     // Only src/ is the frontend; the Rust crates and the Android app have busy build folders.
-    watch: { ignored: ["**/src-tauri/**", "**/phone-core/**", "**/phone-android/**", "**/android/**", "**/docs/**"] },
+    watch: { ignored: ["**/src-tauri/**", "**/phone-core/**", "**/phone-android/**", "**/relay/**", "**/relay-proto/**", "**/target/**", "**/android/**", "**/docs/**"] },
   },
   build: {
     target: "es2021",

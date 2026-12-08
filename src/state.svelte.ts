@@ -98,7 +98,8 @@ class Store {
   /** Settings writes, one at a time: one started before the last had landed would undo it. */
   readonly write = serial();
 
-  saveConfig(mut: (c: Config) => void) {
+  /** False when it wasn't saved, which has then been said. */
+  saveConfig(mut: (c: Config) => void): Promise<boolean> {
     return this.write(async () => {
       // Start from the saved config, not this copy: the engine may have changed it since (a re-rank).
       const c: Config = await api.getConfig();
@@ -106,10 +107,11 @@ class Store {
       await api.saveConfig(c);
       this.config = await api.getConfig();
       this.notify();
+      return true;
     }).catch((e) => {
-      // Most callers don't wait, so a save that failed is said here.
+      // Most callers don't wait, so a save that failed is said here, not thrown.
       toast(`Not saved: ${e}`, "err");
-      throw e;
+      return false;
     });
   }
 

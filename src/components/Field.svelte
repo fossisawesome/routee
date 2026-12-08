@@ -22,7 +22,7 @@
     const el = e.currentTarget;
     const v = el.value;
     let kept: unknown;
-    await store.saveConfig((c) => (kept = save(c, v)));
+    if (!(await store.saveConfig((c) => (kept = save(c, v))))) return;
     // A clamped number shows as the limit it was saved at, unless more has been typed since.
     if (type === "number" && typeof kept === "number" && el.value === v) el.value = String(kept);
   }

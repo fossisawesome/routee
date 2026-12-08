@@ -1,4 +1,4 @@
-<!-- A switch with its label and an optional hint, as one clickable line. `on` is where it starts. -->
+<!-- A switch with its label and an optional hint, as one clickable line. -->
 <script lang="ts">
   import Switch from "./Switch.svelte";
 

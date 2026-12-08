@@ -1,9 +1,7 @@
-<!-- A pill switch. `on` is where it starts. -->
+<!-- A pill switch. It flips at once, and follows `on` whenever that changes. -->
 <script lang="ts">
-  import { untrack } from "svelte";
-
   let { on, onchange, label, el = $bindable() }: { on: boolean; onchange: (v: boolean) => void; label: string; el?: HTMLButtonElement } = $props();
-  let checked = $state(untrack(() => on));
+  let checked = $derived(on);
 
   function flip() {
     checked = !checked;
