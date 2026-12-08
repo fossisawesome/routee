@@ -7,6 +7,7 @@ import TitleBar from "./components/TitleBar.svelte";
 import Toasts from "./components/Toasts.svelte";
 import Layers from "./Layers.svelte";
 import { layer } from "./modal";
+import { installNative } from "./native";
 import type { SettingsPage } from "./projects";
 import { activeView, initShell, onEvent, renderChrome, restoreSide, show, showSettings } from "./shell.svelte";
 import { sidebar } from "./sidebar-state.svelte";
@@ -17,6 +18,7 @@ import { DesignView } from "./views/design";
 import { SessionView } from "./chat.svelte";
 
 const app = document.getElementById("app")!;
+installNative(import.meta.env.DEV);
 // Apart from the app: a failure while starting still has somewhere to say so, and a window that
 // can be moved and closed.
 const bar = mount(TitleBar, { target: document.body }) as unknown as { watch(): Promise<void> };
@@ -39,6 +41,7 @@ async function boot() {
     await store.init();
   } catch (e) {
     app.textContent = `routee failed to start: ${e}`;
+    app.style.userSelect = "text";
     return;
   }
   // Dev only: ?view=chat|design|settings&page=<settings page>&theme=<name>, for screenshots.

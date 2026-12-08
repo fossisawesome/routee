@@ -107,9 +107,10 @@ export class SessionView {
     this.input.addEventListener("keydown", (e) => this.onKey(e));
     this.input.addEventListener("input", () => this.autosize());
     // A link in a message opens in the browser; followed here it would replace the app.
-    const follow = (e: Event) => {
+    const follow = (e: MouseEvent) => {
       const a = (e.target as Element).closest("a[href]");
-      if (!a) return;
+      // auxclick is also the right and side buttons, which don't follow links.
+      if (!a || e.button > 1) return;
       e.preventDefault();
       api.openLink(a.getAttribute("href")!).catch((err) => toast(String(err), "err"));
     };
