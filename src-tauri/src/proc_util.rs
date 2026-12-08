@@ -88,33 +88,29 @@ pub fn strip_ansi(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// Runs itself as a second process that starts a long `ping` and exits without cleaning up,
-    /// as the app does when it quits.
+    /// Runs itself as a second process that starts a long `ping` through `cmd` (as npm's shims
+    /// start opencode) and exits without cleaning up, as the app does when it quits.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_child_does_not_outlive_the_process_that_started_it() {
         use std::process::Stdio;
         if std::env::var_os("ROUTEE_TEST_PARENT").is_some() {
-            let mut c = super::command(&"ping".into());
-            c.args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(false);
-            let child = super::spawn(&mut c).unwrap();
-            println!("child={}", child.id().unwrap());
+            let mut c = super::command(&"cmd".into());
+            c.args(["/c", "ping", "-n", "30", "127.0.0.1"]).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(false);
+            super::spawn(&mut c).unwrap();
+            // Long enough for `cmd` to have started `ping`.
+            std::thread::sleep(std::time::Duration::from_secs(2));
             std::process::exit(0);
         }
         let began = std::time::Instant::now();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["a_child_does_not_outlive", "--nocapture"])
+            .args(["a_child_does_not_outlive"])
             .env("ROUTEE_TEST_PARENT", "1")
             .output()
             .unwrap();
-        // The child holds the pipe read here, so a child left running makes this take its 30 s.
-        assert!(began.elapsed().as_secs() < 15, "the child was left running");
-        let text = String::from_utf8_lossy(&out.stdout);
-        let pid: String = text.split("child=").nth(1).expect("the child's id").chars().take_while(char::is_ascii_digit).collect();
-        // Windows takes a moment to end what was in a closed job.
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let list = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
-        assert!(!String::from_utf8_lossy(&list.stdout).contains("PING.EXE"), "ping {pid} is still running");
+        assert!(out.status.success());
+        // `ping` holds the pipe read here, so one left running makes this take its 30 s.
+        assert!(began.elapsed().as_secs() < 15, "a child of the child was left running");
     }
 
     #[test]
