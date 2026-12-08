@@ -20,7 +20,7 @@
     no_git: "git isn't installed, or isn't on your PATH.",
     not_repo: "This folder isn't in a git repository.",
   };
-  const NOTE = { binary: "Binary file.", large: "Too large to show in full.", link: "A link or folder: not read." };
+  const NOTE = { binary: "Binary file.", large: "Too large to show in full.", link: "A link or folder: not read.", unread: "Contents couldn't be read. Refresh to try again." };
   const LETTER = { modified: "M", new: "A", deleted: "D", renamed: "R" };
 
   let view = $state.raw<GitView | null>(null);

@@ -719,8 +719,8 @@ fn design_brief(cwd: String, selected: Option<String>, request: String) -> Res<S
 #[tauri::command]
 async fn git_changes(e: Eng<'_>, cwd: String) -> Res<gitview::GitView> {
     // Checked here, not only in the page: git can run what a repository's config names.
-    if !cwd.is_empty() && !trust::is_trusted(&e.cfg(), &cwd) {
-        return Ok(gitview::GitView::state("untrusted"));
+    if let Some(no) = gitview::refused(&e.cfg(), &cwd) {
+        return Ok(no);
     }
     tauri::async_runtime::spawn_blocking(move || gitview::changes(&cwd)).await.map_err(|x| x.to_string())
 }

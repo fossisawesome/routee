@@ -109,6 +109,8 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
       return null;
     case "git_changes":
       if (!a.cwd) return { state: "no_folder", message: "", base: "", files: [], more: 0 };
+      // The other project shows the panel's empty states.
+      if (String(a.cwd).endsWith("routee")) return { state: "untrusted", message: "", base: "", files: [], more: 0 };
       return {
         state: "ok", message: "", base: "origin/main", more: 0,
         files: [

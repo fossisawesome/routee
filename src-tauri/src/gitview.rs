@@ -2,7 +2,9 @@
 //! caller must not ask about a folder that isn't trusted: a repository's own git config can run
 //! programs.
 
+use crate::config::Config;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -33,7 +35,7 @@ pub struct File {
     pub kind: &'static str,
     pub add: usize,
     pub del: usize,
-    /// Why some or all of the contents are missing: "binary", "large" or "link".
+    /// Why some or all of the contents are missing: "binary", "large", "link" or "unread".
     pub note: Option<&'static str>,
     /// The changed lines, one group per place in the file.
     pub hunks: Vec<Vec<Line>>,
@@ -83,7 +85,7 @@ fn line(cwd: &str, args: &[&str]) -> Option<String> {
 /// remote's default branch) last agreed, else the last commit.
 fn base(cwd: &str) -> (String, String) {
     if line(cwd, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
-        return (EMPTY_TREE.into(), "nothing committed yet".into());
+        return (EMPTY_TREE.into(), "nothing: there are no commits yet".into());
     }
     let remote = [
         line(cwd, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]),
@@ -97,6 +99,11 @@ fn base(cwd: &str) -> (String, String) {
         }
     }
     ("HEAD".into(), "the last commit".into())
+}
+
+/// The answer for a folder git must not be run in. Checked by the caller before `changes`.
+pub fn refused(cfg: &Config, cwd: &str) -> Option<GitView> {
+    (!cwd.is_empty() && !crate::trust::is_trusted(cfg, cwd)).then(|| GitView::state("untrusted"))
 }
 
 pub fn changes(cwd: &str) -> GitView {
@@ -130,7 +137,8 @@ fn read(cwd: &str) -> Result<GitView, String> {
     };
     let listed = diff(&["--name-status", "-z"])?;
     let patch = diff(&["-U0", "--src-prefix=a/", "--dst-prefix=b/"])?;
-    let mut sections = sections(&patch).into_iter();
+    let sections = sections(&patch);
+    let mut seen = HashSet::new();
     let mut view = GitView { base: name, ..GitView::state("ok") };
     let mut budget = MAX_LINES;
 
@@ -138,8 +146,9 @@ fn read(cwd: &str) -> Result<GitView, String> {
     while let Some(status) = fields.next() {
         let from = if status.starts_with(['R', 'C']) { fields.next() } else { None };
         let Some(path) = fields.next() else { break };
-        // A file that became a link (or back) is two sections: the old one removed, the new added.
-        let parts: Vec<&str> = sections.by_ref().take(if status.starts_with('T') { 2 } else { 1 }).flatten().collect();
+        if !seen.insert(path) {
+            continue;
+        }
         if view.files.len() == MAX_FILES {
             view.more += 1;
             continue;
@@ -158,12 +167,17 @@ fn read(cwd: &str) -> Result<GitView, String> {
             note: None,
             hunks: vec![],
         };
-        parse(&parts, &mut file, &mut budget);
+        match body(&sections, from.unwrap_or(path), path) {
+            Some(lines) => parse(&lines, &mut file, &mut budget),
+            // Changed between the two reads, or a name git writes in quotes.
+            None => file.note = Some("unread"),
+        }
         view.files.push(file);
     }
 
     let untracked = run(cwd, &["ls-files", "--others", "--exclude-standard", "-z", "--", "."])?;
-    for path in untracked.split('\0').filter(|s| !s.is_empty()) {
+    // A file taken out of the index but left on disk is listed already.
+    for path in untracked.split('\0').filter(|s| !s.is_empty() && !seen.contains(s)) {
         if view.files.len() == MAX_FILES {
             view.more += 1;
             continue;
@@ -174,17 +188,26 @@ fn read(cwd: &str) -> Result<GitView, String> {
     Ok(view)
 }
 
-/// The patch cut into one list of lines per file.
-fn sections(patch: &str) -> Vec<Vec<&str>> {
-    let mut out: Vec<Vec<&str>> = vec![];
+/// The patch cut up by file: each section's header and the lines under it.
+fn sections(patch: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = vec![];
     for l in patch.lines() {
         if l.starts_with("diff --git ") {
-            out.push(vec![]);
+            out.push((l, vec![]));
         } else if let Some(s) = out.last_mut() {
-            s.push(l);
+            s.1.push(l);
         }
     }
     out
+}
+
+/// A file's lines, found by name and never by position: a turn may be writing files between the two
+/// reads, and one file's changes must not appear under another's name. A file that became a link
+/// (or back) has two sections.
+fn body<'a>(sections: &[(&str, Vec<&'a str>)], old: &str, new: &str) -> Option<Vec<&'a str>> {
+    let header = format!("diff --git a/{old} b/{new}");
+    let found: Vec<_> = sections.iter().filter(|s| s.0 == header).collect();
+    (!found.is_empty()).then(|| found.iter().flat_map(|s| s.1.iter().copied()).collect())
 }
 
 fn parse(lines: &[&str], file: &mut File, budget: &mut usize) {
@@ -248,6 +271,10 @@ fn new_file(cwd: &str, path: &str, budget: &mut usize) -> File {
         return file;
     }
     if meta.len() > MAX_UNTRACKED_BYTES {
+        file.note = Some("large");
+        return file;
+    }
+    if *budget == 0 {
         file.note = Some("large");
         return file;
     }
@@ -371,7 +398,53 @@ mod tests {
         t.git(&["init", "-q"]);
         t.write("a.txt", "a\n");
         let v = changes(t.s());
-        assert_eq!((v.base.as_str(), names(&v)), ("nothing committed yet", vec![("a.txt", "new")]));
+        assert_eq!((v.base.as_str(), names(&v)), ("nothing: there are no commits yet", vec![("a.txt", "new")]));
         assert_eq!(changes("").state, "no_folder");
+    }
+
+    #[test]
+    fn a_missing_section_never_shifts_lines_onto_another_file() {
+        let patch = "diff --git a/a b/a\n@@ -1 +1 @@\n-1\n+A\ndiff --git a/c b/c\n@@ -1 +1 @@\n-3\n+C\n";
+        let s = sections(patch);
+        assert_eq!(body(&s, "a", "a").unwrap(), ["@@ -1 +1 @@", "-1", "+A"]);
+        assert_eq!(body(&s, "b", "b"), None);
+        assert_eq!(body(&s, "c", "c").unwrap(), ["@@ -1 +1 @@", "-3", "+C"]);
+    }
+
+    #[test]
+    fn a_merge_conflict_and_an_unstaged_removal_list_each_path_once() {
+        let t = Temp::new("conflict");
+        t.git(&["init", "-q"]);
+        t.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        t.write("a.txt", "one\n");
+        t.write("kept.txt", "k\n");
+        t.write("z.txt", "z\n");
+        t.commit("start");
+        t.git(&["checkout", "-qb", "other"]);
+        t.write("a.txt", "theirs\n");
+        t.commit("theirs");
+        t.git(&["checkout", "-q", "main"]);
+        t.write("a.txt", "ours\n");
+        t.commit("ours");
+        let _ = git(t.s()).args(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "other"]).output().unwrap();
+        t.git(&["rm", "-q", "--cached", "kept.txt"]);
+        t.write("z.txt", "Z\n");
+
+        let v = changes(t.s());
+        let paths: Vec<_> = v.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["a.txt", "kept.txt", "z.txt"], "{v:?}");
+        let z: Vec<_> = v.files[2].hunks.iter().flatten().map(|l| l.text.as_str()).collect();
+        assert_eq!(z, ["z", "Z"]);
+        assert!(v.files[0].hunks.iter().flatten().any(|l| l.text == "theirs"), "{v:?}");
+    }
+
+    #[test]
+    fn an_untrusted_folder_is_refused() {
+        let t = Temp::new("trust");
+        let mut cfg = Config::default();
+        assert_eq!(refused(&cfg, t.s()).unwrap().state, "untrusted");
+        crate::trust::trust(&mut cfg, t.s()).unwrap();
+        assert!(refused(&cfg, t.s()).is_none());
+        assert!(refused(&Config::default(), "").is_none());
     }
 }

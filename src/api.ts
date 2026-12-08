@@ -577,6 +577,6 @@ export interface GitFile {
   kind: "modified" | "new" | "deleted" | "renamed";
   add: number;
   del: number;
-  note: "binary" | "large" | "link" | null;
+  note: "binary" | "large" | "link" | "unread" | null;
   hunks: { n: number; add: boolean; text: string }[][];
 }
