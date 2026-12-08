@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Root folder for everything routee writes: config, sessions, account dirs, skills, themes.
 pub fn routee_home() -> PathBuf {
@@ -557,26 +558,65 @@ pub fn migrate(cfg: &mut Config) -> bool {
     cfg.router.catalog_rev != start
 }
 
+/// Writes beside `path`, then swaps it in: a full disk or a crash leaves the old file whole.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // A linked file is written where it points, so the link stays a link.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut name = path.clone().into_os_string();
+    name.push(format!(".{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let tmp = PathBuf::from(name);
+    let done = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &path)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
 pub fn load() -> Config {
-    let path = config_path();
-    match std::fs::read_to_string(&path) {
+    load_from(&config_path())
+}
+
+/// A config that can't be read is copied aside before defaults can be saved over it.
+fn keep_unreadable(path: &Path, why: &dyn std::fmt::Display) -> Config {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".unreadable-{at}"));
+    let _ = std::fs::copy(path, PathBuf::from(name));
+    eprintln!("routee: can't read the config, using defaults: {why}");
+    Config::default()
+}
+
+fn load_from(path: &Path) -> Config {
+    match std::fs::read_to_string(path) {
         Ok(text) => match toml::from_str::<Config>(&text) {
             Ok(mut cfg) => {
                 if migrate(&mut cfg) {
-                    let _ = save(&cfg);
+                    let _ = save_to(path, &cfg);
                 }
                 cfg
             }
-            Err(e) => {
-                eprintln!("routee: config parse error, using defaults: {e}");
-                Config::default()
-            }
+            Err(e) => keep_unreadable(path, &e),
         },
-        Err(_) => {
+        // Only a first run writes the defaults out.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let cfg = Config::default();
-            let _ = save(&cfg);
+            let _ = save_to(path, &cfg);
             cfg
         }
+        Err(e) => keep_unreadable(path, &e),
     }
 }
 
@@ -605,18 +645,53 @@ pub fn clip_names(cfg: &mut Config) {
 }
 
 pub fn save(cfg: &Config) -> anyhow::Result<()> {
-    let path = config_path();
+    save_to(&config_path(), cfg)
+}
+
+fn save_to(path: &Path, cfg: &Config) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let text = toml::to_string_pretty(cfg)?;
-    std::fs::write(path, text)?;
+    write_whole(path, text.as_bytes())?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_config_is_kept_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("routee-config-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        // Not UTF-8, as a half-written file can be.
+        let broken: &[u8] = &[0xff, 0xfe, b'x'];
+        std::fs::write(&path, broken).unwrap();
+        load_from(&path);
+        assert_eq!(std::fs::read(&path).unwrap(), broken);
+        let copies: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains(".unreadable-"))
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), broken);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn write_whole_replaces_and_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("routee-whole-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.json");
+        write_whole(&path, b"first").unwrap();
+        write_whole(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn long_names_are_clipped_to_max_name() {
