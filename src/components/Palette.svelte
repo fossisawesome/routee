@@ -1,5 +1,6 @@
 <!-- The command palette (Ctrl+K). -->
 <script lang="ts">
+  import { openModal } from "../modal";
   import { chatCommands, closePalette, commands, shell, type Command } from "../shell.svelte";
 
   const actions = commands();
@@ -37,16 +38,13 @@
       else if (e.key === "Enter" && found[current]) run(found[current]);
       else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
     };
-    const cancel = (e: Event) => { e.preventDefault(); closePalette(); };
-    const click = (e: Event) => { if (e.target === d) closePalette(); };
     input.addEventListener("keydown", keydown);
-    d.addEventListener("cancel", cancel);
-    d.addEventListener("click", click);
-    shell.dialog = d;
-    d.showModal();
+    const close = openModal(d, { escape: closePalette, backdrop: closePalette });
+    shell.close = close;
     input.focus();
     return () => {
-      if (shell.dialog === d) shell.dialog = null;
+      close();
+      if (shell.close === close) shell.close = null;
     };
   }
 </script>

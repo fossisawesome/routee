@@ -26,8 +26,8 @@ class Shell {
   palette = $state(false);
   /** The element views are put into. A view that isn't showing is taken out, not hidden. */
   main: HTMLElement | undefined;
-  /** The shell's open dialog. */
-  dialog: HTMLDialogElement | null = null;
+  /** Closes the shell's open dialog. */
+  close: (() => void) | null = null;
 
   /** The approval to show: one that arrives while the palette is open waits for it to close. */
   get approval(): Pending | null {
@@ -108,7 +108,7 @@ export function answer(p: Pending, allow: boolean, always = false) {
 
 function closePermission(id: string) {
   // Closing first hands focus back to where it was before the dialog opened.
-  if (shell.approval?.request_id === id) shell.dialog?.close();
+  if (shell.approval?.request_id === id) shell.close?.();
   shell.queue = shell.queue.filter((q) => q.request_id !== id);
   flushSync();
   if (!shell.modal && active === "chat") session.focus();
@@ -127,7 +127,7 @@ function openPalette() {
 
 /** An approval that arrived while the palette was open shows now. */
 export function closePalette() {
-  shell.dialog?.close();
+  shell.close?.();
   shell.palette = false;
   flushSync();
 }

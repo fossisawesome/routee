@@ -181,7 +181,9 @@ dialog {
   border: 1px solid var(--sep); border-radius: 16px; padding: 0; background: var(--surface); color: var(--fg);
   box-shadow: var(--shadow); max-width: min(640px, calc(100vw - 48px)); max-height: 80vh; width: 100%;
 }
-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+/* Dialogs are not browser modals (modal.ts): they are placed and shaded here. */
+:where(#layers) dialog { position: fixed; inset: 0; margin: auto; height: fit-content; overflow: auto; }
+.backdrop { position: fixed; inset: var(--titlebar, 0px) 0 0 0; background: rgb(0 0 0 / 0.45); }
 .popover {
   position: absolute; z-index: 10; background: var(--surface); border: 1px solid var(--sep); border-radius: var(--r);
   box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column;
@@ -191,7 +193,7 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 .popover[hidden] { display: none; }
 
 .toasts {
-  position: fixed; right: 20px; bottom: 20px; z-index: 30; display: flex; flex-direction: column; gap: 8px;
+  position: fixed; right: 20px; bottom: 20px; z-index: 100; display: flex; flex-direction: column; gap: 8px;
   align-items: flex-end; pointer-events: none;
 }
 .toast {
@@ -311,8 +313,8 @@ dialog.palette:not([open]) { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   dialog.approve[open] { transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); }
   @starting-style { dialog.approve[open] { opacity: 0; transform: scale(0.97); } }
-  dialog.approve[open]::backdrop { transition: opacity 150ms ease; }
-  @starting-style { dialog.approve[open]::backdrop { opacity: 0; } }
+  .backdrop.fade { transition: opacity 150ms ease; }
+  @starting-style { .backdrop.fade { opacity: 0; } }
 }
 
 /* ---------- chat ---------- */

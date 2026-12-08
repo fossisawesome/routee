@@ -7,6 +7,7 @@ import RewindDialog from "./components/RewindDialog.svelte";
 import type { AttachHandle, FolderHandle, FolderSource, PickerHandle, QueueHandle, SlashHandle, SlashItem } from "./composer-types";
 import { Drafts } from "./drafts";
 import { kfmt } from "./format";
+import { layer } from "./modal";
 import { recentFolders, showContext, type SettingsPage } from "./projects";
 import { MODES, sessionKey, store } from "./state.svelte";
 import { toast } from "./toasts.svelte";
@@ -464,7 +465,7 @@ export class SessionView {
     }
     const hasFiles = !!s.checkpoints?.some((c) => c.entry === entry) && this.trusted?.cwd === s.cwd;
     const dialog: Record<string, any> = mount(RewindDialog, {
-      target: document.body,
+      target: layer(),
       props: {
         hasFiles,
         choose: (conversation: boolean, code: boolean) => this.rewind(id, entry, ts, conversation, code),

@@ -2,6 +2,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api } from "../api";
+  import { openModal } from "../modal";
   import { answer, shell, type Pending } from "../shell.svelte";
   import Button from "./Button.svelte";
 
@@ -42,14 +43,13 @@
       if (e.key === "Escape") denyAndStop();
       else answer(p, e.key !== "n", e.key === "a");
     };
-    const cancel = (e: Event) => e.preventDefault();
     d.addEventListener("keydown", keydown);
-    d.addEventListener("cancel", cancel);
-    shell.dialog = d;
-    d.showModal();
+    const close = openModal(d, { top: true });
+    shell.close = close;
     d.querySelector<HTMLButtonElement>(".btn.primary")!.focus();
     return () => {
-      if (shell.dialog === d) shell.dialog = null;
+      close();
+      if (shell.close === close) shell.close = null;
     };
   }
 </script>

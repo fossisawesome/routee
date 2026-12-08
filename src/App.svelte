@@ -1,9 +1,7 @@
-<!-- The window: the sidebar, the active view (chat, design or settings), the command palette and
-     approval prompts. -->
+<!-- The window: the sidebar and the active view (chat, design or settings). Dialogs are in
+     Layers.svelte. -->
 <script lang="ts">
-  import Approval from "./components/Approval.svelte";
   import Button from "./components/Button.svelte";
-  import Palette from "./components/Palette.svelte";
   import { newChat, openChat, setHidden, shell, show, showSettings, toggleSide } from "./shell.svelte";
   import { sidebar } from "./sidebar-state.svelte";
   import Sidebar from "./views/Sidebar.svelte";
@@ -23,10 +21,3 @@
 <div class="side-scrim" onclick={() => (sidebar.open = false)}></div>
 <div class="side-strip"><Button kind="plain" icon="sidebar" title="Show sidebar" onclick={toggleSide} /></div>
 <main bind:this={shell.main}></main>
-
-{#if shell.palette}<Palette />{/if}
-{#if shell.approval}
-  {#key shell.approval.request_id}
-    <Approval request={shell.approval} more={shell.queue.length - 1} />
-  {/key}
-{/if}

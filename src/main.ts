@@ -3,6 +3,8 @@ import { flushSync, mount } from "svelte";
 import App from "./App.svelte";
 import { onEvent as subscribe } from "./api";
 import Toasts from "./components/Toasts.svelte";
+import Layers from "./Layers.svelte";
+import { layer } from "./modal";
 import type { SettingsPage } from "./projects";
 import { activeView, initShell, onEvent, renderChrome, restoreSide, show, showSettings } from "./shell.svelte";
 import { sidebar } from "./sidebar-state.svelte";
@@ -38,6 +40,7 @@ async function boot() {
   const devTheme = devParams?.get("theme");
   applyTheme(store.themes.find((t) => t.name === (devTheme || store.config.theme)) ?? store.themes[0]);
   mount(App, { target: app });
+  mount(Layers, { target: layer() });
   flushSync();
   restoreSide();
   store.on(renderChrome);
