@@ -113,6 +113,10 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 - **Side chat.** "Side chat", `/btw` or `/btw <question>` asks something beside the chat, even
   while a turn runs. It is told what the chat has said, can read the project, changes nothing, and
   is gone when you clear it or restart routee.
+- **Artifacts.** Long HTML or SVG in a reply, and `.html`, `.svg` or `.md` files the agent writes,
+  get a card that opens them beside the chat: preview or code, copy, save. Scripts run in a walled
+  frame with no network and no access to routee, so a page must be self-contained. In a folder you
+  haven't trusted, only the code is shown.
 - **Right-click.** routee's own menu: cut, copy, paste and select all in text boxes, copy on selected
   text, rename and delete on a chat. The clipboard is read only when you choose Paste.
 - **Status and commands.** Icons beside chat names show running, waiting for approval, a question,

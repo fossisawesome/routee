@@ -1,12 +1,14 @@
 <!-- A transcript entry that never changes once shown, so it is read once, not followed. -->
 <script lang="ts">
   import { untrack } from "svelte";
+  import { blocksIn } from "../../artifacts";
   import type { SessionView } from "../../chat.svelte";
   import { duration, kfmt } from "../../format";
   import { renderMarkdown } from "../../markdown";
   import { store } from "../../state.svelte";
   import { designRequest } from "../../tools";
   import type { Item } from "../../transcript.svelte";
+  import ArtifactCard from "../ArtifactCard.svelte";
   import Button from "../Button.svelte";
   import Dot from "../Dot.svelte";
   import Collapsible from "./Collapsible.svelte";
@@ -21,6 +23,7 @@
     return [`${src} · ${d.level}`, d.why, d.elapsed_ms ? `decided in ${duration(d.elapsed_ms)}` : ""].filter(Boolean).join("\n");
   }
   const tip = e.kind === "route" ? routeTip(e) : "";
+  const blocks = e.kind === "assistant" ? blocksIn(e.text) : [];
 </script>
 
 {#if e.kind === "user"}
@@ -36,6 +39,7 @@
   </div>
 {:else if e.kind === "assistant"}
   <div class="msg-ai md" dir="auto">{@html renderMarkdown(e.text)}</div>
+  {#each blocks as b}<ArtifactCard name={b.name} kind={b.kind} open={() => view.openBlock(b)} />{/each}
 {:else if e.kind === "tool_result"}
   <Collapsible text={e.content} />
 {:else if e.kind === "subagent"}
