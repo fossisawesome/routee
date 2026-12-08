@@ -8,7 +8,9 @@
   import { toast } from "../toasts.svelte";
   import Button from "./Button.svelte";
 
-  let { artifact, session, tick, pick, close }: { artifact: Artifact; session: string; tick: number; pick: (a: Artifact) => void; close: () => void } = $props();
+  let { artifact, session, tick, trusted, pick, close }: { artifact: Artifact; session: string; tick: number; trusted: boolean; pick: (a: Artifact) => void; close: () => void } = $props();
+  // Derived, so only a change of answer asks for the page again.
+  const may = $derived(trusted);
 
   let code = $state(false);
   let file = $state<string | null>(null);
@@ -36,10 +38,10 @@
     );
   });
 
-  // Asked again when the folder's trust may have changed. The same page keeps its address, so the
-  // frame doesn't reload.
+  // Sent only when the page or the folder's trust changes, never for each tool result of a running
+  // turn. The same page keeps its address, so the frame doesn't reload.
   $effect(() => {
-    tick;
+    may;
     const page = content;
     const kind = artifact.kind;
     if (page === null || kind === "md") return;

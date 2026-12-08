@@ -35,7 +35,7 @@
 
 {#if view.artifact && view.head.session}
   {#key `${view.artifact.path ?? ""}|${view.artifact.kind}|${view.artifact.name}`}
-    <ArtifactPane artifact={view.artifact} session={view.current!.id} tick={view.changed} pick={(a) => (view.artifact = a)} close={() => { view.artifact = null; view.focus(); }} />
+    <ArtifactPane artifact={view.artifact} session={view.current!.id} tick={view.changed} trusted={!!view.head.trust} pick={(a) => (view.artifact = a)} close={() => { view.artifact = null; view.focus(); }} />
   {/key}
 {/if}
 
