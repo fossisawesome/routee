@@ -359,8 +359,10 @@ export class SessionView {
       this.attachments.take();
       store.setSession(null);
     }
-    if (here || open) await this.show();
-    else await this.refreshSessions();
+    if (here || open) return this.show();
+    await this.refreshSessions();
+    // The row that was right-clicked held focus and is gone.
+    this.focus();
   }
 
   /** Untrusted folders get a one-line notice explaining the read-only limits, with a way to trust them. */
