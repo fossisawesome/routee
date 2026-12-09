@@ -3,7 +3,7 @@ name = "routee-relay"
 version = "0.1.0"
 edition = "2021"
 description = "Self-hosted relay for routee's phone calls: joins routee and its phones, reads nothing (docs/relay.md)"
-license = "GPL-3.0-only"
+license = "Apache-2.0"
 
 [lib]
 path = "src/lib.rs"

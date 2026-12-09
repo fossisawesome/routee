@@ -294,3 +294,8 @@ Each project's design canvas is kept with the project, in `<project>/.routee/des
 Rotating between several Claude subscriptions to get past usage limits is something you need to square
 with Anthropic's terms for your plan. routee only automates switching between accounts you have
 signed in to yourself. The same goes for several ChatGPT plans with Codex and OpenAI's terms.
+
+## License
+
+routee is licensed under the [Apache License 2.0](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) for
+contributions and [SECURITY.md](SECURITY.md) to report a vulnerability.

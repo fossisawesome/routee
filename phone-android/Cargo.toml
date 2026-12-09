@@ -3,7 +3,7 @@ name = "routee-phone-android"
 version = "0.1.0"
 edition = "2021"
 description = "The UniFFI surface of routee's phone core, for the Android app"
-license = "GPL-3.0-only"
+license = "Apache-2.0"
 publish = false
 
 [lib]

@@ -8,3 +8,8 @@ relay/target/
 relay-proto/target/
 # The relay's settings on a server hold its secret key (relay/.env.example is the template).
 relay/.env
+
+# Internal working docs (specs, plans) and local tool config: kept on disk, not published.
+docs/superpowers/
+.claude/
+.superpowers/

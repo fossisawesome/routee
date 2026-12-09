@@ -3,7 +3,7 @@ name = "routee-phone-core"
 version = "0.1.0"
 edition = "2021"
 description = "Shared core for routee's phone companion: pairing, the post-quantum TLS link and the call protocol"
-license = "GPL-3.0-only"
+license = "Apache-2.0"
 
 [lib]
 name = "routee_phone_core"
