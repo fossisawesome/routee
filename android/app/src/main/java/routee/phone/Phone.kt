@@ -15,6 +15,7 @@ import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.RingInfo
 import uniffi.routee_phone.SessionInfo
+import routee.phone.logic.newlyReturned
 import routee.phone.logic.reasks
 import uniffi.routee_phone.visibleText
 import java.util.UUID
@@ -100,6 +101,25 @@ object Phone : LinkListener {
     var watching: String? = null
         private set
     val transcript = ArrayList<EntryInfo>()
+    /** What routee understands of this app's messages; 0 for a routee too old to say. */
+    var pc = 0
+        private set
+    /** The slash commands routee offers. */
+    var commands: List<String> = emptyList()
+        private set
+    /** The prompts waiting behind the open chat's running turn. */
+    var queue: List<String> = emptyList()
+        private set
+    /** Prompts that came off the queue unrun and aren't in the box yet. */
+    var returned: List<String> = emptyList()
+        private set
+    private var returnedSeen: List<String> = emptyList()
+    /** What a search found, and the words it was for. */
+    var found: List<String> = emptyList()
+        private set
+    var foundFor = ""
+        private set
+    private var searchReq = 0UL
     /** The tool step being looked at; [OpenStep.detail] is null until routee sends it. */
     var step: OpenStep? = null
         private set
@@ -269,6 +289,8 @@ object Phone : LinkListener {
             is Message.Show -> shown = Shown(m.kind, m.title, m.body)
             is Message.Catalog -> {
                 models = m.models
+                commands = m.commands
+                pc = m.pc.toInt()
                 pcNew = true
             }
             is Message.Sessions -> {
@@ -304,6 +326,13 @@ object Phone : LinkListener {
                 val first = transcript.firstOrNull()?.n
                 transcript.addAll(0, m.entries.filter { first == null || it.n < first })
             }
+            is Message.Queue -> if (m.sessionId == watching) {
+                queue = m.items
+                val back = newlyReturned(returnedSeen, m.returned)
+                returnedSeen = m.returned
+                if (back.isNotEmpty()) returned = returned + back
+            }
+            is Message.Found -> if (m.req == searchReq) found = m.ids
             is Message.StepDetail -> step?.takeIf { m.sessionId == watching && m.n == it.n }?.let {
                 val detail = m.copy(input = visibleText(m.input, false), diff = visibleText(m.diff, false), output = visibleText(m.output, false))
                 step = it.copy(detail = detail)
@@ -321,7 +350,8 @@ object Phone : LinkListener {
             is Message.Dial, is Message.Answer, is Message.LockState, is Message.Seen, is Message.Spoken,
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
             is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat, is Message.Hello,
-            is Message.Older, is Message.Rename, is Message.Delete, is Message.Step -> {}
+            is Message.Older, is Message.Rename, is Message.Delete, is Message.Step, is Message.Mark, is Message.Search,
+            is Message.Unqueue, is Message.Side -> {}
         }
         changed()
     }
@@ -437,6 +467,7 @@ object Phone : LinkListener {
         if (id == watching) return
         watching = id
         step = null
+        resetQueue()
         transcript.clear()
         live = ""
         atStart = false
@@ -444,6 +475,39 @@ object Phone : LinkListener {
         send(Message.Watch(id))
         changed()
     }
+
+    private fun resetQueue() {
+        queue = emptyList()
+        returned = emptyList()
+        returnedSeen = emptyList()
+    }
+
+    /** The returned prompts are in the box now. */
+    fun takeReturned(): List<String> {
+        val back = returned
+        returned = emptyList()
+        return back
+    }
+
+    /** Whether routee takes the messages added with the second half of the revamp. */
+    val drives get() = pc >= 3
+
+    fun mark(sessionId: String, pinned: Boolean, archived: Boolean): ULong = request { Message.Mark(it, sessionId, pinned, archived) }
+
+    /** Asks routee which chats hold [query]; [found] answers. */
+    fun search(query: String) {
+        if (!drives || link == null) return
+        searchReq = nextReq++
+        foundFor = query
+        send(Message.Search(searchReq, query))
+    }
+
+    fun unqueue(index: Int) {
+        val id = watching ?: return
+        send(Message.Unqueue(nextReq++, id, index.toUInt()))
+    }
+
+    fun side(sessionId: String, open: Boolean): ULong = request { Message.Side(it, sessionId, open) }
 
     /** Opens a tool step of the watched chat. Only entries with an id can be asked for. */
     fun openStep(n: ULong) {
@@ -485,6 +549,10 @@ object Phone : LinkListener {
         pcNew = false
         watching = null
         step = null
+        resetQueue()
+        pc = 0
+        commands = emptyList()
+        found = emptyList()
         transcript.clear()
         live = ""
         chat.clear()

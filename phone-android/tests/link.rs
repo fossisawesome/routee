@@ -177,7 +177,7 @@ fn every_message_survives_the_trip_through_kotlin_types() {
         Msg::Queue { session_id: "s".into(), items: vec!["a".into()], returned: vec!["b".into()] },
         Msg::Unqueue { req: 3, session_id: "s".into(), index: 0 },
         Msg::Side { req: 4, session_id: "s".into(), open: true },
-        Msg::Catalog { models: vec![], commands: vec!["/help".into()] },
+        Msg::Catalog { models: vec![], commands: vec!["/help".into()], pc: 3 },
         Msg::Step { session_id: "s".into(), n: 4 },
         Msg::StepDetail { session_id: "s".into(), n: 4, input: "ls".into(), diff: "+ a".into(), output: "o".into(), error: true, running: true },
         Msg::SendPrompt { req: 1, session_id: "s".into(), text: "go".into(), mode: "plan".into(), model: Some("sonnet".into()), effort: Some("low".into()) },

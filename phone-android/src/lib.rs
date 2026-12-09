@@ -289,7 +289,7 @@ pub enum Message {
     /// `kind`: "reply", "diff", "sessions" or "notice".
     Show { call_id: String, kind: String, title: String, body: String },
     Hello { app: u32 },
-    Catalog { models: Vec<ModelInfo>, commands: Vec<String> },
+    Catalog { models: Vec<ModelInfo>, commands: Vec<String>, pc: u32 },
     Subscribe { on: bool },
     Sessions { items: Vec<SessionInfo>, folders: Vec<String> },
     Pending { items: Vec<PendingInfo> },
@@ -368,8 +368,9 @@ impl From<Msg> for Message {
             Msg::ApprovalResolved { request_id } => Message::ApprovalResolved { request_id },
             Msg::Show { call_id, kind, title, body } => Message::Show { call_id, kind: name_of(&kind), title, body },
             Msg::Hello { app } => Message::Hello { app },
-            Msg::Catalog { models, commands } => Message::Catalog {
+            Msg::Catalog { models, commands, pc } => Message::Catalog {
                 commands,
+                pc,
                 models: models.into_iter().map(|m| ModelInfo { id: m.id, alias: m.alias, efforts: m.efforts }).collect(),
             },
             Msg::Subscribe { on } => Message::Subscribe { on },
@@ -469,8 +470,9 @@ impl TryFrom<Message> for Msg {
             Message::ApprovalResolved { request_id } => Msg::ApprovalResolved { request_id },
             Message::Show { call_id, kind, title, body } => Msg::Show { call_id, kind: parse_name::<ShowKind>(&kind, "show kind")?, title, body },
             Message::Hello { app } => Msg::Hello { app },
-            Message::Catalog { models, commands } => Msg::Catalog {
+            Message::Catalog { models, commands, pc } => Msg::Catalog {
                 commands,
+                pc,
                 models: models.into_iter().map(|m| proto::ModelItem { id: m.id, alias: m.alias, efforts: m.efforts }).collect(),
             },
             Message::Subscribe { on } => Msg::Subscribe { on },

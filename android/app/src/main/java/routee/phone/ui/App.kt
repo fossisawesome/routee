@@ -17,6 +17,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.rotate
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -63,6 +66,7 @@ import routee.phone.OpenStep
 import routee.phone.Phone
 import routee.phone.SecureStore
 import routee.phone.logic.needsYou
+import routee.phone.logic.sections
 import routee.phone.logic.projects
 import uniffi.routee_phone.EntryInfo
 import uniffi.routee_phone.Message
@@ -88,6 +92,13 @@ data class UiState(
     val atStart: Boolean,
     val live: String,
     val step: OpenStep?,
+    /** routee takes queueing, pinning, searching and side chats. */
+    val drives: Boolean,
+    val commands: List<String>,
+    val queue: List<String>,
+    val returned: List<String>,
+    val found: List<String>,
+    val foundFor: String,
     val chat: List<Pair<Boolean, String>>,
     val done: Message.Done?,
 )
@@ -95,7 +106,8 @@ data class UiState(
 private fun snapshot() = UiState(
     Phone.link != null, Phone.status, Phone.isUnlocked(), Phone.pcNew, Phone.callState != Phone.CallState.NONE, Phone.listed,
     Phone.sessions, Phone.folders, Phone.pending, Phone.pendingSeen.toSet(), Phone.models, Phone.watching,
-    Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.step, Phone.chat.toList(), Phone.lastDone,
+    Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.step,
+    Phone.drives, Phone.commands, Phone.queue, Phone.returned, Phone.found, Phone.foundFor, Phone.chat.toList(), Phone.lastDone,
 )
 
 @Composable
@@ -119,6 +131,11 @@ object Nav {
     /** The open chat; null is a new one. */
     var chat by mutableStateOf<String?>(null)
         private set
+    /** When the open chat is a side chat: the chat it sits beside. */
+    var side by mutableStateOf<String?>(null)
+        private set
+    /** A side chat asked for: the request, and the chat it is beside. */
+    var pendingSide: Pair<ULong, String>? = null
     /** The open chat came from last time and may be gone. */
     var unchecked = false
     private var restored = false
@@ -130,7 +147,17 @@ object Nav {
         unchecked = chat != null
     }
 
+    /** A side chat isn't remembered: they're gone at the next start. */
+    fun openSide(sideId: String, parent: String) {
+        chat = sideId
+        side = parent
+        unchecked = false
+        route = Route.CHAT
+        Phone.watchSession(sideId)
+    }
+
     fun open(context: Context, id: String?) {
+        side = null
         chat = id
         unchecked = false
         route = Route.CHAT
@@ -173,6 +200,13 @@ object Composer {
 private fun FollowSends(state: UiState) {
     val context = LocalContext.current
     LaunchedEffect(state.done, state.connected) {
+        val asked = Nav.pendingSide
+        val answer = state.done
+        if (asked != null && answer != null && answer.req == asked.first) {
+            Nav.pendingSide = null
+            val sideId = answer.sessionId
+            if (answer.ok && sideId != null) Nav.openSide(sideId, asked.second)
+        }
         val s = Composer.sending ?: return@LaunchedEffect
         val done = state.done
         if (!state.connected || (done != null && done.req > s.req)) {
@@ -295,7 +329,16 @@ private fun Drawer(state: UiState, list: LazyListState, close: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var held by remember { mutableStateOf<SessionInfo?>(null) }
     var holding by remember { mutableStateOf(false) }
-    val waiting = needsYou(state.sessions, state.pending)
+    val waiting = needsYou(state.sessions.filter { !it.archived }, state.pending)
+    val parts = sections(state.sessions, query, if (state.foundFor.trim() == query.trim()) state.found else emptyList())
+    var showArchived by remember { mutableStateOf(false) }
+    // Ask routee what the chats say, once typing stops.
+    LaunchedEffect(query) {
+        if (state.drives && query.trim().length >= 2) {
+            delay(300)
+            Phone.search(query.trim())
+        }
+    }
     val open: (String?) -> Unit = {
         Nav.open(context, it)
         query = ""
@@ -351,9 +394,22 @@ private fun Drawer(state: UiState, list: LazyListState, close: () -> Unit) {
                 item(key = "needs") { Heading("Needs you (${waiting.size})") }
                 items(waiting, key = { "w-${it.id}" }) { chatRow(it, Modifier.animateItem()) }
             }
-            for ((name, found) in projects(state.sessions, query)) {
+            if (parts.pinned.isNotEmpty()) {
+                item(key = "pinned") { Heading("Pinned") }
+                items(parts.pinned, key = { "k-${it.id}" }) { chatRow(it, Modifier.animateItem()) }
+            }
+            for ((name, found) in parts.projects) {
                 item(key = "p-$name") { Heading(name) }
                 items(found, key = { it.id }) { chatRow(it, Modifier.animateItem()) }
+            }
+            if (parts.inside.isNotEmpty()) {
+                item(key = "inside") { Heading("In chats") }
+                items(parts.inside, key = { "i-${it.id}" }) { chatRow(it, Modifier.animateItem()) }
+            }
+            if (parts.archived.isNotEmpty()) {
+                val open = showArchived || query.isNotBlank()
+                item(key = "archived") { FoldHeading("Archived (${parts.archived.size})", open) { showArchived = !showArchived } }
+                if (open) items(parts.archived, key = { "z-${it.id}" }) { chatRow(it, Modifier.animateItem()) }
             }
             if (state.sessions.isEmpty()) {
                 item {
@@ -377,7 +433,7 @@ private fun Drawer(state: UiState, list: LazyListState, close: () -> Unit) {
         }
     }
 
-    ChatMenu(held, holding) { holding = false }
+    ChatMenu(held, holding, state) { holding = false }
 }
 
 @Composable
@@ -400,6 +456,18 @@ private fun DrawerRow(icon: ImageVector, label: String, modifier: Modifier, onCl
 }
 
 @Composable
+private fun FoldHeading(text: String, open: Boolean, toggle: () -> Unit) {
+    val turn by animateFloatAsState(if (open) 90f else 0f, label = "chevron")
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle).heightIn(min = 48.dp).padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, Modifier.weight(1f), fontSize = 12.sp, color = LocalColors.current.dim, maxLines = 1)
+        Icon(Icons.chevron, null, Modifier.size(16.dp).rotate(turn), tint = LocalColors.current.dim)
+    }
+}
+
+@Composable
 private fun Heading(text: String) {
     Text(
         text, Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp, end = 20.dp),
@@ -409,7 +477,7 @@ private fun Heading(text: String) {
 
 /** Rename or delete, after a long press. Delete asks first. */
 @Composable
-private fun ChatMenu(chat: SessionInfo?, visible: Boolean, close: () -> Unit) {
+private fun ChatMenu(chat: SessionInfo?, visible: Boolean, state: UiState, close: () -> Unit) {
     var title by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf(false) }
     // Fresh each time it opens.
@@ -436,6 +504,17 @@ private fun ChatMenu(chat: SessionInfo?, visible: Boolean, close: () -> Unit) {
                 Pill("Rename", Modifier.fillMaxWidth(), Kind.SOLID, enabled = title.isNotBlank()) {
                     chat?.let { Phone.rename(it.id, title.trim()) }
                     close()
+                }
+                if (state.drives && chat != null) {
+                    Pill(if (chat.pinned) "Unpin" else "Pin", Modifier.fillMaxWidth(), enabled = state.unlocked && !chat.archived) {
+                        Phone.mark(chat.id, !chat.pinned, false)
+                        close()
+                    }
+                    Pill(if (chat.archived) "Move back" else "Put away", Modifier.fillMaxWidth(), enabled = state.unlocked) {
+                        Phone.mark(chat.id, false, !chat.archived)
+                        close()
+                    }
+                    if (!state.unlocked) Text("Unlock your phone to pin or put away.", fontSize = 13.sp, color = LocalColors.current.dim)
                 }
                 Pill("Delete", Modifier.fillMaxWidth(), Kind.DANGER) { deleting = true }
             }

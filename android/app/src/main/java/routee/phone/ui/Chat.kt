@@ -88,6 +88,7 @@ import routee.phone.Phone
 import routee.phone.logic.Arrivals
 import routee.phone.logic.ChatItem
 import routee.phone.logic.chatItems
+import routee.phone.logic.commandMatches
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.SessionInfo
 
@@ -103,13 +104,36 @@ private val MODES = listOf(
 fun ColumnScope.ChatScreen(state: UiState, host: Host, menu: () -> Unit) {
     val context = LocalContext.current
     val id = Nav.chat
+    val parent = Nav.side
+    // A side chat isn't in the list; it only reads, so its mode and trust don't matter here.
     val session = state.sessions.firstOrNull { it.id == id }
+        ?: if (parent != null && id != null) SessionInfo(id, "Side chat", "", "", false, true, 0L, false, "", "") else null
 
-    TopBar(
-        title = if (id == null) "New chat" else session?.title?.ifBlank { "Chat" } ?: "Chat",
-        left = { IconTap(Icons.menu, "Chats", onClick = menu) },
-        right = { IconTap(Icons.plus, "New chat") { Nav.open(context, null) } },
-    )
+    if (parent != null) {
+        TopBar(
+            title = "Side chat",
+            left = { IconTap(Icons.back, "Back to the chat") { Nav.open(context, parent) } },
+            right = {
+                IconTap(Icons.trash, "Clear the side chat") {
+                    Phone.side(parent, false)
+                    Nav.open(context, parent)
+                }
+            },
+        )
+    } else {
+        TopBar(
+            title = if (id == null) "New chat" else session?.title?.ifBlank { "Chat" } ?: "Chat",
+            left = { IconTap(Icons.menu, "Chats", onClick = menu) },
+            right = {
+                Row {
+                    if (id != null && state.drives && state.unlocked && session != null) {
+                        IconTap(Icons.chat, "Side chat") { Nav.pendingSide = Phone.side(id, true) to id }
+                    }
+                    IconTap(Icons.plus, "New chat") { Nav.open(context, null) }
+                }
+            },
+        )
+    }
     val body = Modifier.weight(1f)
     key(id) {
         if (id == null) NewChat(state, body) else Transcript(state, id, session, body.riseIn())
@@ -456,14 +480,26 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
     val text = Composer.drafts[key] ?: ""
     val folder = Composer.folder?.takeIf { it in state.folders }
     val busy = session?.busy == true
-    val ready = state.connected && text.isNotBlank() && Composer.sending == null && !busy &&
+    // A newer routee takes a prompt while the turn runs and holds it.
+    val queueing = busy && state.drives
+    val ready = state.connected && text.isNotBlank() && Composer.sending == null && (!busy || queueing) &&
         (if (id == null) folder != null else session != null)
+    // What came off the queue unrun goes back in the box.
+    LaunchedEffect(state.returned) {
+        if (state.returned.isNotEmpty() && state.watching == id) {
+            val back = Phone.takeReturned().joinToString("\n")
+            Composer.drafts[key] = listOf(Composer.drafts[key] ?: "", back).filter { it.isNotBlank() }.joinToString("\n")
+        }
+    }
+    val commands = if (state.drives) commandMatches(state.commands, text) else emptyList()
 
     // A refusal from before this chat was opened isn't about it.
     val before = remember(key) { state.done?.req }
     Warning(state.done?.takeIf { !it.ok && it.req != before }?.message, c.err)
     Warning(if (session != null && !session.trusted) "This folder isn't trusted: it runs read-only in plan mode." else null, c.warn)
 
+    if (state.watching == id && state.queue.isNotEmpty()) QueueStrip(state.queue)
+    CommandList(commands) { Composer.drafts[key] = "$it " }
     InputBox(text, { Composer.drafts[key] = it }) {
         val chips = rememberScrollState()
         Row(Modifier.weight(1f).fadeEnd(chips).horizontalScroll(chips), verticalAlignment = Alignment.CenterVertically) {
@@ -472,9 +508,12 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
                     Composer.folder = it
                 }
             }
-            val mode = Composer.modes[key] ?: "default"
-            Picker("Mode", MODES.first { it.first == mode }.second, MODES.map { Choice(it.first, it.second, it.third) }, mode) {
-                Composer.modes[key] = it ?: "default"
+            // A side chat only reads, whatever the mode.
+            if (Nav.side == null) {
+                val mode = Composer.modes[key] ?: "default"
+                Picker("Mode", MODES.first { it.first == mode }.second, MODES.map { Choice(it.first, it.second, it.third) }, mode) {
+                    Composer.modes[key] = it ?: "default"
+                }
             }
             if (state.pcNew && state.models.isNotEmpty()) {
                 val model = Composer.models[key]
@@ -501,7 +540,7 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
             }
         }
         IconTap(Icons.mic, if (state.inCall) "Return to call" else "Call routee", enabled = state.connected || state.inCall) { host.call() }
-        val stop = busy && id != null
+        val stop = busy && id != null && !(queueing && text.isNotBlank())
         SendButton(stop, if (stop) state.connected else ready) {
             val prompt = text.trim()
             if (stop && id != null) {

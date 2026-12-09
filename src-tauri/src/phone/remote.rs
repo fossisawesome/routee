@@ -83,6 +83,10 @@ pub trait Desk {
     fn side(&mut self, parent: &str, open: bool) -> Result<String, String>;
 }
 
+/// What this routee understands of the app's messages, told to it in `Catalog`: 3 adds
+/// queueing, pinning, searching and side chats.
+pub const PC_LEVEL: u32 = 3;
+
 /// Most chats a search answers with, and the longest query.
 const SEARCH_HITS: usize = 100;
 const MAX_QUERY: usize = 200;

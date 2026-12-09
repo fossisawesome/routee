@@ -1564,7 +1564,7 @@ impl Phone {
         let folders = remote::Desk::folders(&desk);
         let pending = Msg::Pending { items: remote::Desk::pending(&desk) };
         let commands = Engine::claude_commands().into_iter().filter(|c| c.starts_with('/')).collect();
-        let catalog = Msg::Catalog { models: remote::Desk::models(&desk), commands };
+        let catalog = Msg::Catalog { models: remote::Desk::models(&desk), commands, pc: remote::PC_LEVEL };
         for (id, c) in self.rt.lock().unwrap().conns.iter_mut() {
             if c.subscribed && only.is_none_or(|o| o == id) {
                 if c.app >= 2 {

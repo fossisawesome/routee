@@ -190,6 +190,10 @@ pub enum Msg {
         models: Vec<ModelItem>,
         #[serde(default)]
         commands: Vec<String>,
+        /// What routee understands of the app's messages (3: queue, mark, search, side chats).
+        /// 0 from a routee too old to say.
+        #[serde(default)]
+        pc: u32,
     },
     /// phone → routee: the app is open (`on`) and wants [`Msg::Sessions`] and [`Msg::Pending`]
     /// as they change, or is going to the background.
