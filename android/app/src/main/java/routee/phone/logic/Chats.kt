@@ -8,7 +8,8 @@ import uniffi.routee_phone.SessionInfo
 sealed class ChatItem {
     abstract val n: ULong
 
-    data class You(override val n: ULong, val text: String) : ChatItem()
+    /** [ts] is when it was sent (0 from a routee that doesn't say); a rewind names it. */
+    data class You(override val n: ULong, val text: String, val ts: Long = 0) : ChatItem()
     data class Reply(override val n: ULong, val text: String) : ChatItem()
     /** Tool calls that came one after another. */
     data class Steps(override val n: ULong, val steps: List<Step>) : ChatItem()
@@ -70,7 +71,7 @@ fun chatItems(entries: List<EntryInfo>): List<ChatItem> {
         out.add(
             when {
                 e.error -> ChatItem.Problem(e.n, e.text)
-                e.kind == "you" -> ChatItem.You(e.n, e.text)
+                e.kind == "you" -> ChatItem.You(e.n, e.text, e.ts)
                 e.kind == "reply" -> ChatItem.Reply(e.n, e.text)
                 e.kind == "thinking" -> ChatItem.Thought(e.n, e.text)
                 e.kind == "route" -> ChatItem.Picked(e.n, e.text.substringBefore('\n'), e.text.substringAfter('\n', ""))

@@ -1,5 +1,7 @@
 package routee.phone.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -17,6 +19,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -84,11 +87,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import routee.phone.FileState
 import routee.phone.Phone
 import routee.phone.logic.Arrivals
 import routee.phone.logic.ChatItem
 import routee.phone.logic.chatItems
+import routee.phone.logic.MAX_FILES
 import routee.phone.logic.commandMatches
+import routee.phone.logic.rewindBlock
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.SessionInfo
 
@@ -126,6 +132,9 @@ fun ColumnScope.ChatScreen(state: UiState, host: Host, menu: () -> Unit) {
             left = { IconTap(Icons.menu, "Chats", onClick = menu) },
             right = {
                 Row {
+                    if (id != null && state.files && session != null) {
+                        IconTap(Icons.changes, "What changed in the folder") { Phone.openChanges(id) }
+                    }
                     if (id != null && state.drives && state.unlocked && session != null) {
                         IconTap(Icons.chat, "Side chat") { Nav.pendingSide = Phone.side(id, true) to id }
                     }
@@ -174,6 +183,11 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
         if (!open.remove(n)) open.add(n)
     }
     val scope = rememberCoroutineScope()
+    // The message of yours that's been held, for the rewind sheet; [shown] outlasts it while the sheet slides away.
+    var held by remember(id) { mutableStateOf<ChatItem.You?>(null) }
+    var shown by remember(id) { mutableStateOf<ChatItem.You?>(null) }
+    if (held != null) shown = held
+    val context = LocalContext.current
 
     // Stay at the newest, unless you've scrolled up to read.
     LaunchedEffect(items.firstOrNull()?.n, live.isEmpty()) {
@@ -214,7 +228,7 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
                 val fresh = remember { arrivals.take(item.n) && item !is ChatItem.Reply }
                 Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null).riseIn(fresh)) {
                     when (item) {
-                        is ChatItem.You -> Yours(item.text)
+                        is ChatItem.You -> Yours(item.text, if (state.files && item.ts != 0L && Nav.side == null) ({ held = item }) else null)
                         is ChatItem.Reply -> Reply(item.text)
                         is ChatItem.Steps -> Steps(item, busy, item.n in open) { toggle(item.n) }
                         is ChatItem.Thought -> Thought(item.text, item.n in open) { toggle(item.n) }
@@ -236,6 +250,19 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
             }
         }
         StepSheet(state.step, busy)
+        ChangesSheet(state.changes)
+        RewindSheet(
+            held != null, shown?.text ?: "", shown?.n?.let { it in state.checkpoints } == true,
+            rewindBlock(state.connected, state.unlocked, busy),
+            copy = {
+                shown?.let { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("message", it.text)) }
+            },
+            close = { held = null },
+        ) { choice ->
+            val h = shown
+            held = null
+            if (h != null) Phone.rewind(id, h.n, h.ts, choice.conversation, choice.code)
+        }
         JumpToNewest(away, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
             scope.launch { list.animateScrollToItem(0) }
         }
@@ -261,15 +288,24 @@ private fun JumpToNewest(visible: Boolean, modifier: Modifier, onClick: () -> Un
 }
 
 @Composable
-private fun Yours(text: String) {
+private fun Yours(text: String, onHold: (() -> Unit)? = null) {
+    val bubble = Modifier
+        .widthIn(max = 300.dp)
+        .clip(RoundedCornerShape(20.dp))
+        .background(LocalColors.current.fill)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-        SelectionContainer {
+        if (onHold == null) {
+            SelectionContainer { Text(text, bubble.padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 16.sp) }
+        } else {
+            // Holding opens copy and rewind, so the text isn't selectable here.
+            val haptic = LocalHapticFeedback.current
             Text(
                 text,
-                Modifier
-                    .widthIn(max = 300.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(LocalColors.current.fill)
+                bubble
+                    .combinedClickable(onLongClickLabel = "Copy or rewind", onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onHold()
+                    }, onClick = {})
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 fontSize = 16.sp,
             )
@@ -482,8 +518,13 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
     val busy = session?.busy == true
     // A newer routee takes a prompt while the turn runs and holds it.
     val queueing = busy && state.drives
-    val ready = state.connected && text.isNotBlank() && Composer.sending == null && (!busy || queueing) &&
-        (if (id == null) folder != null else session != null)
+    val files = state.attachments.filter { it.chat == key }
+    val hasFiles = files.any { it.state == FileState.READY }
+    val packing = files.any { it.state == FileState.READING || it.state == FileState.SENDING }
+    var attaching by remember { mutableStateOf(false) }
+    // Files go with a prompt that runs now: a queued one can't carry them.
+    val ready = state.connected && (text.isNotBlank() || hasFiles) && !packing && Composer.sending == null &&
+        (!busy || (queueing && !hasFiles)) && (if (id == null) folder != null else session != null)
     // What came off the queue unrun goes back in the box.
     LaunchedEffect(state.returned) {
         if (state.returned.isNotEmpty() && state.watching == id) {
@@ -496,11 +537,22 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
     // A refusal from before this chat was opened isn't about it.
     val before = remember(key) { state.done?.req }
     Warning(state.done?.takeIf { !it.ok && it.req != before }?.message, c.err)
+    Warning(files.firstOrNull { it.state == FileState.FAILED }?.error, c.err)
+    Warning(if (busy && hasFiles) "Files go with a prompt that runs now. Wait for this turn to finish." else null, c.warn)
     Warning(if (session != null && !session.trusted) "This folder isn't trusted: it runs read-only in plan mode." else null, c.warn)
 
     if (state.watching == id && state.queue.isNotEmpty()) QueueStrip(state.queue)
     CommandList(commands) { Composer.drafts[key] = "$it " }
+    FileChips(files)
+    AttachSheet(attaching, { attaching = false }, host)
     InputBox(text, { Composer.drafts[key] = it }) {
+        // Photos and files need a routee that takes them, an unlocked phone and no call.
+        if (state.files) {
+            IconTap(
+                Icons.clip, "Attach a photo or file",
+                enabled = state.connected && state.unlocked && !state.inCall && !busy && files.size < MAX_FILES,
+            ) { attaching = true }
+        }
         val chips = rememberScrollState()
         Row(Modifier.weight(1f).fadeEnd(chips).horizontalScroll(chips), verticalAlignment = Alignment.CenterVertically) {
             if (id == null) {

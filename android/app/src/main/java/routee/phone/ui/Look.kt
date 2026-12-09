@@ -104,4 +104,10 @@ object Icons {
     val check = line("check", "M5 12.5l4.5 4.5L19 7.5")
     val pencil = line("pencil", "M4 20l1-4L16 5l3 3L8 19Z", "M14 7l3 3")
     val trash = line("trash", "M4.5 7h15", "M9.5 7V5h5v2", "M6.5 7l1 12.5h9l1-12.5")
+    val clip = line("clip", "M19.5 11.5l-7.7 7.7a4.6 4.6 0 0 1-6.5-6.5l8-8a3 3 0 0 1 4.3 4.3l-8 8a1.5 1.5 0 0 1-2.2-2.2l7.3-7.3")
+    val image = line("image", "M5 5h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z", "M4 16l4.5-4.5 4 4 2.5-2.5L20 17", "M9 9.5h.01")
+    val camera = line("camera", "M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z", "M12 16.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z")
+    val file = line("file", "M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5Z", "M14 3.5V8h4", "M8.5 13h7", "M8.5 16h5")
+    val changes = line("changes", "M7 4.5v7", "M3.5 8h7", "M13.5 16h7", "M6.5 16.5l4 4", "M10.5 16.5l-4 4")
+    val undo = line("undo", "M9 6.5L4.5 11 9 15.5", "M5 11h9a4.5 4.5 0 0 1 0 9h-3")
 }

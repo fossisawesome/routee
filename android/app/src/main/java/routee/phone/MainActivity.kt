@@ -13,7 +13,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -22,6 +24,7 @@ import routee.phone.ui.Composer
 import routee.phone.ui.Host
 import routee.phone.ui.Nav
 import routee.phone.ui.Route
+import java.io.File
 
 /**
  * The app: chats on the PC, the assistant and settings (ui/). It never shows over the lock
@@ -46,6 +49,41 @@ class MainActivity : ComponentActivity(), Host {
     private val askContacts = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (RouteeContact.canWrite(this)) RouteeContact.add(this)
         look()
+    }
+
+    /** Files go to the box of the chat that's open. */
+    private fun chatKey() = Nav.chat ?: ""
+
+    private val photoPicker = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) Picked.add(this, chatKey(), uri, photo = true)
+    }
+
+    private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) Picked.add(this, chatKey(), uri, photo = false)
+    }
+
+    /** Where the camera is writing; deleted once read. */
+    private var shot: File? = null
+
+    private val camera = registerForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        val file = shot
+        shot = null
+        if (taken && file != null) {
+            Picked.add(this, chatKey(), FileProvider.getUriForFile(this, "$packageName.files", file), photo = true, temp = file)
+        } else {
+            file?.delete()
+        }
+    }
+
+    private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) shoot() else Picked.refused(chatKey(), "Camera", "The camera isn't allowed. Allow it in Android's settings for routee.")
+    }
+
+    private fun shoot() {
+        val dir = File(cacheDir, "camera").apply { mkdirs() }
+        val file = File.createTempFile("photo-", ".jpg", dir)
+        shot = file
+        camera.launch(FileProvider.getUriForFile(this, "$packageName.files", file))
     }
 
     private val themed = { bars() }
@@ -138,6 +176,19 @@ class MainActivity : ComponentActivity(), Host {
 
     override fun scan() {
         startActivity(Intent(this, ScanActivity::class.java))
+    }
+
+    override fun pickPhoto() {
+        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+
+    override fun takePhoto() {
+        // The manifest names the camera, so Android wants the permission before it opens.
+        if (granted(Manifest.permission.CAMERA)) shoot() else askCamera.launch(Manifest.permission.CAMERA)
+    }
+
+    override fun pickFile() {
+        filePicker.launch(arrayOf("*/*"))
     }
 
     override fun call() {

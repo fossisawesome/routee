@@ -63,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import routee.phone.Notifier
 import routee.phone.OpenStep
+import routee.phone.Attachment
+import routee.phone.ChangesView
 import routee.phone.Phone
 import routee.phone.SecureStore
 import routee.phone.logic.needsYou
@@ -99,6 +101,11 @@ data class UiState(
     val returned: List<String>,
     val found: List<String>,
     val foundFor: String,
+    /** routee takes files with a prompt, rewinds and shows a folder's changes. */
+    val files: Boolean,
+    val attachments: List<Attachment>,
+    val checkpoints: Set<ULong>,
+    val changes: ChangesView?,
     val chat: List<Pair<Boolean, String>>,
     val done: Message.Done?,
 )
@@ -107,7 +114,8 @@ private fun snapshot() = UiState(
     Phone.link != null, Phone.status, Phone.isUnlocked(), Phone.pcNew, Phone.callState != Phone.CallState.NONE, Phone.listed,
     Phone.sessions, Phone.folders, Phone.pending, Phone.pendingSeen.toSet(), Phone.models, Phone.watching,
     Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.step,
-    Phone.drives, Phone.commands, Phone.queue, Phone.returned, Phone.found, Phone.foundFor, Phone.chat.toList(), Phone.lastDone,
+    Phone.drives, Phone.commands, Phone.queue, Phone.returned, Phone.found, Phone.foundFor,
+    Phone.files, Phone.attachments, Phone.checkpoints, Phone.changes, Phone.chat.toList(), Phone.lastDone,
 )
 
 @Composable
@@ -168,7 +176,7 @@ object Nav {
 }
 
 /** A send on its way: the box keeps its text until routee takes it. */
-data class Sending(val key: String, val req: ULong, val creating: Boolean, val text: String)
+data class Sending(val key: String, val req: ULong, val creating: Boolean, val text: String, val files: Boolean = false)
 
 /** What's typed and picked, kept apart for each chat (the key "" is the new one). */
 object Composer {
@@ -190,8 +198,11 @@ object Composer {
     }
 
     fun send(id: String, key: String, text: String) {
-        val req = Phone.sendPrompt(id, text, modes[key] ?: "default", models[key], efforts[key])
-        sending = Sending(key, req, creating = false, text = text)
+        val files = Phone.readyFiles(key)
+        // Only files: the prompt says what to do with them.
+        val prompt = text.ifBlank { if (files.size == 1) "Look at the attached file." else "Look at the attached files." }
+        val req = Phone.sendPrompt(id, prompt, modes[key] ?: "default", models[key], efforts[key], files)
+        sending = Sending(key, req, creating = false, text = text, files = files.isNotEmpty())
     }
 }
 
@@ -223,10 +234,13 @@ private fun FollowSends(state: UiState) {
                 map.remove(s.key)?.let { map[id] = it }
             }
             Composer.folder = null
+            Phone.moveFiles(s.key, id)
             Nav.open(context, id)
             Composer.send(id, id, s.text)
-        } else if (Composer.drafts[s.key]?.trim() == s.text) {
-            Composer.drafts.remove(s.key)
+        } else {
+            if (Composer.drafts[s.key]?.trim() == s.text) Composer.drafts.remove(s.key)
+            // routee has the files now and drops them after the turn.
+            if (s.files) Phone.sentFiles(s.key)
         }
     }
 }

@@ -143,7 +143,7 @@ internal fun Picked(item: ChatItem.Picked, open: Boolean, toggle: () -> Unit) {
 
 /** The change lines in the theme's colours. */
 @Composable
-private fun changed(diff: String): AnnotatedString {
+internal fun changed(diff: String): AnnotatedString {
     val c = LocalColors.current
     return buildAnnotatedString {
         diff.lines().forEachIndexed { i, line ->
@@ -159,7 +159,7 @@ private fun changed(diff: String): AnnotatedString {
 }
 
 @Composable
-private fun Part(label: String, content: @Composable () -> Unit) {
+internal fun Part(label: String, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, color = LocalColors.current.dim, fontSize = 12.sp)
         content()
