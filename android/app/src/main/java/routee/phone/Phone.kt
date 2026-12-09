@@ -15,6 +15,7 @@ import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.RingInfo
 import uniffi.routee_phone.SessionInfo
+import routee.phone.logic.reasks
 import uniffi.routee_phone.visibleText
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
@@ -291,9 +292,7 @@ object Phone : LinkListener {
                 val last = transcript.lastOrNull()?.n
                 transcript.addAll(m.entries.filter { last == null || it.n > last })
                 // The open step got its result: ask again.
-                step?.let { open ->
-                    if (m.entries.any { it.kind == "result" && it.id == open.id }) send(Message.Step(m.sessionId, open.n))
-                }
+                step?.let { if (reasks(it.id, m.entries)) send(Message.Step(m.sessionId, it.n)) }
                 while (transcript.size > TRANSCRIPT_KEPT) {
                     transcript.removeAt(0)
                     atStart = false

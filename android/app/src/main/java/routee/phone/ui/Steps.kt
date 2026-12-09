@@ -168,7 +168,7 @@ private fun Part(label: String, content: @Composable () -> Unit) {
 
 /** One step's input, change and output. Stays composed so it can slide away. */
 @Composable
-internal fun StepSheet(step: OpenStep?) {
+internal fun StepSheet(step: OpenStep?, busy: Boolean) {
     var last by remember { mutableStateOf(step) }
     if (step != null) last = step
     val shown = last
@@ -187,7 +187,8 @@ internal fun StepSheet(step: OpenStep?) {
         }
         Row(Modifier.padding(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (detail.running) {
-                Text("Still running.", color = c.dim, fontSize = 13.sp)
+                // A stopped turn leaves calls that never get a result.
+                Text(if (busy) "Still running." else "Stopped before it finished.", color = c.dim, fontSize = 13.sp)
             } else if (detail.output.isEmpty() && detail.diff.isEmpty()) {
                 Text("No output.", color = c.dim, fontSize = 13.sp)
             }

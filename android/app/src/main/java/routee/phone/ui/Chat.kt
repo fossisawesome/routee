@@ -211,7 +211,7 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
                 }
             }
         }
-        StepSheet(state.step)
+        StepSheet(state.step, busy)
         JumpToNewest(away, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
             scope.launch { list.animateScrollToItem(0) }
         }

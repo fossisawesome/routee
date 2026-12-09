@@ -1,6 +1,8 @@
 package routee.phone.logic
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.routee_phone.EntryInfo
 import uniffi.routee_phone.PendingInfo
@@ -88,6 +90,14 @@ class ChatsTest {
         assertEquals(Step(5uL, "Edit · x", 3, 1, true, StepState.RUNNING, true), rest.steps[0])
         assertEquals(listOf(StepState.OK, StepState.FAILED), rest.steps.drop(1).map { it.state })
         assertEquals(3, items.size)
+    }
+
+    @Test
+    fun anOpenStepIsAskedForAgainWhenItsResultArrives() {
+        assertTrue(reasks("a", listOf(entry(1, "reply"), entry(2, "result", id = "a"))))
+        assertFalse(reasks("a", listOf(entry(2, "result", id = "b"))))
+        assertFalse(reasks("a", listOf(entry(2, "tool", id = "a"))))
+        assertFalse(reasks(null, listOf(entry(2, "result"))))
     }
 
     @Test

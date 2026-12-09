@@ -35,6 +35,9 @@ data class Step(
     val opens: Boolean,
 )
 
+/** Whether new [entries] hold the result of the step on screen, whose call is [open]. */
+fun reasks(open: String?, entries: List<EntryInfo>) = open != null && entries.any { it.kind == "result" && it.id == open }
+
 /** A subagent's entry arrives when it's over, with no result to follow. */
 fun finished(e: EntryInfo) = e.id.startsWith("sub-")
 
