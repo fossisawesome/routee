@@ -1,7 +1,7 @@
 // Run with `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { folderKey, groupByProject, recentFolders, showContext, statusNotices, urgent, visibleChats } from "./projects.ts";
+import { folderKey, groupByProject, recentFolders, showContext, statusNotices, urgent, visibleChats, sections } from "./projects.ts";
 
 const chat = (id: string, cwd: string, updated: number, status = "") => ({ id, title: id, cwd, updated, status, open_tasks: 0 });
 
@@ -65,4 +65,10 @@ test("only what needs the user is listed", () => {
   assert.deepEqual(notices(config, tools, [account({ pct: 80 })]), ["work: 80% used"]);
   assert.deepEqual(notices(config, tools, [account({ limited_until: 5 })]), ["work is limited"]);
   assert.deepEqual(notices({ ...config, optimize: { enabled: true } }), ["Token saver on"]);
+});
+
+test("pinned chats come first and archived ones last, out of their folders", () => {
+  const chat = (id: string, more: object = {}) => ({ id, title: id, cwd: "/p", updated: 1, open_tasks: 0, status: "", ...more });
+  const got = sections([chat("a"), chat("b", { pinned: true }), chat("c", { archived: true })]);
+  assert.deepEqual(got.map((s) => [s.name, s.chats.map((c) => c.id)]), [["Pinned", ["b"]], ["p", ["a"]], ["Archived", ["c"]]]);
 });

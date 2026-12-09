@@ -2022,7 +2022,7 @@ struct RemoteDesk<'a> {
 
 impl remote::Desk for RemoteDesk<'_> {
     fn sessions(&self) -> Vec<routee_phone_core::proto::SessionItem> {
-        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat).collect();
+        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat && !s.archived).collect();
         list.sort_by(|a, b| b.updated.cmp(&a.updated));
         let items = list
             .into_iter()

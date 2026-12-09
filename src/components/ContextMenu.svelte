@@ -4,7 +4,8 @@
   import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
   import { menuItems, type MenuId, type MenuItem } from "../menu";
   import { whenModalOpens } from "../modal";
-  import { deleteChat, renameChat } from "../shell.svelte";
+  import { deleteChat, markChat, renameChat } from "../shell.svelte";
+  import { sidebar } from "../sidebar-state.svelte";
   import { toast } from "../toasts.svelte";
 
   type Field = HTMLInputElement | HTMLTextAreaElement;
@@ -58,7 +59,16 @@
       return { ...at, items, run: (id) => { editField(f, id, start, end, text).catch(fail); } };
     }
     const chat = el.closest<HTMLElement>(".sess-item[data-k]")?.dataset.k?.slice(2);
-    if (chat) return { ...at, items: menuItems({ chat: true }), run: (id) => { (id === "rename" ? renameChat(chat) : deleteChat(chat)).catch(fail); } };
+    if (chat) {
+      const row = sidebar.chats.find((c) => c.id === chat);
+      const marks = { pinned: !!row?.pinned, archived: !!row?.archived };
+      const run = (id: MenuId) => {
+        if (id === "pin") return markChat(chat, !marks.pinned, false);
+        if (id === "archive") return markChat(chat, false, !marks.archived);
+        return id === "rename" ? renameChat(chat) : deleteChat(chat);
+      };
+      return { ...at, items: menuItems({ chat: marks }), run: (id) => { run(id).catch(fail); } };
+    }
     const text = selectionAt(e.clientX, e.clientY);
     const items = menuItems({ selection: !!text });
     return items.length ? { ...at, items, run: () => { writeText(text).catch(fail); } } : null;

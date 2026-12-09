@@ -10,6 +10,7 @@
   <PageHeader title="General" />
   <Card title="Chats">
     <Toggle label="Show the model's thinking" get={(x) => x.show_thinking} set={(x, v) => (x.show_thinking = v)} hint="Claude's thinking summaries and API models' reasoning" />
+    <Toggle label="Notifications" get={(x) => x.notifications} set={(x, v) => (x.notifications = v)} hint="When a chat finishes or needs you while routee is in the background" />
     <Toggle label="Auto-compact long chats" get={(x) => x.compact.enabled} set={(x, v) => (x.compact.enabled = v)} />
     <div class="form">
       <Field id="compact-at" label="Compact at (tokens)" get={(x) => x.compact.threshold_tokens} save={(x, v) => (x.compact.threshold_tokens = Math.max(10000, Number(v) || 140000))} type="number" width="120px" />

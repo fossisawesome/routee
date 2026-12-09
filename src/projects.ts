@@ -51,6 +51,20 @@ export function groupByProject(list: SessionSummary[]): Project[] {
   return out;
 }
 
+export const PINNED = ":pinned";
+export const ARCHIVED = ":archived";
+
+/** The sidebar's groups: pinned chats, then a group per folder, then what was put away. */
+export function sections(list: SessionSummary[]): Project[] {
+  const newest = [...list].sort((a, b) => b.updated - a.updated);
+  const group = (key: string, name: string, chats: SessionSummary[]) => (chats.length ? [{ key, cwd: "", name, chats }] : []);
+  return [
+    ...group(PINNED, "Pinned", newest.filter((c) => c.pinned && !c.archived)),
+    ...groupByProject(newest.filter((c) => !c.pinned && !c.archived)),
+    ...group(ARCHIVED, "Archived", newest.filter((c) => c.archived)),
+  ];
+}
+
 /** The first few chats of a project, and the open one wherever it is. */
 export function visibleChats(p: Project, current: string | null, all: boolean): SessionSummary[] {
   return all ? p.chats : p.chats.filter((c, i) => i < SHOWN || c.id === current);

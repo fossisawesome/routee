@@ -79,6 +79,12 @@ pub struct Session {
     /// Snapshots of the folder taken before each prompt (see `checkpoint.rs`), for rewinding.
     #[serde(default)]
     pub checkpoints: Vec<Checkpoint>,
+    /// Kept at the top of the list.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Put away: listed apart, and not sent to the phone.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// The folder as it was before the prompt at `entry` (an index into `entries`).
@@ -97,6 +103,10 @@ pub struct SessionSummary {
     pub updated: i64,
     pub open_tasks: usize,
     pub chat: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
     /// How the session stands, for the icon beside its name: "running", "waiting" (for an
     /// approval), "error" (the last turn failed), "question" (the router asked one), or "".
     /// The engine fills in "running" and "waiting"; the rest comes from the transcript.
@@ -173,6 +183,8 @@ impl Session {
             side_of: None,
             replay: false,
             checkpoints: vec![],
+            pinned: false,
+            archived: false,
         }
     }
 
@@ -205,6 +217,8 @@ impl Session {
             updated: self.updated,
             open_tasks: self.open_tasks().len(),
             chat: self.chat,
+            pinned: self.pinned,
+            archived: self.archived,
             status: self.last_status().into(),
         }
     }
@@ -546,6 +560,39 @@ pub fn list() -> Vec<SessionSummary> {
     out
 }
 
+impl Session {
+    /// Whether anything said in the chat holds `needle`, which is already lower case.
+    fn mentions(&self, needle: &str) -> bool {
+        self.entries.iter().any(|e| match e {
+            Entry::User { text, .. } | Entry::Assistant { text, .. } => text.to_lowercase().contains(needle),
+            _ => false,
+        })
+    }
+}
+
+/// The chats whose prompts or replies hold `query`.
+pub fn search(query: &str) -> Vec<String> {
+    let needle = query.trim().to_lowercase();
+    let mut out = vec![];
+    if needle.is_empty() {
+        return out;
+    }
+    if let Ok(rd) = std::fs::read_dir(sessions_dir()) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(s) = std::fs::read(&p).ok().and_then(|b| read_session(&b).ok()) {
+                if !s.chat && s.side_of.is_none() && s.mentions(&needle) {
+                    out.push(s.id);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn today() -> String {
     jiff::Zoned::now().strftime("%Y-%m-%d").to_string()
 }
@@ -674,6 +721,22 @@ pub fn save_state(s: &RuntimeState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_reads_what_was_said_and_old_files_have_no_marks() {
+        let s = talked_twice();
+        let said = s.entries.iter().find_map(|e| match e {
+            Entry::User { text, .. } => Some(text.to_lowercase()),
+            _ => None,
+        });
+        assert!(s.mentions(&said.unwrap()));
+        assert!(!s.mentions("nowhere to be found"));
+        let mut old = serde_json::to_value(&s).unwrap();
+        old.as_object_mut().unwrap().remove("pinned");
+        old.as_object_mut().unwrap().remove("archived");
+        let read = read_session(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(!read.pinned && !read.archived);
+    }
 
     fn talked_twice() -> Session {
         let mut s = Session::new("C:/p".into());

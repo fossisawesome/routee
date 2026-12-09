@@ -128,6 +128,8 @@ export interface SessionSummary {
   cwd: string;
   updated: number;
   open_tasks: number;
+  pinned?: boolean;
+  archived?: boolean;
   /** "running", "waiting" (for an approval), "error", "question", or "". */
   status: string;
 }
@@ -216,6 +218,7 @@ export interface Config {
   agent: { max_steps: number; bash_timeout_secs: number; max_tool_output: number; context_window: number };
   /** Show the models' thinking in sessions, where the runner gives it out. */
   show_thinking: boolean;
+  notifications: boolean;
   /** Phone calls. Changed only through `api.phone.save`. */
   phone: PhoneConfig;
 }
@@ -472,6 +475,8 @@ export const api = {
   newScratchFolder: () => invoke<string>("new_scratch_folder"),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   /** Opens a link in the user's browser (https only). */
+  markSession: (id: string, pinned: boolean, archived: boolean) => invoke<void>("mark_session", { id, pinned, archived }),
+  searchChats: (query: string) => invoke<string[]>("search_chats", { query }),
   configWarning: () => invoke<string | null>("config_warning"),
   openLink: (url: string) => invoke<void>("open_link", { url }),
   renameSession: (id: string, title: string) => invoke<void>("rename_session", { id, title }),

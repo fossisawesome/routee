@@ -48,6 +48,8 @@ pub struct Config {
     /// Code and Anthropic APIs: summaries; OpenAI-compatible APIs: reasoning text). Thinking is
     /// always recorded; this only decides whether the UI shows it.
     pub show_thinking: bool,
+    /// Tell the desktop when a chat finishes or needs an answer while routee is behind.
+    pub notifications: bool,
     /// The phone companion app (docs/phone.md). Only the phone commands change this.
     pub phone: PhoneConfig,
 }
@@ -128,6 +130,7 @@ impl Default for Config {
             agent: AgentConfig::default(),
             trusted_folders: vec![],
             show_thinking: false,
+            notifications: true,
             phone: PhoneConfig::default(),
         }
     }

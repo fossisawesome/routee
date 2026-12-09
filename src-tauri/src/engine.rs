@@ -267,7 +267,18 @@ impl Engine {
         if let Some(tap) = self.event_tap.get() {
             let _ = tap.send(ev.clone());
         }
+        crate::alerts::on_event(self, &self.app, &ev);
         let _ = self.app.emit(EVENT, ev);
+    }
+
+    /// A chat's name and how its last turn ended. None for a side chat.
+    pub fn alert_info(&self, id: &str) -> Option<(String, &'static str)> {
+        let map = self.sessions.lock().unwrap();
+        map.get(id).filter(|s| s.side_of.is_none()).map(|s| (s.title.clone(), s.last_status()))
+    }
+
+    pub fn has_queued(&self, id: &str) -> bool {
+        self.queue.lock().unwrap().get(id).is_some_and(|q| !q.is_empty())
     }
 
     /// Emits a reply's text as it arrives, for tasks that can't borrow the engine.
@@ -426,6 +437,21 @@ impl Engine {
             let mut map = self.sessions.lock().unwrap();
             let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such chat"))?;
             s.title = title;
+            store::save(s)?;
+        }
+        self.emit(UiEvent::Sessions);
+        Ok(())
+    }
+
+    /// Pins a chat to the top of the list, or puts it away. Archiving unpins.
+    pub fn mark_session(&self, id: &str, pinned: bool, archived: bool) -> anyhow::Result<()> {
+        self.session(id)?;
+        {
+            // Not `edit`: this isn't activity, so the session keeps its date.
+            let mut map = self.sessions.lock().unwrap();
+            let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such chat"))?;
+            s.pinned = pinned && !archived;
+            s.archived = archived;
             store::save(s)?;
         }
         self.emit(UiEvent::Sessions);

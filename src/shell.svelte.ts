@@ -92,6 +92,11 @@ export async function renameChat(id: string) {
 
 export const deleteChat = (id: string) => session.remove(id);
 
+export async function markChat(id: string, pinned: boolean, archived: boolean) {
+  await api.markSession(id, pinned, archived);
+  await session.refreshSessions();
+}
+
 // The title bar's button hides the sidebar, or in a narrow window slides it over the view.
 const SIDE_KEY = "routee.side";
 export function setHidden(on: boolean) {
@@ -222,6 +227,7 @@ function keydown(e: KeyboardEvent) {
   if (mod && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); api.newWindow().catch((er) => toast(String(er), "err")); return; }
   if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); newChat(); return; }
   if (mod && e.key === ",") { e.preventDefault(); showSettings(); return; }
+  if (mod && e.key.toLowerCase() === "f" && active === "chat") { e.preventDefault(); session.find(); return; }
   if (e.key === "Escape") {
     if (sidebar.open) sidebar.open = false;
     else if (active !== "chat") show("chat");

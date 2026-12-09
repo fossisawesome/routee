@@ -27,10 +27,11 @@ test("an empty field still takes a paste: the clipboard isn't read to find out",
 });
 
 test("a chat offers rename and delete, selected text offers copy", () => {
-  assert.deepEqual(shape({ chat: true }), ["rename", "delete"]);
+  assert.deepEqual(shape({ chat: { pinned: false, archived: false } }), ["pin", "rename", "archive", "delete"]);
+  assert.deepEqual(shape({ chat: { pinned: false, archived: true } }), ["rename", "archive", "delete"]);
   assert.deepEqual(shape({ selection: true }), ["copy"]);
   // A chat's row wins over a stray selection.
-  assert.deepEqual(shape({ chat: true, selection: true }), ["rename", "delete"]);
+  assert.deepEqual(shape({ chat: { pinned: true, archived: false }, selection: true }), ["pin", "rename", "archive", "delete"]);
 });
 
 test("anywhere else there is no menu", () => {
