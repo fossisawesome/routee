@@ -40,14 +40,15 @@ export class Drafts {
     this.disk.removeItem(key(id));
   }
 
-  /** Keeps `current` for the session being left and returns what the box should show for `to`.
-   * With no session being left, what's in the box goes along. */
+  /** What the box should show for `to`. The session being left was saved as it was typed, and is
+   * not written again: another window may have typed there since. With no session being left,
+   * what's in the box goes along. */
   swap(from: string | undefined, to: string, current: Draft): Draft {
     if (from === to) return current;
     if (from === undefined) {
       this.add(to, current);
       this.drop("");
-    } else this.keep(from, current);
+    }
     return this.load(to);
   }
 

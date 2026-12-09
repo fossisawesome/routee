@@ -41,6 +41,8 @@
     const c = items[i];
     if (!c) return;
     box.value = `${prefix}/${c.name} `;
+    // Told as typing is, so the box resizes and the draft is saved.
+    box.dispatchEvent(new Event("input"));
     close();
     box.focus();
   }

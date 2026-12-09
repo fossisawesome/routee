@@ -15,7 +15,9 @@ const draft = (text: string, ...attachments: string[]) => ({ text, attachments }
 
 test("each session keeps its own unsent prompt and files", () => {
   const d = new Drafts(memory());
+  d.keep("a", draft("for a", "a.png"));
   assert.deepEqual(d.swap("a", "b", draft("for a", "a.png")), draft(""));
+  d.keep("b", draft("for b"));
   assert.deepEqual(d.swap("b", "a", draft("for b")), draft("for a", "a.png"));
   assert.deepEqual(d.swap("a", "b", draft("")), draft("for b"));
 });
@@ -30,7 +32,7 @@ test("what was typed before there was a session goes into the first one", () => 
 
 test("a prompt handed back to a session that isn't open joins its draft", () => {
   const d = new Drafts(memory());
-  d.swap("a", "b", draft("half typed"));
+  d.keep("a", draft("half typed"));
   d.add("a", { text: "queued" });
   assert.equal(d.swap("b", "a", draft("")).text, "queued\n\nhalf typed");
 });
@@ -43,7 +45,7 @@ test("files from a failed send go back to the session that sent them", () => {
 
 test("a command that moved to another session isn't kept as the old one's draft", () => {
   const d = new Drafts(memory());
-  d.swap("a", "b", draft("/new", "keep.txt"));
+  d.keep("a", draft("/new", "keep.txt"));
   d.clearText("a");
   assert.deepEqual(d.swap("b", "a", draft("")), draft("", "keep.txt"));
 });
@@ -80,4 +82,12 @@ test("a draft that can't be read or stored doesn't break the box", () => {
   const d = new Drafts({ getItem: () => "{nonsense", setItem: () => { throw new Error("full"); }, removeItem: () => {} });
   d.keep("a", draft("x"));
   assert.deepEqual(d.load("a"), draft(""));
+});
+
+test("leaving a session doesn't undo what another window typed there", () => {
+  const disk = memory();
+  new Drafts(disk).keep("a", draft("typed in the other window"));
+  const mine = new Drafts(disk);
+  mine.swap("a", "b", draft(""));
+  assert.deepEqual(mine.load("a"), draft("typed in the other window"));
 });

@@ -215,9 +215,9 @@ export class SessionView {
   private swapDraft(to: string) {
     const from = this.session?.id;
     if (from === to) return;
-    const d = this.drafts.swap(from, to, { text: this.input.value, attachments: this.attachments.take() });
-    // The box still counts as the old session's here: nothing is saved until it has moved.
+    // Nothing is saved while the box moves from one session to the other.
     this.swapping = true;
+    const d = this.drafts.swap(from, to, { text: this.input.value, attachments: this.attachments.take() });
     this.input.value = d.text;
     this.attachments.add(d.attachments);
     this.slashMenu.close();
