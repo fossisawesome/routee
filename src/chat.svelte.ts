@@ -94,6 +94,7 @@ export class SessionView {
   private nav: Nav;
   private onList: OnList;
   private drafts = new Drafts();
+  private swapping = false;
   /** Counts moves to another session, so a slower, older one can't win. */
   private switches = 0;
   private session: Session | null = null;
@@ -115,6 +116,10 @@ export class SessionView {
     flushSync();
     this.input.addEventListener("keydown", (e) => this.onKey(e));
     this.input.addEventListener("input", () => this.autosize());
+    // What was typed with no chat open, last time.
+    const left = this.drafts.load("");
+    this.input.value = left.text;
+    this.attachments.add(left.attachments);
     // A link in a message opens in the browser; followed here it would replace the app.
     const follow = (e: MouseEvent) => {
       const a = (e.target as Element).closest("a[href]");
@@ -172,6 +177,7 @@ export class SessionView {
       this.session = null;
       this.input.value = "";
       this.attachments.take();
+      this.drafts.drop(open.id);
       store.setSession(null);
       await this.show();
     }
@@ -210,11 +216,20 @@ export class SessionView {
     const from = this.session?.id;
     if (from === to) return;
     const d = this.drafts.swap(from, to, { text: this.input.value, attachments: this.attachments.take() });
+    // The box still counts as the old session's here: nothing is saved until it has moved.
+    this.swapping = true;
     this.input.value = d.text;
     this.attachments.add(d.attachments);
     this.slashMenu.close();
     this.histPos = -1;
     this.autosize();
+    this.swapping = false;
+  }
+
+  /** Stores what's in the prompt box, so it outlives the window. */
+  saveDraft() {
+    if (this.swapping) return;
+    this.drafts.keep(this.session?.id ?? "", { text: this.input.value, attachments: this.attachments.list() });
   }
 
   async open(id: string) {
@@ -368,6 +383,7 @@ export class SessionView {
       this.attachments.take();
       store.setSession(null);
     }
+    this.drafts.drop(session.id);
     if (here || open) return this.show();
     await this.refreshSessions();
     // The row that was right-clicked held focus and is gone.
@@ -636,7 +652,9 @@ export class SessionView {
     }
   }
 
+  /** Fits the box to its text. Called after every change to it, so the draft is saved here. */
   private autosize() {
+    this.saveDraft();
     this.input.style.height = "auto";
     this.input.style.height = Math.min(240, this.input.scrollHeight) + "px";
   }
@@ -679,12 +697,14 @@ export class SessionView {
       e.preventDefault();
       this.histPos = Math.min(this.history.length - 1, this.histPos + 1);
       this.input.value = this.history[this.history.length - 1 - this.histPos];
+      this.saveDraft();
       return;
     }
     if (e.key === "ArrowDown" && this.histPos >= 0 && !this.input.value.includes("\n")) {
       e.preventDefault();
       this.histPos -= 1;
       this.input.value = this.histPos >= 0 ? this.history[this.history.length - 1 - this.histPos] : "";
+      this.saveDraft();
     }
   }
 
@@ -743,6 +763,7 @@ export class SessionView {
       // /new and /clear move to another session: the command mustn't stay behind as a draft.
       if (from && from !== this.session?.id) this.drafts.clearText(from);
       else this.input.value = "";
+      this.saveDraft();
       return;
     }
     if (!this.session) {

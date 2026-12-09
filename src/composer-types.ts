@@ -27,6 +27,7 @@ export interface QueueHandle {
 }
 
 export interface AttachHandle {
+  list(): string[];
   pick(): void;
   add(paths: string[]): void;
   /** The attached paths, cleared for the next prompt. */

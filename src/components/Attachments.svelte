@@ -4,6 +4,8 @@
   import { flushSync } from "svelte";
   import Icon from "./Icon.svelte";
 
+  let { onchange }: { onchange: () => void } = $props();
+
   const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
   let paths = $state.raw<string[]>([]);
 
@@ -18,6 +20,10 @@
     set(next);
   }
 
+  export function list(): string[] {
+    return paths;
+  }
+
   export function take(): string[] {
     const taken = paths;
     set([]);
@@ -27,6 +33,7 @@
   function set(next: string[]) {
     paths = next;
     flushSync();
+    onchange();
   }
 
   const nameOf = (p: string) => p.split(/[\\/]/).pop() || p;
