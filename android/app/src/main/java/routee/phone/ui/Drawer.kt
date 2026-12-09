@@ -116,14 +116,18 @@ fun PushDrawer(state: DrawerHandle, drawer: @Composable () -> Unit, content: @Co
             }.background(c.bg),
         ) {
             // Behind an open drawer, the screen reader has nothing to find here.
-            Box(Modifier.fillMaxSize().then(if (visible) Modifier.clearAndSetSemantics {} else Modifier)) { content() }
+            Box(Modifier.fillMaxSize().then(if (state.isOpen) Modifier.clearAndSetSemantics {} else Modifier)) { content() }
             if (visible) {
                 Box(
                     Modifier
                         .fillMaxSize()
                         .drawBehind { drawRect(Color.Black, alpha = (0.3f * state.shown.value).coerceIn(0f, 1f)) }
-                        .semantics { contentDescription = "Close chats" }
-                        .clickable(interactionSource = null, indication = null) { state.close() },
+                        // Closing, it only dims: the screen takes taps again at once.
+                        .then(
+                            if (!state.isOpen) Modifier else Modifier
+                                .semantics { contentDescription = "Close chats" }
+                                .clickable(interactionSource = null, indication = null) { state.close() },
+                        ),
                 )
             }
         }

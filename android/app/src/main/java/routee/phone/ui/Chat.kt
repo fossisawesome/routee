@@ -13,6 +13,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,6 +56,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -383,6 +391,21 @@ private fun SendButton(stop: Boolean, enabled: Boolean, onClick: () -> Unit) {
     }
 }
 
+/** Fades the right edge while there's more to scroll to. */
+private fun Modifier.fadeEnd(scroll: ScrollState) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        if (scroll.canScrollForward) {
+            val width = 28.dp.toPx()
+            drawRect(
+                Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), size.width - width, size.width),
+                topLeft = Offset(size.width - width, 0f),
+                size = Size(width, size.height),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+    }
+
 private data class Choice(val value: String?, val name: String, val note: String? = null)
 
 /** A chip that opens a sheet of [choices]. */
@@ -460,7 +483,8 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
     Warning(if (session != null && !session.trusted) "This folder isn't trusted: it runs read-only in plan mode." else null, c.warn)
 
     InputBox(text, { Composer.drafts[key] = it }) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        val chips = rememberScrollState()
+        Row(Modifier.weight(1f).fadeEnd(chips).horizontalScroll(chips), verticalAlignment = Alignment.CenterVertically) {
             if (id == null) {
                 Picker("Folder", folder?.let(::leaf) ?: "Folder", state.folders.map { Choice(it, leaf(it), it) }, folder, Icons.folder) {
                     Composer.folder = it

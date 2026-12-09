@@ -50,6 +50,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -103,6 +105,13 @@ fun Sheet(visible: Boolean, onDismiss: () -> Unit, title: String? = null, conten
     DisposableEffect(Unit) { onDispose { host.entries.remove(entry) } }
 }
 
+/** Swallows every touch. */
+private fun Modifier.deaf() = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+    }
+}
+
 @Composable
 private fun SheetView(sheets: Sheets, entry: SheetEntry) {
     val c = LocalColors.current
@@ -137,8 +146,12 @@ private fun SheetView(sheets: Sheets, entry: SheetEntry) {
             Modifier
                 .fillMaxSize()
                 .drawBehind { drawRect(Color.Black, alpha = (0.5f * shown.value).coerceIn(0f, 1f)) }
-                .semantics { contentDescription = "Close" }
-                .clickable(interactionSource = null, indication = null) { entry.dismiss() },
+                // On its way out, it no longer takes taps meant for what's behind.
+                .then(
+                    if (!entry.wanted) Modifier else Modifier
+                        .semantics { contentDescription = "Close" }
+                        .clickable(interactionSource = null, indication = null) { entry.dismiss() },
+                ),
         )
         Column(
             Modifier
@@ -164,7 +177,9 @@ private fun SheetView(sheets: Sheets, entry: SheetEntry) {
                     },
                 )
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                .semantics { paneTitle = entry.title ?: "Options" },
+                .semantics { paneTitle = entry.title ?: "Options" }
+                // Nor does a button on it count twice while it leaves.
+                .then(if (entry.wanted) Modifier else Modifier.deaf()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(Modifier.padding(top = 10.dp, bottom = 8.dp).width(36.dp).height(4.dp).clip(CircleShape).background(c.border))
