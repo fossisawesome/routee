@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
@@ -167,8 +168,9 @@ private fun SheetView(sheets: Sheets, entry: SheetEntry) {
                 }
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(c.surface)
-                // Taps on the sheet itself don't fall through to the shade behind.
-                .clickable(interactionSource = null, indication = null) {}
+                // Taps on the sheet itself don't fall through to the shade behind. Not `clickable`:
+                // that would read the whole sheet out as one button.
+                .pointerInput(Unit) { detectTapGestures { } }
                 .draggable(
                     drag,
                     Orientation.Vertical,
