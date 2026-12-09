@@ -127,7 +127,7 @@
       </div>
     </details>
     <QueueBar bind:this={view.queueBar} remove={(i: number) => view.unqueue(i)} />
-    <Attachments bind:this={view.attachments} />
+    <Attachments bind:this={view.attachments} onchange={() => view.saveDraft()} />
     <div class="prompt">
       {#if view.input}<SlashMenu bind:this={view.slashMenu} input={view.input} source={() => view.commands()} />{/if}
       <textarea bind:this={view.input} class="prompt-input" id="prompt" rows="1" placeholder="Ask anything · / for commands" aria-label="Prompt" dir="auto"></textarea>

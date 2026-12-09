@@ -156,7 +156,7 @@ pub fn save(cwd: &str, c: &Canvas) -> Result<()> {
     if !tokens_path(cwd).exists() {
         std::fs::write(tokens_path(cwd), DEFAULT_TOKENS)?;
     }
-    std::fs::write(canvas_path(cwd), serde_json::to_vec_pretty(c)?)?;
+    crate::config::write_whole(&canvas_path(cwd), &serde_json::to_vec_pretty(c)?)?;
     Ok(())
 }
 

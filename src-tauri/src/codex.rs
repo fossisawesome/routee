@@ -488,7 +488,7 @@ impl App {
         if let Some(c) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(c);
         }
-        let mut child = cmd.spawn()?;
+        let mut child = crate::proc_util::spawn(&mut cmd)?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin"))?;
         let lines = BufReader::new(child.stdout.take().ok_or_else(|| anyhow::anyhow!("no stdout"))?).lines();
         let err = child.stderr.take().ok_or_else(|| anyhow::anyhow!("no stderr"))?;

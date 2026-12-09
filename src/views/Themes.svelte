@@ -28,7 +28,9 @@
     store.config.theme = t.name;
     picked = t.name;
     try {
-      await api.setTheme(t.name);
+      await store.write(() => api.setTheme(t.name));
+      // A save queued ahead of this one reloaded the config with the old name.
+      store.config.theme = t.name;
     } catch (e) {
       toast(String(e), "err");
     }

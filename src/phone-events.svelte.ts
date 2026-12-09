@@ -35,16 +35,19 @@ class Phone {
   }
 
   async save(change: (p: PhoneConfig) => void) {
-    const next: PhoneConfig = structuredClone(store.config.phone);
-    change(next);
-    try {
-      await api.phone.save(next);
-      store.config.phone = next;
-      store.notify();
-    } catch (e) {
-      toast(String(e), "err");
-      this.failed++;
-    }
+    await store.write(async () => {
+      try {
+        // From the saved settings, not this window's copy: another window may have changed them.
+        const next: PhoneConfig = structuredClone((await api.getConfig()).phone);
+        change(next);
+        await api.phone.save(next);
+        store.config.phone = (await api.getConfig()).phone;
+        store.notify();
+      } catch (e) {
+        toast(String(e), "err");
+        this.failed++;
+      }
+    });
     await this.refresh();
   }
 }

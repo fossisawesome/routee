@@ -666,7 +666,9 @@ fn migrate_state(s: &mut RuntimeState) {
 
 pub fn save_state(s: &RuntimeState) {
     let _ = std::fs::create_dir_all(routee_home());
-    let _ = std::fs::write(state_path(), serde_json::to_vec_pretty(s).unwrap_or_default());
+    if let Ok(bytes) = serde_json::to_vec_pretty(s) {
+        let _ = crate::config::write_whole(&state_path(), &bytes);
+    }
 }
 
 #[cfg(test)]

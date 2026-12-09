@@ -1621,7 +1621,7 @@ impl Engine {
             cmd.args(claude::UNTRUSTED_FLAGS);
         }
         let run = async {
-            let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not start claude: {e}"))?;
+            let mut child = proc_util::spawn(&mut cmd).map_err(|e| anyhow::anyhow!("could not start claude: {e}"))?;
             if let Some(mut stdin) = child.stdin.take() {
                 stdin.write_all(prompt.as_bytes()).await?;
                 drop(stdin);
@@ -2600,7 +2600,7 @@ impl Engine {
             if !session.cwd.is_empty() {
                 cmd.current_dir(&session.cwd);
             }
-            let mut child = cmd.spawn()?;
+            let mut child = proc_util::spawn(&mut cmd)?;
             self.set_pid(session_id, child.id());
             if let Some(mut stdin) = child.stdin.take() {
                 stdin.write_all(text.as_bytes()).await?;
@@ -2924,7 +2924,7 @@ impl Engine {
         let cfg = self.cfg();
         let cwd = self.session(session_id)?.cwd;
         let args = vec!["-p".into(), "--output-format".into(), "stream-json".into(), "--verbose".into(), "--resume".into(), resume.into()];
-        let mut child = self.claude_command(&cfg, account, &cwd, args)?.spawn()?;
+        let mut child = proc_util::spawn(&mut self.claude_command(&cfg, account, &cwd, args)?)?;
         self.set_pid(session_id, child.id());
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(b"/compact").await?;
@@ -3004,9 +3004,7 @@ impl Engine {
             args.push("stream-json".into());
             claude::user_message_line(prompt, &images)
         };
-        let mut child = self
-            .claude_command(&cfg, account, &session.cwd, args)?
-            .spawn()
+        let mut child = proc_util::spawn(&mut self.claude_command(&cfg, account, &session.cwd, args)?)
             .map_err(|e| anyhow::anyhow!("could not start claude: {e}"))?;
         self.set_pid(session_id, child.id());
         if let Some(mut stdin) = child.stdin.take() {
@@ -3531,7 +3529,7 @@ impl Drop for TempFile {
 /// Runs a command with `input` on stdin and returns its stdout; a failed exit is an error that
 /// carries the last line of stderr.
 async fn run_with_stdin(mut cmd: tokio::process::Command, input: &str) -> anyhow::Result<String> {
-    let mut child = cmd.spawn()?;
+    let mut child = proc_util::spawn(&mut cmd)?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(input.as_bytes()).await?;
         drop(stdin);

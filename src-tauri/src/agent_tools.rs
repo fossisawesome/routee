@@ -465,7 +465,7 @@ async fn bash(cwd: &str, args: &Value, default_timeout: u64, cancel: &Arc<Atomic
     let sh = shell();
     let mut cmd = proc_util::command(&sh.program);
     cmd.args(&sh.args).arg(command).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", sh.program.display()))?;
+    let child = proc_util::spawn(&mut cmd).map_err(|e| format!("could not start {}: {e}", sh.program.display()))?;
     let pid = child.id();
     let fut = child.wait_with_output();
     tokio::pin!(fut);

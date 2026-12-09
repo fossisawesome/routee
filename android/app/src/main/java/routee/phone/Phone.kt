@@ -530,7 +530,9 @@ object Phone : LinkListener {
         when (ttsReady) {
             // Starting (first use): try again shortly; ids still go out in order.
             null -> {
-                main.postDelayed({ say(text, id) }, 300)
+                val call = callId
+                // Not if the call has ended meanwhile: nothing is said after hanging up.
+                main.postDelayed({ if (callId == call) say(text, id) }, 300)
                 return
             }
             // No text-to-speech on this phone: the caption is all there is, so it's "spoken".
