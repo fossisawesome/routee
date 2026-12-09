@@ -1,24 +1,12 @@
 package routee.phone.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -27,19 +15,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import routee.phone.Palette
 
 /** The desktop's colours ([Palette]), for Compose. */
@@ -76,16 +59,12 @@ fun RouteeTheme(content: @Composable () -> Unit) {
         onDispose { Palette.listeners.remove(listener) }
     }
     val c = remember(version) { colors() }
-    val base = if (Palette.light) lightColorScheme() else darkColorScheme()
-    val scheme = base.copy(
-        primary = c.accent, onPrimary = c.onAccent, background = c.bg, onBackground = c.fg,
-        surface = c.bg, onSurface = c.fg, surfaceVariant = c.surface, onSurfaceVariant = c.dim,
-        surfaceContainerLowest = c.bg, surfaceContainerLow = c.surface, surfaceContainer = c.surface,
-        surfaceContainerHigh = c.surface, surfaceContainerHighest = c.surface,
-        outline = c.border, outlineVariant = c.border, error = c.err,
-    )
-    MaterialTheme(colorScheme = scheme) {
-        CompositionLocalProvider(LocalColors provides c, content = content)
+    CompositionLocalProvider(
+        LocalColors provides c,
+        LocalIndication provides PressShade(c.fg.copy(alpha = 0.08f)),
+        LocalTextSelectionColors provides TextSelectionColors(c.accent, c.accent.copy(alpha = 0.35f)),
+    ) {
+        Box(Modifier.fillMaxSize().background(c.bg)) { content() }
     }
 }
 
@@ -121,57 +100,14 @@ object Icons {
         "settings", "M4 7h9", "M17 7h3", "M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z", "M4 17h3", "M11 17h9",
         "M9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z",
     )
-}
-
-// ---------- shared pieces ----------
-
-@Composable
-fun IconTap(icon: ImageVector, label: String, enabled: Boolean = true, tint: Color = LocalColors.current.fg, onClick: () -> Unit) {
-    IconButton(onClick = onClick, enabled = enabled) {
-        Icon(icon, label, Modifier.size(22.dp), tint = if (enabled) tint else LocalColors.current.dim.copy(alpha = 0.5f))
-    }
-}
-
-@Composable
-fun TopBar(title: String, left: @Composable () -> Unit, right: @Composable () -> Unit = { Box(Modifier.size(48.dp)) }) {
-    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        left()
-        Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        right()
-    }
-}
-
-/** [OK] says yes (approve, answer), [END] hangs up; the rest follow the theme's accent. */
-enum class Kind { SOLID, QUIET, DANGER, OK, END }
-
-@Composable
-fun Pill(label: String, modifier: Modifier = Modifier, kind: Kind = Kind.QUIET, enabled: Boolean = true, onClick: () -> Unit) {
-    val c = LocalColors.current
-    val (fill, text) = when (kind) {
-        Kind.SOLID -> c.accent to c.onAccent
-        Kind.OK -> c.ok to c.onOk
-        Kind.END -> c.err to c.onErr
-        Kind.DANGER -> c.fill to c.err
-        Kind.QUIET -> c.fill to c.fg
-    }
-    Box(
-        modifier
-            .clip(CircleShape)
-            .background(if (enabled) fill else c.fill)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = if (enabled) text else c.dim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/** A quiet box with a hairline border. */
-@Composable
-fun Panel(modifier: Modifier = Modifier, edge: Color = LocalColors.current.border, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
-    Column(
-        modifier.fillMaxWidth().clip(shape).background(LocalColors.current.surface).border(1.dp, edge, shape).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) { content() }
+    val close = line("close", "M6 6l12 12", "M18 6L6 18")
+    val check = line("check", "M5 12.5l4.5 4.5L19 7.5")
+    val pencil = line("pencil", "M4 20l1-4L16 5l3 3L8 19Z", "M14 7l3 3")
+    val trash = line("trash", "M4.5 7h15", "M9.5 7V5h5v2", "M6.5 7l1 12.5h9l1-12.5")
+    val clip = line("clip", "M19.5 11.5l-7.7 7.7a4.6 4.6 0 0 1-6.5-6.5l8-8a3 3 0 0 1 4.3 4.3l-8 8a1.5 1.5 0 0 1-2.2-2.2l7.3-7.3")
+    val image = line("image", "M5 5h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z", "M4 16l4.5-4.5 4 4 2.5-2.5L20 17", "M9 9.5h.01")
+    val camera = line("camera", "M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z", "M12 16.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z")
+    val file = line("file", "M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5Z", "M14 3.5V8h4", "M8.5 13h7", "M8.5 16h5")
+    val changes = line("changes", "M7 4.5v7", "M3.5 8h7", "M13.5 16h7", "M6.5 16.5l4 4", "M10.5 16.5l-4 4")
+    val undo = line("undo", "M9 6.5L4.5 11 9 15.5", "M5 11h9a4.5 4.5 0 0 1 0 9h-3")
 }

@@ -38,6 +38,13 @@ const LINE_CHARS: usize = 300;
 /// Most bytes of entry text, as sent, in one message: well under the 256 KiB frame limit, so a
 /// transcript never holds up call audio on the same link for long.
 const MESSAGE_BYTES: usize = 120_000;
+const THINKING_CHARS: usize = 8_000;
+/// Most of a step sent when it's opened, in characters. At six bytes each at worst, the three
+/// together stay within [`MESSAGE_BYTES`].
+const STEP_INPUT_CHARS: usize = 4_000;
+const STEP_DIFF_CHARS: usize = 8_000;
+const STEP_OUTPUT_CHARS: usize = 8_000;
+const STEP_DIFF_LINES: usize = 200;
 /// Most of an unfinished reply sent as it's written, in characters. It's resent whole.
 pub const LIVE_CHARS: usize = 8_000;
 
@@ -58,11 +65,140 @@ pub trait Desk {
     /// Starts a session; returns its id.
     fn new_session(&mut self, cwd: &str) -> Result<String, String>;
     /// `mode` is the engine's name for it.
-    fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String>;
+    /// `files`: paths of uploads to send with it, which the turn removes when it is over.
+    fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>, files: &[String]) -> Result<(), String>;
     fn stop(&mut self, session_id: &str);
     fn rename(&mut self, session_id: &str, title: &str) -> Result<(), String>;
     fn delete(&mut self, session_id: &str) -> Result<(), String>;
     fn decide(&mut self, request_id: &str, allow: bool) -> Resolved;
+    /// Puts a prompt behind the chat's running turn.
+    fn queue(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String>;
+    /// Takes the queued prompt at `index` off; false when there is none.
+    fn unqueue(&mut self, session_id: &str, index: usize) -> bool;
+    fn mark(&mut self, session_id: &str, pinned: bool, archived: bool) -> Result<(), String>;
+    /// The chats whose prompts or replies hold `query`, best first.
+    fn search(&self, query: &str) -> Vec<String>;
+    /// The side chat beside a chat, as a session item: it isn't in [`Desk::sessions`].
+    fn side_item(&self, session_id: &str) -> Option<SessionItem>;
+    /// Opens (returning its id) or clears (returning nothing) the side chat of `parent`.
+    fn side(&mut self, parent: &str, open: bool) -> Result<String, String>;
+}
+
+/// What this routee understands of the app's messages, told to it in `Catalog`: 3 adds
+/// queueing, pinning, searching and side chats; 4 adds rewind, changes and attachments.
+pub const PC_LEVEL: u32 = 4;
+
+/// A rewind the phone may ask the engine for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rewind {
+    pub session_id: String,
+    pub entry: usize,
+    pub ts: i64,
+    pub conversation: bool,
+    pub code: bool,
+}
+
+/// Whether a rewind request may go to the engine, or the `Done` that refuses it. The engine
+/// still checks the message, the checkpoint and the folder's trust, and its words reach the app.
+pub fn rewind_check(m: &Msg, phone: &Phone, desk: &dyn Desk) -> Option<Result<Rewind, Msg>> {
+    let Msg::Rewind { req, session_id, entry, ts, conversation, code } = m else { return None };
+    let no = |why: &str, id: Option<String>| Some(Err(done(*req, false, why, id)));
+    if !phone.unlocked {
+        return no("Unlock your phone first.", None);
+    }
+    if !(*conversation || *code) {
+        return no("Pick what to rewind.", None);
+    }
+    let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
+        return no("That chat is gone.", None);
+    };
+    if s.busy {
+        return no("That chat is still working. Stop it first.", Some(s.id));
+    }
+    Some(Ok(Rewind { session_id: s.id, entry: *entry as usize, ts: *ts, conversation: *conversation, code: *code }))
+}
+
+const CHANGE_FILES: usize = 30;
+/// Characters of changed lines in one answer, and in one line: at six bytes each at worst, the
+/// answer stays within [`MESSAGE_BYTES`].
+const CHANGE_CHARS: usize = 20_000;
+const CHANGE_LINE_CHARS: usize = 200;
+
+/// The chat whose folder `Changes` asks about, or the answer that refuses it.
+pub fn changes_check(m: &Msg, desk: &dyn Desk) -> Option<Result<String, Msg>> {
+    let Msg::Changes { req, session_id } = m else { return None };
+    Some(match desk.sessions().into_iter().find(|s| &s.id == session_id) {
+        Some(s) => Ok(s.cwd),
+        None => Err(Msg::ChangesResult {
+            req: *req,
+            session_id: session_id.clone(),
+            state: "gone".into(),
+            message: "That chat is gone.".into(),
+            base: String::new(),
+            files: vec![],
+            more: 0,
+        }),
+    })
+}
+
+/// The desktop's view of a folder as one message: the first files, the changed lines of them
+/// cut to fit.
+pub fn changes_msg(req: u64, session_id: &str, view: crate::gitview::GitView) -> Msg {
+    let mut room = CHANGE_CHARS;
+    let more = view.more + view.files.len().saturating_sub(CHANGE_FILES);
+    let files = view
+        .files
+        .into_iter()
+        .take(CHANGE_FILES)
+        .map(|f| {
+            let mut diff = String::new();
+            let mut clipped = false;
+            'hunks: for (i, hunk) in f.hunks.iter().enumerate() {
+                if i > 0 {
+                    diff.push_str("…\n");
+                }
+                for l in hunk {
+                    let text = crate::seal::redact(&clip(&l.text, CHANGE_LINE_CHARS));
+                    let row = format!("{} {}\n", if l.add { '+' } else { '-' }, text);
+                    let cost = row.chars().count();
+                    if cost > room {
+                        clipped = true;
+                        break 'hunks;
+                    }
+                    room -= cost;
+                    diff.push_str(&row);
+                }
+            }
+            let note = match (f.note, clipped) {
+                (Some(n), _) => n.to_string(),
+                (None, true) => "clipped".to_string(),
+                (None, false) => String::new(),
+            };
+            routee_phone_core::proto::ChangeItem {
+                path: clip(&f.path, LINE_CHARS),
+                kind: f.kind.to_string(),
+                add: f.add as u32,
+                del: f.del as u32,
+                note,
+                diff: diff.trim_end().to_string(),
+            }
+        })
+        .collect();
+    Msg::ChangesResult { req, session_id: session_id.into(), state: view.state.into(), message: clip(&view.message, LINE_CHARS), base: clip(&view.base, LINE_CHARS), files, more: more as u32 }
+}
+
+/// Most chats a search answers with, and the longest query.
+const SEARCH_HITS: usize = 100;
+const MAX_QUERY: usize = 200;
+
+/// The chats list as an app sees it: below 3, no archived chats and no pins; from 3, all of
+/// it, flagged, in the order routee made (the app sets pinned and archived ones apart).
+pub fn list_for_app(mut list: Vec<SessionItem>, app: u32) -> Vec<SessionItem> {
+    if app < 3 {
+        list.retain(|s| !s.archived);
+        list.iter_mut().for_each(|s| s.pinned = false);
+    }
+    list
 }
 
 /// One spelling per folder, as `folderKey` in `src/projects.ts`: Windows paths don't care about
@@ -129,6 +265,10 @@ pub fn should_notify(from_phone: bool, idle: Option<Duration>) -> bool {
 
 /// What the phone has shown about itself.
 pub struct Phone<'a> {
+    /// What the app said it understands (`Hello`).
+    pub app: u32,
+    /// The finished uploads of this phone: id to where routee keeps the file.
+    pub files: &'a HashMap<String, String>,
     pub unlocked: bool,
     pub seen: &'a HashSet<String>,
 }
@@ -142,7 +282,7 @@ fn done(req: u64, ok: bool, message: &str, session_id: Option<String>) -> Msg {
 /// Acts on a request from the app. None for messages that aren't requests.
 pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
     Some(match m {
-        Msg::SendPrompt { req, session_id, text, mode, model, effort } => {
+        Msg::SendPrompt { req, session_id, text, mode, model, effort, attachments } => {
             let req = *req;
             let text = text.trim();
             if !phone.unlocked {
@@ -157,11 +297,24 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
             let Some(mode) = MODES.iter().find(|m| **m == mode.as_str()) else {
                 return Some(done(req, false, "That isn't a mode routee knows.", None));
             };
-            let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
+            let found = desk.sessions().into_iter().find(|s| &s.id == session_id);
+            // A side chat is no list item, but it takes prompts.
+            let found = found.or_else(|| desk.side_item(session_id).filter(|_| phone.app >= 3));
+            let Some(s) = found else {
                 return Some(done(req, false, "That chat is gone.", None));
             };
-            if s.busy {
+            if s.busy && phone.app < 3 {
                 return Some(done(req, false, "That chat is still working. Stop it first.", Some(s.id)));
+            }
+            let mut files = vec![];
+            for id in attachments {
+                match phone.files.get(id) {
+                    Some(path) => files.push(path.clone()),
+                    None => return Some(done(req, false, "A file you attached isn't ready. Attach it again.", Some(s.id))),
+                }
+            }
+            if !files.is_empty() && s.busy {
+                return Some(done(req, false, "Files go with a prompt that runs now. Wait for this turn to finish.", Some(s.id)));
             }
             // The engine would quietly route around a model it can't find, so say so instead.
             let picked = match model {
@@ -178,7 +331,13 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
                 },
                 None => None,
             };
-            match desk.send(&s.id, text, talk::engine_mode(mode), model.as_deref(), effort) {
+            if s.busy {
+                return Some(match desk.queue(&s.id, text, talk::engine_mode(mode), model.as_deref(), effort) {
+                    Ok(()) => done(req, true, "Queued. It runs when this turn is done.", Some(s.id)),
+                    Err(e) => done(req, false, &e, Some(s.id)),
+                });
+            }
+            match desk.send(&s.id, text, talk::engine_mode(mode), model.as_deref(), effort, &files) {
                 Ok(()) => done(req, true, if s.trusted { "Sent." } else { "Sent. This folder isn't trusted, so it runs read-only in plan mode." }, Some(s.id)),
                 Err(e) => done(req, false, &e, Some(s.id)),
             }
@@ -237,6 +396,55 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
                 Err(e) => done(req, false, &e, Some(s.id)),
             }
         }
+        Msg::Mark { req, session_id, pinned, archived } => {
+            let req = *req;
+            if !phone.unlocked {
+                return Some(done(req, false, "Unlock your phone first.", None));
+            }
+            let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
+                return Some(done(req, false, "That chat is gone.", None));
+            };
+            match desk.mark(&s.id, *pinned && !*archived, *archived) {
+                Ok(()) => done(req, true, if *archived { "Put away." } else if *pinned { "Pinned." } else { "Done." }, Some(s.id)),
+                Err(e) => done(req, false, &e, Some(s.id)),
+            }
+        }
+        Msg::Search { req, query } => {
+            let query = query.trim();
+            let ids = if query.is_empty() || query.chars().count() > MAX_QUERY {
+                vec![]
+            } else {
+                // Only chats the app is shown.
+                let shown: HashSet<String> = list_for_app(desk.sessions(), phone.app).into_iter().map(|s| s.id).collect();
+                desk.search(query).into_iter().filter(|id| shown.contains(id)).take(SEARCH_HITS).collect()
+            };
+            Msg::Found { req: *req, ids }
+        }
+        Msg::Unqueue { req, session_id, index } => {
+            let req = *req;
+            if !desk.sessions().iter().any(|s| &s.id == session_id) && desk.side_item(session_id).is_none() {
+                return Some(done(req, false, "That chat is gone.", None));
+            }
+            if desk.unqueue(session_id, *index as usize) {
+                done(req, true, "Taken off.", Some(session_id.clone()))
+            } else {
+                done(req, false, "That one has already started.", Some(session_id.clone()))
+            }
+        }
+        Msg::Side { req, session_id, open } => {
+            let req = *req;
+            if !phone.unlocked {
+                return Some(done(req, false, "Unlock your phone first.", None));
+            }
+            let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
+                return Some(done(req, false, "That chat is gone.", None));
+            };
+            match desk.side(&s.id, *open) {
+                Ok(side) if *open => done(req, true, "Side chat.", Some(side)),
+                Ok(_) => done(req, true, "Side chat cleared.", Some(s.id)),
+                Err(e) => done(req, false, &e, Some(s.id)),
+            }
+        }
         Msg::Decide { req, request_id, allow } => {
             let (req, allow) = (*req, *allow);
             let Some(p) = desk.pending().into_iter().find(|p| &p.request_id == request_id) else {
@@ -268,41 +476,196 @@ fn tool_line(name: &str, input: &serde_json::Value) -> String {
     clip(&if arg.is_empty() { name.to_string() } else { format!("{name} · {arg}") }, LINE_CHARS)
 }
 
-/// One entry for the app, or None for what it doesn't show (routing, thinking).
-pub fn entry_item(n: usize, e: &Entry) -> Option<EntryItem> {
-    let item = |kind: &str, text: String, error: bool| Some(EntryItem { n: n as u64, kind: kind.into(), text, error });
+/// The lines a file edit adds and removes.
+struct Change<'a> {
+    removed: Vec<&'a str>,
+    added: Vec<&'a str>,
+}
+
+/// What a call changes, in order; empty for anything that isn't a file edit.
+fn changes<'a>(name: &str, input: &'a serde_json::Value) -> Vec<Change<'a>> {
+    if !matches!(name, "Edit" | "MultiEdit" | "Write") {
+        return Vec::new();
+    }
+    let lines = |v: &'a serde_json::Value, key: &str| v.get(key).and_then(|s| s.as_str()).map(|s| s.lines().collect()).unwrap_or_default();
+    let edits: Vec<&serde_json::Value> = match input.get("edits").and_then(|e| e.as_array()) {
+        Some(all) => all.iter().collect(),
+        None => vec![input],
+    };
+    edits
+        .into_iter()
+        .map(|e| {
+            let mut added: Vec<&str> = lines(e, "new_string");
+            added.extend::<Vec<&str>>(lines(e, "content"));
+            Change { removed: lines(e, "old_string"), added }
+        })
+        .filter(|c| !c.removed.is_empty() || !c.added.is_empty())
+        .collect()
+}
+
+fn tokens(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=999_999 => format!("{}k", n / 1_000),
+        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
+    }
+}
+
+/// "$0.04 · 12k in · 800 out · work", without what there is nothing to say about.
+fn usage(cost: f64, input: u64, output: u64, account: Option<&str>) -> String {
+    let mut parts = Vec::new();
+    if cost >= 0.005 {
+        parts.push(format!("${cost:.2}"));
+    } else if cost > 0.0 {
+        parts.push("<$0.01".to_string());
+    }
+    if input > 0 || output > 0 {
+        parts.push(format!("{} in", tokens(input)));
+        parts.push(format!("{} out", tokens(output)));
+    }
+    parts.extend(account.map(str::to_string));
+    parts.join(" · ")
+}
+
+/// One entry for the app, or None for what it doesn't show. `app` is what it said it
+/// understands: below 3 there's no thinking or routing, and no entry carries more than its text.
+pub fn entry_item(n: usize, e: &Entry, app: u32) -> Option<EntryItem> {
+    let new = app >= 3;
+    let item = |kind: &str, text: String, error: bool| Some(EntryItem { n: n as u64, kind: kind.into(), text, error, ..Default::default() });
     match e {
-        Entry::User { text, .. } => item("you", clip(text, USER_CHARS), false),
+        Entry::User { text, ts } => {
+            let mut out = item("you", clip(text, USER_CHARS), false)?;
+            if new {
+                out.ts = *ts;
+            }
+            Some(out)
+        }
         Entry::Assistant { text, .. } => item("reply", clip(text, REPLY_CHARS), false),
-        Entry::ToolUse { name, input, .. } => item("tool", tool_line(name, input), false),
-        Entry::ToolResult { content, is_error, .. } => item("result", clip(content, RESULT_CHARS), *is_error),
+        Entry::ToolUse { id, name, input, subagent } => {
+            let mut out = item("tool", tool_line(name, input), false)?;
+            if new {
+                let changes = changes(name, input);
+                out.id = id.clone();
+                out.added = changes.iter().map(|c| c.added.len() as u32).sum();
+                out.removed = changes.iter().map(|c| c.removed.len() as u32).sum();
+                out.sub = *subagent;
+            }
+            Some(out)
+        }
+        Entry::ToolResult { tool_use_id, content, is_error } => {
+            let mut out = item("result", clip(content, RESULT_CHARS), *is_error)?;
+            if new {
+                out.id = tool_use_id.clone();
+            }
+            Some(out)
+        }
         Entry::Notice { level, text } => item("notice", clip(text, LINE_CHARS * 2), level == "err"),
+        Entry::Subagent { model, prompt, ok, elapsed_ms, .. } if new => {
+            let first = prompt.lines().next().unwrap_or_default();
+            let line = format!("Subagent · {model} · {}s · {first}", elapsed_ms / 1000);
+            let mut out = item("tool", clip(&line, LINE_CHARS), !ok)?;
+            // It has no id of its own; this one says it's over and can be opened.
+            out.id = format!("sub-{n}");
+            Some(out)
+        }
         Entry::Subagent { model, output, ok, .. } => item("tool", clip(&format!("subagent {model} · {output}"), LINE_CHARS), !ok),
         Entry::Clarify { questions, .. } => item("reply", clip(&questions.join("\n"), REPLY_CHARS), false),
+        Entry::TurnDone { cost_usd, input_tokens, output_tokens, account } if new => {
+            item("done", usage(*cost_usd, *input_tokens, *output_tokens, account.as_deref()), false)
+        }
         Entry::TurnDone { .. } => item("done", String::new(), false),
+        Entry::Thinking { text, .. } if new => item("thinking", clip(text, THINKING_CHARS), false),
+        Entry::Route { decision, account } if new => {
+            let mut line = format!("{} · {}", decision.alias, decision.effort.as_str());
+            if decision.free {
+                line.push_str(" · free");
+            }
+            if let Some(a) = account {
+                line = format!("{line} · {a}");
+            }
+            item("route", format!("{line}\n{}", clip(&decision.why, LINE_CHARS)), false)
+        }
         _ => None,
     }
 }
 
+/// Secrets taken out, then cut to size: in that order, so a cut can't leave half of one.
+fn shown(text: &str, chars: usize) -> String {
+    clip(&crate::seal::redact(&text.replace("\r\n", "\n")), chars)
+}
+
+/// The tool step at entry `n`, for the app that has `watched` on screen.
+pub fn step(watched: Option<&str>, session_id: &str, entries: &[Entry], n: u64) -> Option<Msg> {
+    if watched != Some(session_id) {
+        return None;
+    }
+    let (input, diff, output, error, running) = match entries.get(n as usize)? {
+        Entry::ToolUse { id, name, input, .. } => {
+            let changes = changes(name, input);
+            let mut rows: Vec<String> = changes
+                .iter()
+                .flat_map(|c| c.removed.iter().map(|l| format!("- {l}")).chain(c.added.iter().map(|l| format!("+ {l}"))))
+                .take(STEP_DIFF_LINES + 1)
+                .collect();
+            if rows.len() > STEP_DIFF_LINES {
+                rows[STEP_DIFF_LINES] = "…".into();
+            }
+            let asked = match input.get("command").and_then(|c| c.as_str()) {
+                Some(command) => command.to_string(),
+                None => {
+                    let mut rest = input.clone();
+                    // The change shows these.
+                    if let Some(map) = rest.as_object_mut().filter(|_| !changes.is_empty()) {
+                        for key in ["old_string", "new_string", "content", "edits"] {
+                            map.remove(key);
+                        }
+                    }
+                    serde_json::to_string_pretty(&rest).unwrap_or_default()
+                }
+            };
+            let results: Vec<(&str, bool)> = entries[n as usize + 1..]
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::ToolResult { tool_use_id, content, is_error } if tool_use_id == id => Some((content.as_str(), *is_error)),
+                    _ => None,
+                })
+                .collect();
+            let output = results.iter().map(|r| r.0).collect::<Vec<_>>().join("\n");
+            (asked, rows.join("\n"), output, results.iter().any(|r| r.1), results.is_empty())
+        }
+        Entry::Subagent { prompt, output, ok, .. } => (prompt.clone(), String::new(), output.clone(), !ok, false),
+        _ => return None,
+    };
+    Some(Msg::StepDetail {
+        session_id: session_id.to_string(),
+        n,
+        input: shown(&input, STEP_INPUT_CHARS),
+        diff: shown(&diff, STEP_DIFF_CHARS),
+        output: shown(&output, STEP_OUTPUT_CHARS),
+        error,
+        running,
+    })
+}
+
 /// The entries from `from` on, as the app shows them: at most [`TRANSCRIPT_LAST`] (the newest)
 /// and what fits in one message.
-pub fn entries_from(entries: &[Entry], from: usize) -> Vec<EntryItem> {
-    newest(entries.iter().enumerate().skip(from))
+pub fn entries_from(entries: &[Entry], from: usize, app: u32) -> Vec<EntryItem> {
+    newest(entries.iter().enumerate().skip(from), app)
 }
 
 /// The same, ending just before entry `before`: one page further back.
-pub fn entries_before(entries: &[Entry], before: usize) -> Vec<EntryItem> {
-    newest(entries.iter().enumerate().take(before))
+pub fn entries_before(entries: &[Entry], before: usize, app: u32) -> Vec<EntryItem> {
+    newest(entries.iter().enumerate().take(before), app)
 }
 
-fn newest<'a>(entries: impl Iterator<Item = (usize, &'a Entry)>) -> Vec<EntryItem> {
-    let mut out: Vec<EntryItem> = entries.filter_map(|(n, e)| entry_item(n, e)).collect();
+fn newest<'a>(entries: impl Iterator<Item = (usize, &'a Entry)>, app: u32) -> Vec<EntryItem> {
+    let mut out: Vec<EntryItem> = entries.filter_map(|(n, e)| entry_item(n, e, app)).collect();
     let extra = out.len().saturating_sub(TRANSCRIPT_LAST);
     out.drain(..extra);
     // Keep the newest that fit, and always one.
     let mut total = 0;
     let fit = out.iter().rev().take_while(|e| {
-        total += serde_json::to_string(&e.text).map_or(0, |t| t.len());
+        total += serde_json::to_string(e).map_or(0, |t| t.len());
         total <= MESSAGE_BYTES
     }).count();
     let keep = fit.max(out.len().min(1));
@@ -327,6 +690,13 @@ mod tests {
         busy: bool,
         untrusted: bool,
         answer: Option<Resolved>,
+        queued: Vec<(String, String)>,
+        /// What is queued behind the chat.
+        waiting: usize,
+        marked: Vec<(String, bool, bool)>,
+        found: Vec<String>,
+        sides: Vec<(String, bool)>,
+        files_sent: Vec<String>,
     }
 
     impl Desk for FakeDesk {
@@ -342,6 +712,8 @@ mod tests {
                 job: false,
                 project: String::new(),
                 status: String::new(),
+                pinned: false,
+                archived: false,
             }]
         }
         fn models(&self) -> Vec<ModelItem> {
@@ -366,7 +738,8 @@ mod tests {
             self.made.push(cwd.into());
             Ok("new".into())
         }
-        fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String> {
+        fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>, files: &[String]) -> Result<(), String> {
+            self.files_sent.extend(files.iter().cloned());
             self.sent.push((session_id.into(), text.into(), mode.into()));
             self.picked.push((model.map(String::from), effort));
             Ok(())
@@ -386,18 +759,228 @@ mod tests {
             self.decided.push((request_id.into(), allow));
             self.answer.unwrap_or(Resolved::Done)
         }
+        fn queue(&mut self, session_id: &str, text: &str, _: &str, _: Option<&str>, _: Option<Effort>) -> Result<(), String> {
+            self.queued.push((session_id.into(), text.into()));
+            Ok(())
+        }
+        fn unqueue(&mut self, _: &str, index: usize) -> bool {
+            let found = index < self.waiting;
+            if found {
+                self.waiting -= 1;
+            }
+            found
+        }
+        fn mark(&mut self, session_id: &str, pinned: bool, archived: bool) -> Result<(), String> {
+            self.marked.push((session_id.into(), pinned, archived));
+            Ok(())
+        }
+        fn search(&self, _: &str) -> Vec<String> {
+            self.found.clone()
+        }
+        fn side_item(&self, session_id: &str) -> Option<SessionItem> {
+            (session_id == "side1").then(|| SessionItem { id: "side1".into(), busy: self.busy, trusted: true, ..Default::default() })
+        }
+        fn side(&mut self, parent: &str, open: bool) -> Result<String, String> {
+            self.sides.push((parent.into(), open));
+            Ok(if open { "side1".into() } else { String::new() })
+        }
     }
 
     fn run(m: Msg, unlocked: bool, seen: &[&str], d: &mut FakeDesk) -> (bool, String) {
-        let seen: HashSet<String> = seen.iter().map(|s| s.to_string()).collect();
-        match handle(&m, &Phone { unlocked, seen: &seen }, d) {
+        run_app(2, m, unlocked, seen, d)
+    }
+
+    fn run_app(app: u32, m: Msg, unlocked: bool, seen: &[&str], d: &mut FakeDesk) -> (bool, String) {
+        match answer(app, m, unlocked, seen, d) {
             Some(Msg::Done { ok, message, .. }) => (ok, message),
             other => panic!("{other:?}"),
         }
     }
 
+    fn files() -> HashMap<String, String> {
+        HashMap::from([("f1".to_string(), "C:\\up\\f1-a.png".to_string())])
+    }
+
+    fn answer(app: u32, m: Msg, unlocked: bool, seen: &[&str], d: &mut FakeDesk) -> Option<Msg> {
+        let seen: HashSet<String> = seen.iter().map(|s| s.to_string()).collect();
+        handle(&m, &Phone { app, files: &files(), unlocked, seen: &seen }, d)
+    }
+
+    #[test]
+    fn a_busy_chat_queues_for_a_newer_app_and_still_refuses_an_older_one() {
+        let mut d = FakeDesk { busy: true, ..Default::default() };
+        let (ok, msg) = run(prompt("also lint", "plan", "s1"), true, &[], &mut d);
+        assert_eq!((ok, msg.as_str()), (false, "That chat is still working. Stop it first."));
+        assert!(d.queued.is_empty() && d.sent.is_empty());
+        assert_eq!(run_app(3, prompt("also lint", "plan", "s1"), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        assert!(run_app(3, prompt("also lint", "plan", "s1"), true, &[], &mut d).0);
+        assert_eq!(d.queued, [("s1".into(), "also lint".into())]);
+        assert!(d.sent.is_empty());
+        // A chat that isn't busy just runs.
+        d.busy = false;
+        assert!(run_app(3, prompt("go", "plan", "s1"), true, &[], &mut d).0);
+        assert_eq!(d.sent.len(), 1);
+    }
+
+    #[test]
+    fn files_go_with_a_prompt_by_id_and_only_to_a_chat_that_is_not_running() {
+        let mut d = FakeDesk::default();
+        let with = |ids: &[&str]| Msg::SendPrompt {
+            req: 1,
+            session_id: "s1".into(),
+            text: "see this".into(),
+            mode: "plan".into(),
+            model: None,
+            effort: None,
+            attachments: ids.iter().map(|s| s.to_string()).collect(),
+        };
+        assert!(run_app(3, with(&["f1"]), true, &[], &mut d).0);
+        assert_eq!(d.files_sent, ["C:\\up\\f1-a.png"]);
+        // An id the phone never finished uploading, or made up, or a path: nothing runs.
+        for bad in ["f2", "C:\\secret.txt", "../../x"] {
+            assert_eq!(run_app(3, with(&[bad]), true, &[], &mut d), (false, "A file you attached isn't ready. Attach it again.".into()));
+        }
+        assert_eq!(d.sent.len(), 1);
+        assert_eq!(run_app(3, with(&["f1"]), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        // A running chat queues text, not files.
+        d.busy = true;
+        assert_eq!(run_app(3, with(&["f1"]), true, &[], &mut d), (false, "Files go with a prompt that runs now. Wait for this turn to finish.".into()));
+        assert!(d.queued.is_empty());
+        assert!(run_app(3, with(&[]), true, &[], &mut d).0);
+        assert_eq!(d.queued.len(), 1);
+    }
+
+    #[test]
+    fn a_queued_prompt_comes_off_locked_but_only_if_it_is_still_there() {
+        let mut d = FakeDesk { waiting: 2, ..Default::default() };
+        let off = |i: u32| Msg::Unqueue { req: 1, session_id: "s1".into(), index: i };
+        assert!(run_app(3, off(1), false, &[], &mut d).0);
+        assert_eq!(run_app(3, off(1), false, &[], &mut d), (false, "That one has already started.".into()));
+        assert_eq!(d.waiting, 1);
+        assert_eq!(run_app(3, Msg::Unqueue { req: 1, session_id: "nope".into(), index: 0 }, false, &[], &mut d), (false, "That chat is gone.".into()));
+    }
+
+    #[test]
+    fn pinning_and_putting_away_need_the_phone_unlocked() {
+        let mut d = FakeDesk::default();
+        let mark = |pinned, archived| Msg::Mark { req: 1, session_id: "s1".into(), pinned, archived };
+        assert_eq!(run_app(3, mark(true, false), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        assert!(run_app(3, mark(true, false), true, &[], &mut d).0);
+        // Putting away unpins.
+        assert!(run_app(3, mark(true, true), true, &[], &mut d).0);
+        assert_eq!(d.marked, [("s1".into(), true, false), ("s1".into(), false, true)]);
+        assert_eq!(run_app(3, Msg::Mark { req: 1, session_id: "x".into(), pinned: true, archived: false }, true, &[], &mut d), (false, "That chat is gone.".into()));
+    }
+
+    #[test]
+    fn the_list_an_older_app_gets_has_no_archived_chats_or_pins() {
+        let chat = |id: &str, pinned, archived| SessionItem { id: id.into(), pinned, archived, ..Default::default() };
+        let all = || vec![chat("a", false, false), chat("b", false, true), chat("c", true, false), chat("d", false, false)];
+        let ids = |l: Vec<SessionItem>| l.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids(list_for_app(all(), 3)), ["a", "b", "c", "d"]);
+        let old = list_for_app(all(), 2);
+        assert_eq!(ids(old.clone()), ["a", "c", "d"]);
+        assert!(old.iter().all(|s| !s.pinned && !s.archived));
+    }
+
+    #[test]
+    fn search_answers_only_with_chats_the_app_is_shown() {
+        let mut d = FakeDesk { found: vec!["gone".into(), "s1".into()], ..Default::default() };
+        let ask = |q: &str| Msg::Search { req: 7, query: q.into() };
+        assert_eq!(answer(3, ask(" race "), false, &[], &mut d), Some(Msg::Found { req: 7, ids: vec!["s1".into()] }));
+        assert_eq!(answer(3, ask("  "), false, &[], &mut d), Some(Msg::Found { req: 7, ids: vec![] }));
+        assert_eq!(answer(3, ask(&"x".repeat(201)), false, &[], &mut d), Some(Msg::Found { req: 7, ids: vec![] }));
+        d.found = (0..500).map(|i| format!("c{i}")).chain(["s1".to_string()]).collect();
+        assert_eq!(answer(3, ask("x"), false, &[], &mut d), Some(Msg::Found { req: 7, ids: vec!["s1".into()] }));
+    }
+
+    #[test]
+    fn a_rewind_needs_an_unlocked_phone_a_choice_and_a_chat_that_isn_t_running() {
+        let mut d = FakeDesk::default();
+        let ask = |conversation, code| Msg::Rewind { req: 1, session_id: "s1".into(), entry: 4, ts: 99, conversation, code };
+        let seen = HashSet::new();
+        let check = |m: &Msg, unlocked, d: &FakeDesk| rewind_check(m, &Phone { app: 3, files: &HashMap::new(), unlocked, seen: &seen }, d).unwrap();
+        let why = |r: Result<Rewind, Msg>| match r {
+            Err(Msg::Done { ok: false, message, .. }) => message,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(why(check(&ask(true, false), false, &d)), "Unlock your phone first.");
+        assert_eq!(why(check(&ask(false, false), true, &d)), "Pick what to rewind.");
+        assert_eq!(
+            check(&ask(true, true), true, &d),
+            Ok(Rewind { session_id: "s1".into(), entry: 4, ts: 99, conversation: true, code: true })
+        );
+        d.busy = true;
+        assert_eq!(why(check(&ask(true, false), true, &d)), "That chat is still working. Stop it first.");
+        let gone = Msg::Rewind { req: 1, session_id: "x".into(), entry: 0, ts: 0, conversation: true, code: false };
+        assert_eq!(why(check(&gone, true, &d)), "That chat is gone.");
+        assert!(rewind_check(&Msg::Ping { n: 1 }, &Phone { app: 3, files: &HashMap::new(), unlocked: true, seen: &seen }, &d).is_none());
+    }
+
+    fn file(path: &str, lines: usize, width: usize, note: Option<&'static str>) -> crate::gitview::File {
+        let hunk = (0..lines).map(|n| crate::gitview::Line { n, add: n % 2 == 0, text: "x".repeat(width) }).collect();
+        crate::gitview::File { path: path.into(), from: None, kind: "modified", add: lines, del: 0, note, hunks: vec![hunk, vec![crate::gitview::Line { n: 99, add: true, text: "tail".into() }]] }
+    }
+
+    #[test]
+    fn changes_are_for_a_chat_that_exists_and_come_back_clipped() {
+        let d = FakeDesk::default();
+        assert_eq!(changes_check(&Msg::Changes { req: 1, session_id: "s1".into() }, &d), Some(Ok("C:\\code\\routee".into())));
+        match changes_check(&Msg::Changes { req: 1, session_id: "x".into() }, &d) {
+            Some(Err(Msg::ChangesResult { state, files, .. })) => assert_eq!((state.as_str(), files.len()), ("gone", 0)),
+            other => panic!("{other:?}"),
+        }
+        let view = crate::gitview::GitView {
+            state: "ok",
+            base: "origin/main".into(),
+            files: vec![file("a.rs", 3, 5, None), file("b.bin", 0, 0, Some("binary"))],
+            ..Default::default()
+        };
+        let Msg::ChangesResult { files, base, more, .. } = changes_msg(5, "s1", view) else { panic!() };
+        assert_eq!((base.as_str(), more), ("origin/main", 0));
+        assert_eq!(files[0].diff, "+ xxxxx\n- xxxxx\n+ xxxxx\n…\n+ tail");
+        assert_eq!((files[1].note.as_str(), files[1].kind.as_str()), ("binary", "modified"));
+    }
+
+    #[test]
+    fn the_worst_changes_still_fit_one_message() {
+        let files: Vec<_> = (0..80).map(|i| file(&format!("f{i}"), 400, 900, None)).collect();
+        let view = crate::gitview::GitView { state: "ok", files, more: 5, ..Default::default() };
+        let msg = changes_msg(1, "s", view);
+        let Msg::ChangesResult { files, more, .. } = &msg else { panic!() };
+        assert_eq!((files.len(), *more), (CHANGE_FILES, 55));
+        assert_eq!(files[0].note, "clipped");
+        let total: usize = files.iter().map(|f| f.diff.chars().count()).sum();
+        assert!(total <= CHANGE_CHARS, "{total}");
+        assert!(serde_json::to_vec(&msg).unwrap().len() < 130_000);
+    }
+
+    #[test]
+    fn your_messages_carry_their_time_for_a_newer_app_only() {
+        let entries = vec![Entry::User { text: "go".into(), ts: 1234 }];
+        assert_eq!(entries_from(&entries, 0, 3)[0].ts, 1234);
+        assert_eq!(entries_from(&entries, 0, 2)[0].ts, 0);
+    }
+
+    #[test]
+    fn a_side_chat_opens_unlocked_and_takes_prompts_only_from_a_newer_app() {
+        let mut d = FakeDesk::default();
+        let side = |open| Msg::Side { req: 1, session_id: "s1".into(), open };
+        assert_eq!(run_app(3, side(true), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        match answer(3, side(true), true, &[], &mut d) {
+            Some(Msg::Done { ok: true, session_id: Some(id), .. }) => assert_eq!(id, "side1"),
+            other => panic!("{other:?}"),
+        }
+        assert!(run_app(3, side(false), true, &[], &mut d).0);
+        assert_eq!(d.sides, [("s1".into(), true), ("s1".into(), false)]);
+        // A side chat can't have one of its own: it isn't a listed chat.
+        assert_eq!(run_app(3, Msg::Side { req: 1, session_id: "side1".into(), open: true }, true, &[], &mut d), (false, "That chat is gone.".into()));
+        assert!(run_app(3, prompt("what is x?", "auto", "side1"), true, &[], &mut d).0);
+        assert_eq!(run(prompt("what is x?", "plan", "side1"), true, &[], &mut d), (false, "That chat is gone.".into()));
+    }
+
     fn prompt(text: &str, mode: &str, session: &str) -> Msg {
-        Msg::SendPrompt { req: 1, session_id: session.into(), text: text.into(), mode: mode.into(), model: None, effort: None }
+        Msg::SendPrompt { req: 1, session_id: session.into(), text: text.into(), mode: mode.into(), model: None, effort: None, attachments: vec![] }
     }
 
     #[test]
@@ -410,6 +993,7 @@ mod tests {
             mode: "default".into(),
             model: model.map(String::from),
             effort: effort.map(String::from),
+            attachments: vec![],
         };
         assert_eq!(run(pick(Some("opus"), None), true, &[], &mut d), (false, "That model isn't available any more.".into()));
         assert_eq!(run(pick(Some("sonnet"), Some("max")), true, &[], &mut d), (false, "That model has no such effort.".into()));
@@ -501,17 +1085,17 @@ mod tests {
     #[test]
     fn older_entries_come_a_page_at_a_time() {
         let many: Vec<Entry> = (0..200).map(|i| Entry::Assistant { text: i.to_string(), provider: "c".into() }).collect();
-        let page = entries_before(&many, 140);
+        let page = entries_before(&many, 140, 2);
         assert_eq!((page.len(), page[0].n, page.last().unwrap().n), (TRANSCRIPT_LAST, 80, 139));
-        assert!(entries_before(&many, 0).is_empty());
-        assert_eq!(entries_before(&many, 9_999).last().unwrap().n, 199);
+        assert!(entries_before(&many, 0, 2).is_empty());
+        assert_eq!(entries_before(&many, 9_999, 2).last().unwrap().n, 199);
     }
 
     #[test]
     fn the_longest_entries_still_fit_a_frame() {
         // Four bytes a character, every one at its limit.
         let many: Vec<Entry> = (0..60).map(|_| Entry::Assistant { text: "𝄞".repeat(REPLY_CHARS * 2), provider: "c".into() }).collect();
-        for entries in [entries_from(&many, 0), entries_before(&many, 60)] {
+        for entries in [entries_from(&many, 0, 2), entries_before(&many, 60, 2)] {
             assert!(!entries.is_empty());
             let m = Msg::Earlier { session_id: "s".into(), entries };
             assert!(serde_json::to_vec(&m).unwrap().len() < 250_000);
@@ -560,18 +1144,122 @@ mod tests {
             Entry::ToolResult { tool_use_id: "t".into(), content: "x".repeat(5000), is_error: true },
             Entry::Assistant { text: "All pass.".into(), provider: "claude".into() },
         ];
-        let items = entries_from(&entries, 0);
+        let items = entries_from(&entries, 0, 2);
         let kinds: Vec<&str> = items.iter().map(|e| e.kind.as_str()).collect();
         assert_eq!(kinds, ["you", "tool", "result", "reply"]);
         assert_eq!(items[1].text, "Bash · cargo test");
         assert_eq!(items[1].n, 2);
         assert!(items[2].error && items[2].text.chars().count() <= RESULT_CHARS + 1);
-        assert_eq!(entries_from(&entries, 4).len(), 1);
+        assert_eq!(entries_from(&entries, 4, 2).len(), 1);
         // Long sessions: only the newest, and only what fits in one message.
         let many: Vec<Entry> = (0..500).map(|i| Entry::Assistant { text: format!("{i} {}", "y".repeat(5000)), provider: "c".into() }).collect();
-        let items = entries_from(&many, 0);
+        let items = entries_from(&many, 0, 2);
         assert!(items.len() <= TRANSCRIPT_LAST && !items.is_empty());
         assert_eq!(items.last().unwrap().n, 499);
         assert!(items.iter().map(|e| e.text.len()).sum::<usize>() <= MESSAGE_BYTES);
+    }
+
+    fn route() -> Entry {
+        let decision = serde_json::from_value(json!({
+            "level": "strong", "effort": "high", "model": "claude-opus", "alias": "Opus", "provider": "claude",
+            "free": false, "axes": {}, "why": "a race to track down", "source": "judge", "elapsed_ms": 900, "judge_error": null,
+        }))
+        .unwrap();
+        Entry::Route { decision, account: Some("work".into()) }
+    }
+
+    fn call(id: &str, name: &str, input: serde_json::Value) -> Entry {
+        Entry::ToolUse { id: id.into(), name: name.into(), input, subagent: false }
+    }
+
+    fn back(id: &str, content: &str, is_error: bool) -> Entry {
+        Entry::ToolResult { tool_use_id: id.into(), content: content.into(), is_error }
+    }
+
+    fn done(cost: f64, input: u64, output: u64, account: Option<&str>) -> Entry {
+        Entry::TurnDone { cost_usd: cost, input_tokens: input, output_tokens: output, account: account.map(Into::into) }
+    }
+
+    #[test]
+    fn a_newer_app_also_gets_thinking_the_route_steps_and_usage() {
+        let entries = vec![
+            route(),
+            Entry::Thinking { text: "hmm\nmaybe".into(), provider: "claude".into() },
+            Entry::ToolUse { id: "e".into(), name: "Edit".into(), input: json!({"file_path": "a.ts", "old_string": "a", "new_string": "b\nc\nd\n"}), subagent: true },
+            back("e", "ok", false),
+            Entry::Subagent { model: "haiku".into(), prompt: "find it\nplease".into(), output: "found".into(), ok: false, elapsed_ms: 12_400 },
+            done(0.0412, 12_345, 800, Some("work")),
+        ];
+        let items = entries_from(&entries, 0, 3);
+        let kinds: Vec<&str> = items.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["route", "thinking", "tool", "result", "tool", "done"]);
+        assert_eq!(items[0].text, "Opus · high · work\na race to track down");
+        assert_eq!(items[1].text, "hmm\nmaybe");
+        assert_eq!((items[2].id.as_str(), items[2].added, items[2].removed, items[2].sub), ("e", 3, 1, true));
+        assert_eq!(items[3].id, "e");
+        assert_eq!((items[4].text.as_str(), items[4].id.as_str(), items[4].error), ("Subagent · haiku · 12s · find it", "sub-4", true));
+        assert_eq!(items[5].text, "$0.04 · 12k in · 800 out · work");
+        // Nothing to say about a turn that cost nothing and counted nothing.
+        assert_eq!(entry_item(0, &done(0.0, 0, 0, None), 3).unwrap().text, "");
+        assert_eq!(entry_item(0, &done(0.001, 1_200_000, 5, None), 3).unwrap().text, "<$0.01 · 1.2M in · 5 out");
+        // An app that says 2 gets what it always got.
+        let old = entries_from(&entries, 0, 2);
+        assert_eq!(old.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["tool", "result", "tool", "done"]);
+        assert!(old.iter().all(|e| e.id.is_empty() && e.added == 0 && e.removed == 0 && !e.sub));
+        assert_eq!(old[2].text, "subagent haiku · found");
+        assert_eq!(old[3].text, "");
+    }
+
+    fn detail(entries: &[Entry], n: u64) -> (String, String, String, bool, bool) {
+        match step(Some("s"), "s", entries, n) {
+            Some(Msg::StepDetail { input, diff, output, error, running, .. }) => (input, diff, output, error, running),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_step_opens_only_in_the_watched_chat() {
+        let entries = vec![
+            Entry::User { text: "go".into(), ts: 0 },
+            call("a", "Bash", json!({"command": "cargo test\n--all"})),
+            call("b", "Edit", json!({"file_path": "a.ts", "old_string": "x\ny", "new_string": "z"})),
+            back("b", "edited", false),
+            call("c", "Grep", json!({"pattern": "foo"})),
+            back("c", "boom", true),
+            Entry::Subagent { model: "haiku".into(), prompt: "find it".into(), output: "found".into(), ok: true, elapsed_ms: 1 },
+        ];
+        assert_eq!(step(None, "s", &entries, 1), None);
+        assert_eq!(step(Some("other"), "s", &entries, 1), None);
+        assert_eq!(step(Some("s"), "s", &entries, 0), None);
+        assert_eq!(step(Some("s"), "s", &entries, 99), None);
+        assert_eq!(detail(&entries, 1), ("cargo test\n--all".into(), String::new(), String::new(), false, true));
+        let (input, diff, output, error, running) = detail(&entries, 2);
+        assert!(input.contains("a.ts") && !input.contains("old_string"), "{input}");
+        assert_eq!((diff.as_str(), output.as_str(), error, running), ("- x\n- y\n+ z", "edited", false, false));
+        let (input, diff, output, error, running) = detail(&entries, 4);
+        assert!(input.contains("\"pattern\"") && diff.is_empty(), "{input}");
+        assert_eq!((output.as_str(), error, running), ("boom", true, false));
+        assert_eq!(detail(&entries, 6), ("find it".into(), String::new(), "found".into(), false, false));
+    }
+
+    #[test]
+    fn a_step_is_redacted_and_fits_a_frame() {
+        let secret = "export API_KEY=abcdefgh12345678";
+        let entries = vec![call("a", "Bash", json!({"command": secret})), back("a", secret, false)];
+        let (input, _, output, ..) = detail(&entries, 0);
+        assert!(input.contains("[redacted]") && !input.contains("abcdefgh"), "{input}");
+        assert!(output.contains("[redacted]") && !output.contains("abcdefgh"), "{output}");
+        // The worst there is: every character six bytes as JSON.
+        let bad = "\u{1}".repeat(500_000);
+        let entries = vec![call("w", "Write", json!({"file_path": bad, "content": bad})), back("w", &bad, true)];
+        let sent = serde_json::to_vec(&step(Some("s"), "s", &entries, 0).unwrap()).unwrap();
+        assert!(sent.len() < 130_000, "{}", sent.len());
+        let entries = vec![call("a", "Bash", json!({"command": "dir"})), back("a", "one\r\ntwo", false)];
+        assert_eq!(detail(&entries, 0).2, "one\ntwo");
+        // A long edit stops after 200 lines.
+        let entries = vec![call("w", "Write", json!({"file_path": "a", "content": "l\n".repeat(900)}))];
+        let diff = detail(&entries, 0).1;
+        assert_eq!(diff.lines().count(), 201);
+        assert!(diff.ends_with("\n…"));
     }
 }

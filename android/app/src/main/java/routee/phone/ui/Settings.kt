@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +30,12 @@ interface Host {
     /** The contacts permission was refused for good: only Android's settings can grant it. */
     val contactDenied: Boolean
     fun scan()
+    /** Android's photo picker, then the photos go to the open chat's box. */
+    fun pickPhoto()
+    /** The camera, asking for its permission first. */
+    fun takePhoto()
+    /** Android's file picker. */
+    fun pickFile()
     /** Calls routee, or goes back to the call in progress. */
     fun call()
     fun allow()

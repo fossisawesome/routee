@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
 import android.util.Log
 import uniffi.routee_phone.EntryInfo
 import uniffi.routee_phone.Link
@@ -15,9 +16,40 @@ import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.RingInfo
 import uniffi.routee_phone.SessionInfo
+import routee.phone.logic.newlyReturned
+import routee.phone.logic.parts
+import routee.phone.logic.reasks
+import routee.phone.logic.refusal
 import uniffi.routee_phone.visibleText
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/** A tool step on screen. [id] is its call's, [title] its line in the chat. */
+data class OpenStep(val n: ULong, val id: String, val title: String, val detail: Message.StepDetail?)
+
+/** The folder's changes being looked at; [result] is null until routee answers. */
+data class ChangesView(val sessionId: String, val result: Message.ChangesResult?)
+
+enum class FileState { READING, SENDING, READY, FAILED }
+
+/**
+ * A file for a prompt, in the box of the chat [chat] ("" is the new chat). [id] is routee's name
+ * for it once there; [sent] bytes of [size] have gone.
+ */
+data class Attachment(
+    val key: Long,
+    val chat: String,
+    val name: String,
+    val size: Long,
+    val sent: Long,
+    val state: FileState,
+    val id: String?,
+    val error: String?,
+)
 
 /**
  * The app's one piece of state: the link to routee and the call on it.
@@ -37,7 +69,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 object Phone : LinkListener {
     private const val TAG = "routee"
     /** What this app understands, so routee sends it. */
-    private val APP_FEATURES = 2u
+    private val APP_FEATURES = 3u
     private const val TRANSCRIPT_KEPT = 2000
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
@@ -61,7 +93,7 @@ object Phone : LinkListener {
         private set
     var status: String = "not connected"
         private set
-    var callState = CallState.NONE
+    @Volatile var callState = CallState.NONE
         private set
     var callId: String? = null
         private set
@@ -96,6 +128,43 @@ object Phone : LinkListener {
     var watching: String? = null
         private set
     val transcript = ArrayList<EntryInfo>()
+    /** What routee understands of this app's messages; 0 for a routee too old to say. */
+    var pc = 0
+        private set
+    /** The slash commands routee offers. */
+    var commands: List<String> = emptyList()
+        private set
+    /** The prompts waiting behind the open chat's running turn. */
+    var queue: List<String> = emptyList()
+        private set
+    /** Prompts that came off the queue unrun and aren't in the box yet. */
+    var returned: List<String> = emptyList()
+        private set
+    private var returnedSeen: List<String> = emptyList()
+    /** What a search found, and the words it was for. */
+    var found: List<String> = emptyList()
+        private set
+    var foundFor = ""
+        private set
+    private var searchReq = 0UL
+    /** The tool step being looked at; [OpenStep.detail] is null until routee sends it. */
+    var step: OpenStep? = null
+        private set
+    /** The entries of the watched chat that a rewind can put the files back to as well. */
+    var checkpoints: Set<ULong> = emptySet()
+        private set
+    /** What changed in the watched chat's folder, while it's on screen. */
+    var changes: ChangesView? = null
+        private set
+    private var changesReq = 0UL
+    /** Files waiting for a prompt. Changed on the main thread only. */
+    @Volatile var attachments: List<Attachment> = emptyList()
+        private set
+    private var nextKey = 1L
+    /** The requests that were for an upload, whose answers aren't for the screens. */
+    private val uploadReqs = HashSet<ULong>()
+    private val replies = ConcurrentHashMap<ULong, LinkedBlockingQueue<Message>>()
+    private val uploader = Executors.newSingleThreadExecutor()
     /** There's nothing before the first entry held. */
     var atStart = false
         private set
@@ -116,6 +185,9 @@ object Phone : LinkListener {
 
     private val watchers = CopyOnWriteArraySet<() -> Unit>()
     private var audio: CallAudio? = null
+
+    /** How loud the call is right now, either way. The call screen asks every frame. */
+    fun audioLevel(): Float = audio?.level ?: 0f
     private var tts: TextToSpeech? = null
     /** null while the engine starts, then whether it works. */
     @Volatile private var ttsReady: Boolean? = null
@@ -221,6 +293,8 @@ object Phone : LinkListener {
             pcNew = false
             live = ""
             loadingOlder = false
+            // routee forgets what was uploaded when the link ends.
+            attachments = emptyList()
             if (callState != CallState.NONE) endCall("routee went offline", tellRoutee = false)
             changed()
             LinkService.linkEnded()
@@ -259,6 +333,8 @@ object Phone : LinkListener {
             is Message.Show -> shown = Shown(m.kind, m.title, m.body)
             is Message.Catalog -> {
                 models = m.models
+                commands = m.commands
+                pc = m.pc.toInt()
                 pcNew = true
             }
             is Message.Sessions -> {
@@ -272,6 +348,8 @@ object Phone : LinkListener {
             }
             is Message.Transcript -> if (m.sessionId == watching) {
                 if (m.reset) {
+                    // Entry numbers may mean other things now.
+                    step = null
                     transcript.clear()
                     live = ""
                     atStart = false
@@ -279,6 +357,8 @@ object Phone : LinkListener {
                 }
                 val last = transcript.lastOrNull()?.n
                 transcript.addAll(m.entries.filter { last == null || it.n > last })
+                // The open step got its result: ask again.
+                step?.let { if (reasks(it.id, m.entries)) send(Message.Step(m.sessionId, it.n)) }
                 while (transcript.size > TRANSCRIPT_KEPT) {
                     transcript.removeAt(0)
                     atStart = false
@@ -290,12 +370,29 @@ object Phone : LinkListener {
                 val first = transcript.firstOrNull()?.n
                 transcript.addAll(0, m.entries.filter { first == null || it.n < first })
             }
+            is Message.Queue -> if (m.sessionId == watching) {
+                queue = m.items
+                val back = newlyReturned(returnedSeen, m.returned)
+                returnedSeen = m.returned
+                if (back.isNotEmpty()) returned = returned + back
+            }
+            is Message.Found -> if (m.req == searchReq) found = m.ids
+            is Message.Checkpoints -> if (m.sessionId == watching) checkpoints = m.entries.toSet()
+            is Message.ChangesResult -> if (m.req == changesReq) changes = changes?.copy(result = m)
+            is Message.UploadReady -> replies[m.req]?.offer(m)
+            is Message.StepDetail -> step?.takeIf { m.sessionId == watching && m.n == it.n }?.let {
+                val detail = m.copy(input = visibleText(m.input, false), diff = visibleText(m.diff, false), output = visibleText(m.output, false))
+                step = it.copy(detail = detail)
+            }
             // Only for the chat on screen: a switch can pass one still on the way.
             is Message.Live -> if (m.sessionId == watching) live = m.text
             is Message.ChatReply -> addChat(false, m.text)
             // The desktop's theme: the open screens rebuild in it.
             is Message.Theme -> Palette.apply(m, app)
-            is Message.Done -> {
+            // An upload's answer is for its chip; the screens' own request must not see it.
+            is Message.Done -> if (m.req in uploadReqs) {
+                replies[m.req]?.offer(m)
+            } else {
                 lastDone = m
                 if (!m.ok && m.req == chatReq) addChat(false, m.message)
             }
@@ -303,7 +400,9 @@ object Phone : LinkListener {
             is Message.Dial, is Message.Answer, is Message.LockState, is Message.Seen, is Message.Spoken,
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
             is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat, is Message.Hello,
-            is Message.Older, is Message.Rename, is Message.Delete -> {}
+            is Message.Older, is Message.Rename, is Message.Delete, is Message.Step, is Message.Mark, is Message.Search,
+            is Message.Unqueue, is Message.Side, is Message.Changes, is Message.Rewind, is Message.UploadStart,
+            is Message.UploadChunk, is Message.UploadEnd, is Message.UploadDrop -> {}
         }
         changed()
     }
@@ -418,11 +517,63 @@ object Phone : LinkListener {
     fun watchSession(id: String?) {
         if (id == watching) return
         watching = id
+        step = null
+        checkpoints = emptySet()
+        changes = null
+        resetQueue()
         transcript.clear()
         live = ""
         atStart = false
         loadingOlder = false
         send(Message.Watch(id))
+        changed()
+    }
+
+    private fun resetQueue() {
+        queue = emptyList()
+        returned = emptyList()
+        returnedSeen = emptyList()
+    }
+
+    /** The returned prompts are in the box now. */
+    fun takeReturned(): List<String> {
+        val back = returned
+        returned = emptyList()
+        return back
+    }
+
+    /** Whether routee takes the messages added with the second half of the revamp. */
+    val drives get() = pc >= 3
+
+    fun mark(sessionId: String, pinned: Boolean, archived: Boolean): ULong = request { Message.Mark(it, sessionId, pinned, archived) }
+
+    /** Asks routee which chats hold [query]; [found] answers. */
+    fun search(query: String) {
+        if (!drives || link == null) return
+        searchReq = nextReq++
+        foundFor = query
+        send(Message.Search(searchReq, query))
+    }
+
+    fun unqueue(index: Int) {
+        val id = watching ?: return
+        send(Message.Unqueue(nextReq++, id, index.toUInt()))
+    }
+
+    fun side(sessionId: String, open: Boolean): ULong = request { Message.Side(it, sessionId, open) }
+
+    /** Opens a tool step of the watched chat. Only entries with an id can be asked for. */
+    fun openStep(n: ULong) {
+        val id = watching ?: return
+        val entry = transcript.firstOrNull { it.n == n && it.id.isNotEmpty() } ?: return
+        if (link == null) return
+        step = OpenStep(n, entry.id, entry.text, null)
+        send(Message.Step(id, n))
+        changed()
+    }
+
+    fun closeStep() {
+        step = null
         changed()
     }
 
@@ -450,6 +601,14 @@ object Phone : LinkListener {
         models = emptyList()
         pcNew = false
         watching = null
+        step = null
+        checkpoints = emptySet()
+        changes = null
+        attachments = emptyList()
+        resetQueue()
+        pc = 0
+        commands = emptyList()
+        found = emptyList()
         transcript.clear()
         live = ""
         chat.clear()
@@ -466,8 +625,163 @@ object Phone : LinkListener {
     }
 
     /** [model] and [effort] from [models]; null lets routee route. */
-    fun sendPrompt(sessionId: String, text: String, mode: String, model: String? = null, effort: String? = null): ULong =
-        request { Message.SendPrompt(it, sessionId, text, mode, model, effort) }
+    fun sendPrompt(
+        sessionId: String,
+        text: String,
+        mode: String,
+        model: String? = null,
+        effort: String? = null,
+        files: List<String> = emptyList(),
+    ): ULong = request { Message.SendPrompt(it, sessionId, text, mode, model, effort, files) }
+
+    // ---------- rewind, changes and files (routee level 4) ----------
+
+    /** Whether routee takes rewinds, folder changes and files with a prompt. */
+    val files get() = pc >= 4
+
+    /** Takes the open chat back to before its message [entry], made at [ts]. */
+    fun rewind(sessionId: String, entry: ULong, ts: Long, conversation: Boolean, code: Boolean): ULong =
+        request { Message.Rewind(it, sessionId, entry, ts, conversation, code) }
+
+    fun openChanges(sessionId: String) {
+        if (link == null) return
+        changesReq = nextReq++
+        changes = ChangesView(sessionId, null)
+        send(Message.Changes(changesReq, sessionId))
+        changed()
+    }
+
+    fun closeChanges() {
+        changes = null
+        changesReq = 0UL
+        changed()
+    }
+
+    /** A file in [chat]'s box is being read or made smaller; [sendFile] follows. Main thread. */
+    fun beginFile(chat: String, name: String): Long {
+        val key = nextKey++
+        attachments = attachments + Attachment(key, chat, name, 0, 0, FileState.READING, null, null)
+        changed()
+        return key
+    }
+
+    private fun mutateFile(key: Long, f: (Attachment) -> Attachment) {
+        attachments = attachments.map { if (it.key == key) f(it) else it }
+        changed()
+    }
+
+    fun failFile(key: Long, why: String) = mutateFile(key) { it.copy(state = FileState.FAILED, error = why) }
+
+    /** Sends [bytes] as [name] for the file [key]; its chip shows how far it got. Main thread. */
+    fun sendFile(key: Long, name: String, bytes: ByteArray) {
+        if (attachments.none { it.key == key }) return
+        val held = attachments.filter { it.key != key && it.state != FileState.FAILED }.map { it.size }
+        val why = when {
+            link == null -> "Connect to your PC first."
+            !isUnlocked() -> "Unlock your phone first."
+            else -> refusal(name, bytes.size.toLong(), held)
+        }
+        if (why != null) {
+            failFile(key, why)
+            return
+        }
+        val req = nextReq++
+        uploadReqs.add(req)
+        replies[req] = LinkedBlockingQueue()
+        mutateFile(key) { it.copy(name = name, size = bytes.size.toLong(), state = FileState.SENDING) }
+        uploader.execute { transfer(key, req, name, bytes) }
+    }
+
+    /** The parts of one file, one after the other. Off the main thread. */
+    private fun transfer(key: Long, req: ULong, name: String, bytes: ByteArray) {
+        val q = replies[req] ?: return
+        var held: String? = null
+        fun gone() = attachments.none { it.key == key }
+        fun fail(why: String) {
+            // routee drops a file it refused, and ignores a drop for one it doesn't have.
+            held?.let { send(Message.UploadDrop(it)) }
+            main.post { failFile(key, why) }
+        }
+        /** Files wait while a call is on. False when the file or the link went meanwhile. */
+        fun clear(): Boolean {
+            var waited = false
+            while (callState != CallState.NONE && !gone() && link != null) {
+                waited = true
+                Thread.sleep(500)
+            }
+            if (waited) reportLock()
+            return !gone() && link != null
+        }
+        try {
+            if (!clear()) {
+                if (!gone()) fail("routee went offline.")
+                return
+            }
+            reportLock()
+            send(Message.UploadStart(req, name, bytes.size.toULong()))
+            val first = q.poll(20, TimeUnit.SECONDS)
+            val id = when (first) {
+                is Message.UploadReady -> first.id
+                is Message.Done -> return fail(first.message)
+                else -> return fail("routee didn't answer.")
+            }
+            held = id
+            main.post { mutateFile(key) { it.copy(id = id) } }
+            var sent = 0L
+            for (r in parts(bytes.size)) {
+                if (gone()) {
+                    send(Message.UploadDrop(id))
+                    return
+                }
+                if (!clear()) {
+                    if (link != null) send(Message.UploadDrop(id)) else fail("routee went offline.")
+                    return
+                }
+                // A part routee refused ends the file; one it took gets no answer.
+                (q.poll() as? Message.Done)?.let { return fail(it.message) }
+                val length = r.last - r.first + 1
+                send(Message.UploadChunk(req, id, Base64.encodeToString(bytes, r.first, length, Base64.NO_WRAP)))
+                sent += length
+                val now = sent
+                main.post { mutateFile(key) { it.copy(sent = now) } }
+            }
+            send(Message.UploadEnd(req, id))
+            val end = q.poll(60, TimeUnit.SECONDS)
+            when {
+                end !is Message.Done -> fail("routee didn't answer.")
+                !end.ok -> fail(end.message)
+                gone() -> send(Message.UploadDrop(id))
+                else -> main.post { mutateFile(key) { it.copy(state = FileState.READY, sent = it.size) } }
+            }
+        } finally {
+            replies.remove(req)
+        }
+    }
+
+    /** Takes a file out of the box; routee drops what it holds. */
+    fun removeFile(key: Long) {
+        val f = attachments.firstOrNull { it.key == key } ?: return
+        attachments = attachments - f
+        // One still on its way is dropped by [transfer] when it sees it's gone. A failed one
+        // may still hold a place on the PC, which ignores a drop for what it already dropped.
+        if (f.state != FileState.SENDING && f.state != FileState.READING) f.id?.let { send(Message.UploadDrop(it)) }
+        changed()
+    }
+
+    /** routee's names for the files ready in [chat]'s box. */
+    fun readyFiles(chat: String) = attachments.filter { it.chat == chat && it.state == FileState.READY }.mapNotNull { it.id }
+
+    /** The files of [chat] went with a prompt: routee has them, so the chips go. */
+    fun sentFiles(chat: String) {
+        attachments = attachments.filter { it.chat != chat }
+        changed()
+    }
+
+    /** A new chat was made: the files picked for it are its files. */
+    fun moveFiles(from: String, to: String) {
+        attachments = attachments.map { if (it.chat == from) it.copy(chat = to) else it }
+        changed()
+    }
 
     fun stopTurn(sessionId: String): ULong = request { Message.StopTurn(it, sessionId) }
 

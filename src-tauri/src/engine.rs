@@ -999,6 +999,11 @@ impl Engine {
         }
     }
 
+    /// The same, to look at: the window still gets them.
+    pub fn peek_returned(&self, session_id: &str) -> Vec<String> {
+        self.returned.lock().unwrap().get(session_id).cloned().unwrap_or_default()
+    }
+
     /// The prompts handed back from a session's queue; taking them clears them.
     pub fn take_returned(&self, session_id: &str) -> Vec<String> {
         let back = self.returned.lock().unwrap().remove(session_id).unwrap_or_default();

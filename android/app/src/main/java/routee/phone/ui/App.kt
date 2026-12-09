@@ -2,34 +2,44 @@ package routee.phone.ui
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.rotate
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDrawerState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,21 +47,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import routee.phone.Notifier
+import routee.phone.OpenStep
+import routee.phone.Attachment
+import routee.phone.ChangesView
 import routee.phone.Phone
 import routee.phone.SecureStore
 import routee.phone.logic.needsYou
+import routee.phone.logic.sections
 import routee.phone.logic.projects
 import uniffi.routee_phone.EntryInfo
 import uniffi.routee_phone.Message
@@ -76,6 +93,19 @@ data class UiState(
     val transcript: List<EntryInfo>,
     val atStart: Boolean,
     val live: String,
+    val step: OpenStep?,
+    /** routee takes queueing, pinning, searching and side chats. */
+    val drives: Boolean,
+    val commands: List<String>,
+    val queue: List<String>,
+    val returned: List<String>,
+    val found: List<String>,
+    val foundFor: String,
+    /** routee takes files with a prompt, rewinds and shows a folder's changes. */
+    val files: Boolean,
+    val attachments: List<Attachment>,
+    val checkpoints: Set<ULong>,
+    val changes: ChangesView?,
     val chat: List<Pair<Boolean, String>>,
     val done: Message.Done?,
 )
@@ -83,7 +113,9 @@ data class UiState(
 private fun snapshot() = UiState(
     Phone.link != null, Phone.status, Phone.isUnlocked(), Phone.pcNew, Phone.callState != Phone.CallState.NONE, Phone.listed,
     Phone.sessions, Phone.folders, Phone.pending, Phone.pendingSeen.toSet(), Phone.models, Phone.watching,
-    Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.chat.toList(), Phone.lastDone,
+    Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.step,
+    Phone.drives, Phone.commands, Phone.queue, Phone.returned, Phone.found, Phone.foundFor,
+    Phone.files, Phone.attachments, Phone.checkpoints, Phone.changes, Phone.chat.toList(), Phone.lastDone,
 )
 
 @Composable
@@ -107,6 +139,11 @@ object Nav {
     /** The open chat; null is a new one. */
     var chat by mutableStateOf<String?>(null)
         private set
+    /** When the open chat is a side chat: the chat it sits beside. */
+    var side by mutableStateOf<String?>(null)
+        private set
+    /** A side chat asked for: the request, and the chat it is beside. */
+    var pendingSide: Pair<ULong, String>? = null
     /** The open chat came from last time and may be gone. */
     var unchecked = false
     private var restored = false
@@ -118,7 +155,17 @@ object Nav {
         unchecked = chat != null
     }
 
+    /** A side chat isn't remembered: they're gone at the next start. */
+    fun openSide(sideId: String, parent: String) {
+        chat = sideId
+        side = parent
+        unchecked = false
+        route = Route.CHAT
+        Phone.watchSession(sideId)
+    }
+
     fun open(context: Context, id: String?) {
+        side = null
         chat = id
         unchecked = false
         route = Route.CHAT
@@ -129,7 +176,7 @@ object Nav {
 }
 
 /** A send on its way: the box keeps its text until routee takes it. */
-data class Sending(val key: String, val req: ULong, val creating: Boolean, val text: String)
+data class Sending(val key: String, val req: ULong, val creating: Boolean, val text: String, val files: Boolean = false)
 
 /** What's typed and picked, kept apart for each chat (the key "" is the new one). */
 object Composer {
@@ -151,8 +198,11 @@ object Composer {
     }
 
     fun send(id: String, key: String, text: String) {
-        val req = Phone.sendPrompt(id, text, modes[key] ?: "default", models[key], efforts[key])
-        sending = Sending(key, req, creating = false, text = text)
+        val files = Phone.readyFiles(key)
+        // Only files: the prompt says what to do with them.
+        val prompt = text.ifBlank { if (files.size == 1) "Look at the attached file." else "Look at the attached files." }
+        val req = Phone.sendPrompt(id, prompt, modes[key] ?: "default", models[key], efforts[key], files)
+        sending = Sending(key, req, creating = false, text = text, files = files.isNotEmpty())
     }
 }
 
@@ -161,6 +211,13 @@ object Composer {
 private fun FollowSends(state: UiState) {
     val context = LocalContext.current
     LaunchedEffect(state.done, state.connected) {
+        val asked = Nav.pendingSide
+        val answer = state.done
+        if (asked != null && answer != null && answer.req == asked.first) {
+            Nav.pendingSide = null
+            val sideId = answer.sessionId
+            if (answer.ok && sideId != null) Nav.openSide(sideId, asked.second)
+        }
         val s = Composer.sending ?: return@LaunchedEffect
         val done = state.done
         if (!state.connected || (done != null && done.req > s.req)) {
@@ -177,10 +234,13 @@ private fun FollowSends(state: UiState) {
                 map.remove(s.key)?.let { map[id] = it }
             }
             Composer.folder = null
+            Phone.moveFiles(s.key, id)
             Nav.open(context, id)
             Composer.send(id, id, s.text)
-        } else if (Composer.drafts[s.key]?.trim() == s.text) {
-            Composer.drafts.remove(s.key)
+        } else {
+            if (Composer.drafts[s.key]?.trim() == s.text) Composer.drafts.remove(s.key)
+            // routee has the files now and drops them after the turn.
+            if (s.files) Phone.sentFiles(s.key)
         }
     }
 }
@@ -205,9 +265,9 @@ private fun DropMissingChat(state: UiState) {
 @Composable
 fun App(saved: SecureStore.Saved?, host: Host) {
     RouteeTheme {
-        Surface(Modifier.fillMaxSize()) {
+        SheetHost {
             if (saved == null) {
-                Box(Modifier.safeDrawingPadding()) { Setup(host) }
+                Box(Modifier.fillMaxSize().safeDrawingPadding()) { Setup(host) }
             } else {
                 Paired(saved, host)
             }
@@ -218,35 +278,40 @@ fun App(saved: SecureStore.Saved?, host: Host) {
 @Composable
 private fun Paired(saved: SecureStore.Saved, host: Host) {
     val state = phoneState()
-    val drawer = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
+    val handle = rememberDrawerHandle()
+    val chats = rememberLazyListState()
     val focus = LocalFocusManager.current
     FollowSends(state)
     DropMissingChat(state)
 
-    val close: () -> Unit = { scope.launch { drawer.close() } }
     val menu: () -> Unit = {
         focus.clearFocus()
-        scope.launch { drawer.open() }
+        handle.open()
     }
-    BackHandler(enabled = drawer.isOpen || Nav.route != Route.CHAT) {
-        if (drawer.isOpen) close() else Nav.route = Route.CHAT
-    }
+    // Before the drawer, so an open drawer takes the back gesture first.
+    BackHandler(enabled = Nav.route != Route.CHAT) { Nav.route = Route.CHAT }
 
-    ModalNavigationDrawer(
-        drawerState = drawer,
-        drawerContent = {
-            ModalDrawerSheet(Modifier.width(300.dp), drawerContainerColor = LocalColors.current.surface) {
-                Drawer(state, close)
-            }
-        },
-    ) {
+    PushDrawer(handle, drawer = { Drawer(state, chats) { handle.close() } }) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            if (!state.connected) Offline(state.status)
-            when (Nav.route) {
-                Route.CHAT -> ChatScreen(state, host, menu)
-                Route.ASSISTANT -> AssistantScreen(state, host, menu)
-                Route.SETTINGS -> SettingsScreen(saved, state, host, menu)
+            AnimatedVisibility(!state.connected, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Offline(state.status)
+            }
+            AnimatedContent(
+                Nav.route,
+                Modifier.weight(1f),
+                transitionSpec = {
+                    val way = if (targetState == Route.CHAT) -1 else 1
+                    (slideInHorizontally { way * it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { -way * it / 4 } + fadeOut())
+                },
+                label = "screen",
+            ) { route ->
+                Column(Modifier.fillMaxSize()) {
+                    when (route) {
+                        Route.CHAT -> ChatScreen(state, host, menu)
+                        Route.ASSISTANT -> AssistantScreen(state, host, menu)
+                        Route.SETTINGS -> SettingsScreen(saved, state, host, menu)
+                    }
+                }
             }
         }
     }
@@ -254,26 +319,40 @@ private fun Paired(saved: SecureStore.Saved, host: Host) {
 
 @Composable
 private fun Offline(status: String) {
-    Text(
-        status.replaceFirstChar { it.uppercase() },
+    Row(
         Modifier.fillMaxWidth().background(LocalColors.current.fill).padding(horizontal = 16.dp, vertical = 6.dp),
-        fontSize = 13.sp,
-        color = LocalColors.current.dim,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Dots(12.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(
+            status.replaceFirstChar { it.uppercase() },
+            fontSize = 13.sp, color = LocalColors.current.dim, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 // ---------- the drawer ----------
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Drawer(state: UiState, close: () -> Unit) {
+private fun Drawer(state: UiState, list: LazyListState, close: () -> Unit) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val c = LocalColors.current
     var query by remember { mutableStateOf("") }
     var held by remember { mutableStateOf<SessionInfo?>(null) }
-    val waiting = needsYou(state.sessions, state.pending)
+    var holding by remember { mutableStateOf(false) }
+    val waiting = needsYou(state.sessions.filter { !it.archived }, state.pending)
+    val parts = sections(state.sessions, query, if (state.foundFor.trim() == query.trim()) state.found else emptyList())
+    var showArchived by remember { mutableStateOf(false) }
+    // Ask routee what the chats say, once typing stops.
+    LaunchedEffect(query) {
+        if (state.drives && query.trim().length >= 2) {
+            delay(300)
+            Phone.search(query.trim())
+        }
+    }
     val open: (String?) -> Unit = {
         Nav.open(context, it)
         query = ""
@@ -281,7 +360,7 @@ private fun Drawer(state: UiState, close: () -> Unit) {
     }
 
     @Composable
-    fun chatRow(s: SessionInfo) {
+    fun chatRow(s: SessionInfo, modifier: Modifier) {
         val note = when {
             s.status == "waiting" -> "needs you" to c.accent
             s.status == "question" -> "question" to c.accent
@@ -289,112 +368,172 @@ private fun Drawer(state: UiState, close: () -> Unit) {
             s.status == "error" -> "failed" to c.err
             else -> age(s.updated) to c.dim
         }
+        val current = Nav.route == Route.CHAT && s.id == Nav.chat
+        val fill by animateColorAsState(if (current) c.fill else Color.Transparent, label = "row")
         Row(
-            Modifier
+            modifier
                 .fillMaxWidth()
-                .background(if (Nav.route == Route.CHAT && s.id == Nav.chat) c.fill else c.surface)
-                .combinedClickable(onLongClick = { if (state.pcNew) held = s }, onClick = { open(s.id) })
-                .heightIn(min = 46.dp)
-                .padding(start = 24.dp, end = 16.dp),
+                .padding(horizontal = 8.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(fill)
+                .combinedClickable(
+                    onLongClick = {
+                        if (state.pcNew) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            held = s
+                            holding = true
+                        }
+                    },
+                    onClick = { open(s.id) },
+                )
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(s.title.ifBlank { "Chat" }, Modifier.weight(1f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.width(8.dp))
+            if (s.busy && s.status != "waiting") {
+                Dots(12.dp)
+                Spacer(Modifier.width(6.dp))
+            }
             Text(note.first, fontSize = 12.sp, color = note.second, maxLines = 1)
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        DrawerRow(Icons.plus, "New chat") { open(null) }
-        OutlinedTextField(
-            query, { query = it },
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            placeholder = { Text("Search") },
-            leadingIcon = { Icon(Icons.search, null, Modifier.size(18.dp)) },
-            singleLine = true,
-        )
-        LazyColumn(Modifier.weight(1f)) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Field(query, { query = it }, "Search chats", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), Icons.search)
+        DrawerRow(Icons.plus, "New chat", Modifier.fillMaxWidth()) { open(null) }
+        LazyColumn(Modifier.weight(1f), state = list) {
             if (waiting.isNotEmpty() && query.isBlank()) {
-                item { Heading("Needs you (${waiting.size})") }
-                items(waiting, key = { "w-${it.id}" }) { chatRow(it) }
+                item(key = "needs") { Heading("Needs you (${waiting.size})") }
+                items(waiting, key = { "w-${it.id}" }) { chatRow(it, Modifier.animateItem()) }
             }
-            for ((name, chats) in projects(state.sessions, query)) {
+            if (parts.pinned.isNotEmpty()) {
+                item(key = "pinned") { Heading("Pinned") }
+                items(parts.pinned, key = { "k-${it.id}" }) { chatRow(it, Modifier.animateItem()) }
+            }
+            for ((name, found) in parts.projects) {
                 item(key = "p-$name") { Heading(name) }
-                items(chats, key = { it.id }) { chatRow(it) }
+                items(found, key = { it.id }) { chatRow(it, Modifier.animateItem()) }
+            }
+            if (parts.inside.isNotEmpty()) {
+                item(key = "inside") { Heading("In chats") }
+                items(parts.inside, key = { "i-${it.id}" }) { chatRow(it, Modifier.animateItem()) }
+            }
+            if (parts.archived.isNotEmpty()) {
+                val open = showArchived || query.isNotBlank()
+                item(key = "archived") { FoldHeading("Archived (${parts.archived.size})", open) { showArchived = !showArchived } }
+                if (open) items(parts.archived, key = { "z-${it.id}" }) { chatRow(it, Modifier.animateItem()) }
             }
             if (state.sessions.isEmpty()) {
                 item {
                     Text(
                         if (state.listed) "No chats yet" else "Waiting for your PC",
-                        Modifier.padding(16.dp), color = c.dim, fontSize = 14.sp,
+                        Modifier.padding(20.dp), color = c.dim, fontSize = 14.sp,
                     )
                 }
             }
         }
-        HorizontalDivider()
-        DrawerRow(Icons.chat, "Assistant") {
-            Nav.route = Route.ASSISTANT
-            close()
-        }
-        DrawerRow(Icons.settings, "Settings") {
-            Nav.route = Route.SETTINGS
-            close()
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.border))
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            DrawerRow(Icons.chat, "Assistant", Modifier.weight(1f)) {
+                Nav.route = Route.ASSISTANT
+                close()
+            }
+            DrawerRow(Icons.settings, "Settings", Modifier.weight(1f)) {
+                Nav.route = Route.SETTINGS
+                close()
+            }
         }
     }
 
-    held?.let { ChatMenu(it) { held = null } }
+    ChatMenu(held, holding, state) { holding = false }
 }
 
 @Composable
-private fun DrawerRow(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun DrawerRow(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 52.dp).padding(horizontal = 16.dp),
+        modifier
+            .press(source, 0.97f)
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(source, LocalIndication.current, role = Role.Button, onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(20.dp))
         Spacer(Modifier.width(14.dp))
-        Text(label, fontSize = 15.sp)
+        Text(label, fontSize = 15.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun FoldHeading(text: String, open: Boolean, toggle: () -> Unit) {
+    val turn by animateFloatAsState(if (open) 90f else 0f, label = "chevron")
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle).heightIn(min = 48.dp).padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, Modifier.weight(1f), fontSize = 12.sp, color = LocalColors.current.dim, maxLines = 1)
+        Icon(Icons.chevron, null, Modifier.size(16.dp).rotate(turn), tint = LocalColors.current.dim)
     }
 }
 
 @Composable
 private fun Heading(text: String) {
     Text(
-        text, Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp, end = 16.dp),
+        text, Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp, end = 20.dp),
         fontSize = 12.sp, color = LocalColors.current.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
 }
 
 /** Rename or delete, after a long press. Delete asks first. */
 @Composable
-private fun ChatMenu(chat: SessionInfo, close: () -> Unit) {
-    var title by remember { mutableStateOf(chat.title) }
+private fun ChatMenu(chat: SessionInfo?, visible: Boolean, state: UiState, close: () -> Unit) {
+    var title by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text(if (deleting) "Delete this chat?" else "Chat") },
-        text = {
+    // Fresh each time it opens.
+    LaunchedEffect(visible, chat?.id) {
+        if (visible) {
+            title = chat?.title ?: ""
+            deleting = false
+        }
+    }
+    Sheet(visible, close, if (deleting) "Delete this chat?" else "Chat") {
+        Column(
+            Modifier.fillMaxWidth().animateContentSize().padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             if (deleting) {
-                Text("\"${chat.title}\" and its transcript are removed from your PC.")
-            } else {
-                OutlinedTextField(title, { title = it.take(120) }, label = { Text("Name") }, singleLine = true)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                if (deleting) Phone.delete(chat.id) else if (title.isNotBlank()) Phone.rename(chat.id, title.trim())
-                close()
-            }) { Text(if (deleting) "Delete" else "Rename") }
-        },
-        dismissButton = {
-            Row {
-                if (!deleting) {
-                    TextButton(onClick = { deleting = true }) { Text("Delete", color = LocalColors.current.err) }
+                Text("\"${chat?.title}\" and its transcript are removed from your PC.", fontSize = 15.sp)
+                Pill("Delete", Modifier.fillMaxWidth(), Kind.END) {
+                    chat?.let { Phone.delete(it.id) }
+                    close()
                 }
-                TextButton(onClick = close) { Text("Cancel") }
+                Pill("Cancel", Modifier.fillMaxWidth()) { deleting = false }
+            } else {
+                Field(title, { title = it.take(120) }, "Name", Modifier.fillMaxWidth(), Icons.pencil)
+                Pill("Rename", Modifier.fillMaxWidth(), Kind.SOLID, enabled = title.isNotBlank()) {
+                    chat?.let { Phone.rename(it.id, title.trim()) }
+                    close()
+                }
+                if (state.drives && chat != null) {
+                    Pill(if (chat.pinned) "Unpin" else "Pin", Modifier.fillMaxWidth(), enabled = state.unlocked && !chat.archived) {
+                        Phone.mark(chat.id, !chat.pinned, false)
+                        close()
+                    }
+                    Pill(if (chat.archived) "Move back" else "Put away", Modifier.fillMaxWidth(), enabled = state.unlocked) {
+                        Phone.mark(chat.id, false, !chat.archived)
+                        close()
+                    }
+                    if (!state.unlocked) Text("Unlock your phone to pin or put away.", fontSize = 13.sp, color = LocalColors.current.dim)
+                }
+                Pill("Delete", Modifier.fillMaxWidth(), Kind.DANGER) { deleting = true }
             }
-        },
-    )
+        }
+    }
 }
 
 private fun age(updated: Long): String {

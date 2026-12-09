@@ -56,7 +56,7 @@ pub enum ShowKind {
 }
 
 /// One session, for the app's sessions list.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionItem {
     pub id: String,
     pub title: String,
@@ -76,6 +76,27 @@ pub struct SessionItem {
     /// "running", "waiting" (an approval), "question", "error" or "".
     #[serde(default)]
     pub status: String,
+    // The rest only for an app that says 3.
+    /// Kept at the top of the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// Put away. Only an app that says 3 is sent these.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+}
+
+/// One file of a chat's folder that differs from the remote, for the app's changes sheet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeItem {
+    pub path: String,
+    /// "modified", "new", "deleted" or "renamed".
+    pub kind: String,
+    pub add: u32,
+    pub del: u32,
+    /// Why contents are missing or cut: "binary", "large", "link", "unread" or "clipped".
+    pub note: String,
+    /// Changed lines as `+ text` and `- text`, places in the file apart by a line of `…`.
+    pub diff: String,
 }
 
 /// One model the app may pick, with the efforts it takes (lowest first).
@@ -101,15 +122,57 @@ pub struct PendingItem {
     pub flags: Vec<Flag>,
 }
 
+/// Most bytes of a file in one [`Msg::UploadChunk`]: about 64 KiB as base64, well under a frame.
+pub const UPLOAD_CHUNK: usize = 48 * 1024;
+
+pub fn b64_encode(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// The bytes of a chunk, or None for text that isn't base64 or holds more than a chunk.
+pub fn b64_decode(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    if text.len() > UPLOAD_CHUNK / 3 * 4 + 4 {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD.decode(text).ok().filter(|b| b.len() <= UPLOAD_CHUNK)
+}
+
 /// One entry of a session's transcript, made for a small screen.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryItem {
     /// Its place in the session, so appends can't repeat or skip.
     pub n: u64,
-    /// "you", "reply", "tool", "result", "notice" or "done".
+    /// "you", "reply", "tool", "result", "notice" or "done"; for an app that says 3, also
+    /// "thinking" and "route".
     pub kind: String,
     pub text: String,
     pub error: bool,
+    // The rest only for an app that says 3, and left out when empty.
+    /// A tool call and its result share one. A tool entry that has it can be opened
+    /// ([`Msg::Step`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Lines a file edit adds and removes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub added: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub removed: u32,
+    /// A call made inside a subagent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sub: bool,
+    /// When a `you` entry was sent (unix seconds), which a rewind names.
+    #[serde(default, skip_serializing_if = "is_zero_time")]
+    pub ts: i64,
+}
+
+fn is_zero_time(n: &i64) -> bool {
+    *n == 0
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -160,7 +223,16 @@ pub enum Msg {
     /// first release (`Catalog` on) only to an app that says 2 or more.
     Hello { app: u32 },
     /// routee → phone: the models turned on, sent with the lists.
-    Catalog { models: Vec<ModelItem> },
+    /// `commands`: the slash commands the app may offer, each starting with `/`.
+    Catalog {
+        models: Vec<ModelItem>,
+        #[serde(default)]
+        commands: Vec<String>,
+        /// What routee understands of the app's messages (3: queue, mark, search, side chats).
+        /// 0 from a routee too old to say.
+        #[serde(default)]
+        pc: u32,
+    },
     /// phone → routee: the app is open (`on`) and wants [`Msg::Sessions`] and [`Msg::Pending`]
     /// as they change, or is going to the background.
     Subscribe { on: bool },
@@ -180,6 +252,50 @@ pub enum Msg {
     /// routee → phone: the end of the watched session's reply that is still being written; the
     /// whole of it each time, empty once its entry has arrived.
     Live { session_id: String, text: String },
+    /// phone → routee: pin or put away a chat. Needs the phone unlocked.
+    Mark { req: u64, session_id: String, pinned: bool, archived: bool },
+    /// phone → routee: the chats whose prompts or replies hold `query`.
+    Search { req: u64, query: String },
+    /// routee → phone: the answer, best first.
+    Found { req: u64, ids: Vec<String> },
+    /// routee → phone: what waits behind the running turn of the watched chat, and prompts
+    /// that were taken off the queue unrun.
+    Queue { session_id: String, items: Vec<String>, returned: Vec<String> },
+    /// phone → routee: take the queued prompt at `index` off. Needs no unlock.
+    Unqueue { req: u64, session_id: String, index: u32 },
+    /// phone → routee: open the read-only side chat of a chat (the answer names it), or clear it.
+    /// Needs the phone unlocked.
+    Side { req: u64, session_id: String, open: bool },
+    /// phone → routee: what differs from the remote in a chat's folder. Read only, and only
+    /// where the desktop would look (a trusted folder).
+    Changes { req: u64, session_id: String },
+    /// routee → phone: the answer. `state`: "ok", "gone", "no_folder", "untrusted",
+    /// "untrusted_repo", "no_git", "not_repo" or "error"; `base`: what it is compared with.
+    ChangesResult { req: u64, session_id: String, state: String, message: String, base: String, files: Vec<ChangeItem>, more: u32 },
+    /// routee → phone: the prompts of the watched chat whose files can be rewound too (a
+    /// checkpoint exists and the folder is trusted).
+    Checkpoints { session_id: String, entries: Vec<u64> },
+    /// phone → routee: rewind a chat to before the prompt at `entry`, sent at `ts`: its
+    /// conversation, its files, or both. Needs the phone unlocked.
+    Rewind { req: u64, session_id: String, entry: u64, ts: i64, conversation: bool, code: bool },
+    /// phone → routee: a file to send with a prompt is coming: its name (only its last part is
+    /// used) and size in bytes. Needs the phone unlocked and no call. Answered by
+    /// [`Msg::UploadReady`], or `Done` when refused.
+    UploadStart { req: u64, name: String, size: u64 },
+    /// routee → phone: send the file's bytes in [`Msg::UploadChunk`]s under this id.
+    UploadReady { req: u64, id: String },
+    /// phone → routee: the next bytes (at most [`UPLOAD_CHUNK`]), base64. A failure is answered
+    /// by `Done` with the request of `UploadStart`.
+    UploadChunk { req: u64, id: String, data: String },
+    /// phone → routee: that was all of it. Answered by `Done`; the id then goes in `SendPrompt`.
+    UploadEnd { req: u64, id: String },
+    /// phone → routee: forget an upload (and delete it).
+    UploadDrop { id: String },
+    /// phone → routee: the tool step at entry `n` of the watched session.
+    Step { session_id: String, n: u64 },
+    /// routee → phone: its input, the change it makes (lines starting `-` or `+`) and what came
+    /// back, each clipped. `running`: no result yet.
+    StepDetail { session_id: String, n: u64, input: String, diff: String, output: String, error: bool, running: bool },
     /// routee → phone: something to put in a notification. Never rings and never answers.
     Notify { reason: RingReason, session_id: String, title: String },
     /// routee → phone: that session's notification is out of date.
@@ -196,6 +312,9 @@ pub enum Msg {
         model: Option<String>,
         #[serde(default)]
         effort: Option<String>,
+        /// Ids of finished uploads to send with it ([`Msg::UploadStart`]).
+        #[serde(default)]
+        attachments: Vec<String>,
     },
     /// phone → routee: stop a session's running turn.
     StopTurn { req: u64, session_id: String },
@@ -269,12 +388,45 @@ mod tests {
         assert_eq!((s.project.as_str(), s.status.as_str()), ("", ""));
     }
 
+    #[test]
+    fn a_plain_entry_is_sent_as_before_and_steps_round_trip() {
+        let e = EntryItem { n: 1, kind: "you".into(), text: "hi".into(), ..Default::default() };
+        let j = r#"{"n":1,"kind":"you","text":"hi","error":false}"#;
+        assert_eq!(serde_json::to_string(&e).unwrap(), j);
+        assert_eq!(serde_json::from_str::<EntryItem>(j).unwrap(), e);
+        for m in [
+            Msg::Step { session_id: "s".into(), n: 3 },
+            Msg::Checkpoints { session_id: "s".into(), entries: vec![2, 5] },
+            Msg::UploadStart { req: 1, name: "a.png".into(), size: 9 },
+            Msg::UploadReady { req: 1, id: "ab".into() },
+            Msg::UploadChunk { req: 1, id: "ab".into(), data: b64_encode(b"hi") },
+            Msg::UploadEnd { req: 1, id: "ab".into() },
+            Msg::UploadDrop { id: "ab".into() },
+            Msg::Changes { req: 2, session_id: "s".into() },
+            Msg::ChangesResult { req: 2, session_id: "s".into(), state: "ok".into(), message: String::new(), base: "origin/main".into(), files: vec![ChangeItem { path: "a".into(), kind: "new".into(), add: 1, del: 0, note: String::new(), diff: "+ x".into() }], more: 0 },
+            Msg::Rewind { req: 1, session_id: "s".into(), entry: 2, ts: 99, conversation: true, code: false },
+            Msg::StepDetail { session_id: "s".into(), n: 3, input: "ls".into(), diff: String::new(), output: "a".into(), error: false, running: true },
+        ] {
+            assert_eq!(serde_json::from_str::<Msg>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
+        }
+    }
+
     fn theme() -> Msg {
         Msg::Theme {
             name: "nothing".into(), bg: "#000000".into(), surface: "#111111".into(), border: "#222222".into(),
             fg: "#ffffff".into(), dim: "#8a8a8a".into(), accent: "#d71921".into(), accent2: "#ffffff".into(),
             ok: "#4caf50".into(), warn: "#f5a623".into(), err: "#d71921".into(),
         }
+    }
+
+    #[test]
+    fn upload_chunks_decode_only_when_whole_and_small() {
+        let bytes = vec![7u8; UPLOAD_CHUNK];
+        assert_eq!(b64_decode(&b64_encode(&bytes)), Some(bytes));
+        assert_eq!(b64_decode(&b64_encode(&vec![7u8; UPLOAD_CHUNK + 1])), None);
+        assert_eq!(b64_decode("not base64!"), None);
+        assert_eq!(b64_decode(&"A".repeat(1_000_000)), None);
+        assert_eq!(b64_decode(""), Some(vec![]));
     }
 
     #[test]

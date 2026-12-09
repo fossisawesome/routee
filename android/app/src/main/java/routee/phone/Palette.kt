@@ -1,10 +1,8 @@
 package routee.phone
 
 import android.content.Context
-import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
-import androidx.core.content.res.ResourcesCompat
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.roundToInt
 import uniffi.routee_phone.Message
@@ -38,8 +36,6 @@ object Palette {
     var err = 0xFFD71921.toInt()
         private set
 
-    /** A pressed or selected row: the foreground at 6% over the background. */
-    val hl: Int get() = blend(bg, fg, 0.06f)
     /** Quiet fills (secondary buttons, fields): the foreground at 10% over the background. */
     val fill: Int get() = blend(bg, fg, 0.10f)
     /** Text on an accent-coloured surface: black or white, whichever has more contrast (as on the desktop). */
@@ -48,15 +44,6 @@ object Palette {
     fun on(fill: Int): Int = if (lum(fill) > 0.179) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
     /** True for light themes such as paper, where off switches get an outline to stay visible. */
     val light: Boolean get() = lum(bg) > 0.4
-
-    val sans: Typeface = Typeface.DEFAULT
-    val sansBold: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    val mono: Typeface = Typeface.MONOSPACE
-    private var displayFace: Typeface? = null
-
-    /** The dot-matrix face for numbers (timers, counts). Falls back to monospace. */
-    fun display(ctx: Context): Typeface =
-        displayFace ?: (runCatching { ResourcesCompat.getFont(ctx, R.font.doto) }.getOrNull() ?: mono).also { displayFace = it }
 
     /** Called on the main thread after the colours change. */
     val listeners = CopyOnWriteArraySet<() -> Unit>()

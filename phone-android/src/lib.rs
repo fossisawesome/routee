@@ -211,6 +211,21 @@ pub struct SessionInfo {
     pub job: bool,
     pub project: String,
     pub status: String,
+    #[uniffi(default = false)]
+    pub pinned: bool,
+    #[uniffi(default = false)]
+    pub archived: bool,
+}
+
+/// `proto::ChangeItem`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChangeInfo {
+    pub path: String,
+    pub kind: String,
+    pub add: u32,
+    pub del: u32,
+    pub note: String,
+    pub diff: String,
 }
 
 /// `proto::ModelItem`.
@@ -234,13 +249,35 @@ pub struct PendingInfo {
 }
 
 /// `proto::EntryItem`: one transcript entry. `kind`: "you", "reply", "tool", "result",
-/// "notice" or "done".
+/// "notice", "done", "thinking" or "route".
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct EntryInfo {
     pub n: u64,
     pub kind: String,
     pub text: String,
     pub error: bool,
+    #[uniffi(default = "")]
+    pub id: String,
+    #[uniffi(default = 0)]
+    pub added: u32,
+    #[uniffi(default = 0)]
+    pub removed: u32,
+    #[uniffi(default = false)]
+    pub sub: bool,
+    #[uniffi(default = 0)]
+    pub ts: i64,
+}
+
+impl From<proto::EntryItem> for EntryInfo {
+    fn from(e: proto::EntryItem) -> Self {
+        EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error, id: e.id, added: e.added, removed: e.removed, sub: e.sub, ts: e.ts }
+    }
+}
+
+impl From<EntryInfo> for proto::EntryItem {
+    fn from(e: EntryInfo) -> Self {
+        proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error, id: e.id, added: e.added, removed: e.removed, sub: e.sub, ts: e.ts }
+    }
 }
 
 /// `proto::Msg`, for Kotlin. Enum-valued fields travel as their protocol names.
@@ -265,7 +302,7 @@ pub enum Message {
     /// `kind`: "reply", "diff", "sessions" or "notice".
     Show { call_id: String, kind: String, title: String, body: String },
     Hello { app: u32 },
-    Catalog { models: Vec<ModelInfo> },
+    Catalog { models: Vec<ModelInfo>, commands: Vec<String>, pc: u32 },
     Subscribe { on: bool },
     Sessions { items: Vec<SessionInfo>, folders: Vec<String> },
     Pending { items: Vec<PendingInfo> },
@@ -274,11 +311,28 @@ pub enum Message {
     Older { session_id: String, before: u64 },
     Earlier { session_id: String, entries: Vec<EntryInfo> },
     Live { session_id: String, text: String },
+    Mark { req: u64, session_id: String, pinned: bool, archived: bool },
+    Search { req: u64, query: String },
+    Found { req: u64, ids: Vec<String> },
+    Queue { session_id: String, items: Vec<String>, returned: Vec<String> },
+    Unqueue { req: u64, session_id: String, index: u32 },
+    Side { req: u64, session_id: String, open: bool },
+    Changes { req: u64, session_id: String },
+    ChangesResult { req: u64, session_id: String, state: String, message: String, base: String, files: Vec<ChangeInfo>, more: u32 },
+    UploadStart { req: u64, name: String, size: u64 },
+    UploadReady { req: u64, id: String },
+    UploadChunk { req: u64, id: String, data: String },
+    UploadEnd { req: u64, id: String },
+    UploadDrop { id: String },
+    Checkpoints { session_id: String, entries: Vec<u64> },
+    Rewind { req: u64, session_id: String, entry: u64, ts: i64, conversation: bool, code: bool },
+    Step { session_id: String, n: u64 },
+    StepDetail { session_id: String, n: u64, input: String, diff: String, output: String, error: bool, running: bool },
     /// `reason` as in [`RingInfo`].
     Notify { reason: String, session_id: String, title: String },
     Clear { session_id: String },
     /// `mode`: "plan", "default", "accept-edits" or "auto".
-    SendPrompt { req: u64, session_id: String, text: String, mode: String, model: Option<String>, effort: Option<String> },
+    SendPrompt { req: u64, session_id: String, text: String, mode: String, model: Option<String>, effort: Option<String>, attachments: Vec<String> },
     StopTurn { req: u64, session_id: String },
     NewSession { req: u64, folder: String },
     Rename { req: u64, session_id: String, title: String },
@@ -336,14 +390,16 @@ impl From<Msg> for Message {
             Msg::ApprovalResolved { request_id } => Message::ApprovalResolved { request_id },
             Msg::Show { call_id, kind, title, body } => Message::Show { call_id, kind: name_of(&kind), title, body },
             Msg::Hello { app } => Message::Hello { app },
-            Msg::Catalog { models } => Message::Catalog {
+            Msg::Catalog { models, commands, pc } => Message::Catalog {
+                commands,
+                pc,
                 models: models.into_iter().map(|m| ModelInfo { id: m.id, alias: m.alias, efforts: m.efforts }).collect(),
             },
             Msg::Subscribe { on } => Message::Subscribe { on },
             Msg::Sessions { items, folders } => Message::Sessions {
                 items: items
                     .into_iter()
-                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status })
+                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status, pinned: i.pinned, archived: i.archived })
                     .collect(),
                 folders,
             },
@@ -364,18 +420,45 @@ impl From<Msg> for Message {
             Msg::Watch { session_id } => Message::Watch { session_id },
             Msg::Transcript { session_id, entries, reset } => Message::Transcript {
                 session_id,
-                entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+                entries: entries.into_iter().map(EntryInfo::from).collect(),
                 reset,
             },
             Msg::Older { session_id, before } => Message::Older { session_id, before },
             Msg::Earlier { session_id, entries } => Message::Earlier {
                 session_id,
-                entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+                entries: entries.into_iter().map(EntryInfo::from).collect(),
             },
             Msg::Live { session_id, text } => Message::Live { session_id, text },
+            Msg::Mark { req, session_id, pinned, archived } => Message::Mark { req, session_id, pinned, archived },
+            Msg::Search { req, query } => Message::Search { req, query },
+            Msg::Found { req, ids } => Message::Found { req, ids },
+            Msg::Queue { session_id, items, returned } => Message::Queue { session_id, items, returned },
+            Msg::Unqueue { req, session_id, index } => Message::Unqueue { req, session_id, index },
+            Msg::Side { req, session_id, open } => Message::Side { req, session_id, open },
+            Msg::Changes { req, session_id } => Message::Changes { req, session_id },
+            Msg::ChangesResult { req, session_id, state, message, base, files, more } => Message::ChangesResult {
+                req,
+                session_id,
+                state,
+                message,
+                base,
+                files: files.into_iter().map(|f| ChangeInfo { path: f.path, kind: f.kind, add: f.add, del: f.del, note: f.note, diff: f.diff }).collect(),
+                more,
+            },
+            Msg::UploadStart { req, name, size } => Message::UploadStart { req, name, size },
+            Msg::UploadReady { req, id } => Message::UploadReady { req, id },
+            Msg::UploadChunk { req, id, data } => Message::UploadChunk { req, id, data },
+            Msg::UploadEnd { req, id } => Message::UploadEnd { req, id },
+            Msg::UploadDrop { id } => Message::UploadDrop { id },
+            Msg::Checkpoints { session_id, entries } => Message::Checkpoints { session_id, entries },
+            Msg::Rewind { req, session_id, entry, ts, conversation, code } => Message::Rewind { req, session_id, entry, ts, conversation, code },
+            Msg::Step { session_id, n } => Message::Step { session_id, n },
+            Msg::StepDetail { session_id, n, input, diff, output, error, running } => {
+                Message::StepDetail { session_id, n, input, diff, output, error, running }
+            }
             Msg::Notify { reason, session_id, title } => Message::Notify { reason: name_of(&reason), session_id, title },
             Msg::Clear { session_id } => Message::Clear { session_id },
-            Msg::SendPrompt { req, session_id, text, mode, model, effort } => Message::SendPrompt { req, session_id, text, mode, model, effort },
+            Msg::SendPrompt { req, session_id, text, mode, model, effort, attachments } => Message::SendPrompt { req, session_id, text, mode, model, effort, attachments },
             Msg::StopTurn { req, session_id } => Message::StopTurn { req, session_id },
             Msg::NewSession { req, folder } => Message::NewSession { req, folder },
             Msg::Rename { req, session_id, title } => Message::Rename { req, session_id, title },
@@ -426,14 +509,16 @@ impl TryFrom<Message> for Msg {
             Message::ApprovalResolved { request_id } => Msg::ApprovalResolved { request_id },
             Message::Show { call_id, kind, title, body } => Msg::Show { call_id, kind: parse_name::<ShowKind>(&kind, "show kind")?, title, body },
             Message::Hello { app } => Msg::Hello { app },
-            Message::Catalog { models } => Msg::Catalog {
+            Message::Catalog { models, commands, pc } => Msg::Catalog {
+                commands,
+                pc,
                 models: models.into_iter().map(|m| proto::ModelItem { id: m.id, alias: m.alias, efforts: m.efforts }).collect(),
             },
             Message::Subscribe { on } => Msg::Subscribe { on },
             Message::Sessions { items, folders } => Msg::Sessions {
                 items: items
                     .into_iter()
-                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status })
+                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status, pinned: i.pinned, archived: i.archived })
                     .collect(),
                 folders,
             },
@@ -456,18 +541,45 @@ impl TryFrom<Message> for Msg {
             Message::Watch { session_id } => Msg::Watch { session_id },
             Message::Transcript { session_id, entries, reset } => Msg::Transcript {
                 session_id,
-                entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+                entries: entries.into_iter().map(proto::EntryItem::from).collect(),
                 reset,
             },
             Message::Older { session_id, before } => Msg::Older { session_id, before },
             Message::Earlier { session_id, entries } => Msg::Earlier {
                 session_id,
-                entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+                entries: entries.into_iter().map(proto::EntryItem::from).collect(),
             },
             Message::Live { session_id, text } => Msg::Live { session_id, text },
+            Message::Mark { req, session_id, pinned, archived } => Msg::Mark { req, session_id, pinned, archived },
+            Message::Search { req, query } => Msg::Search { req, query },
+            Message::Found { req, ids } => Msg::Found { req, ids },
+            Message::Queue { session_id, items, returned } => Msg::Queue { session_id, items, returned },
+            Message::Unqueue { req, session_id, index } => Msg::Unqueue { req, session_id, index },
+            Message::Side { req, session_id, open } => Msg::Side { req, session_id, open },
+            Message::Changes { req, session_id } => Msg::Changes { req, session_id },
+            Message::ChangesResult { req, session_id, state, message, base, files, more } => Msg::ChangesResult {
+                req,
+                session_id,
+                state,
+                message,
+                base,
+                files: files.into_iter().map(|f| proto::ChangeItem { path: f.path, kind: f.kind, add: f.add, del: f.del, note: f.note, diff: f.diff }).collect(),
+                more,
+            },
+            Message::UploadStart { req, name, size } => Msg::UploadStart { req, name, size },
+            Message::UploadReady { req, id } => Msg::UploadReady { req, id },
+            Message::UploadChunk { req, id, data } => Msg::UploadChunk { req, id, data },
+            Message::UploadEnd { req, id } => Msg::UploadEnd { req, id },
+            Message::UploadDrop { id } => Msg::UploadDrop { id },
+            Message::Checkpoints { session_id, entries } => Msg::Checkpoints { session_id, entries },
+            Message::Rewind { req, session_id, entry, ts, conversation, code } => Msg::Rewind { req, session_id, entry, ts, conversation, code },
+            Message::Step { session_id, n } => Msg::Step { session_id, n },
+            Message::StepDetail { session_id, n, input, diff, output, error, running } => {
+                Msg::StepDetail { session_id, n, input, diff, output, error, running }
+            }
             Message::Notify { reason, session_id, title } => Msg::Notify { reason: parse_name::<RingReason>(&reason, "ring reason")?, session_id, title },
             Message::Clear { session_id } => Msg::Clear { session_id },
-            Message::SendPrompt { req, session_id, text, mode, model, effort } => Msg::SendPrompt { req, session_id, text, mode, model, effort },
+            Message::SendPrompt { req, session_id, text, mode, model, effort, attachments } => Msg::SendPrompt { req, session_id, text, mode, model, effort, attachments },
             Message::StopTurn { req, session_id } => Msg::StopTurn { req, session_id },
             Message::NewSession { req, folder } => Msg::NewSession { req, folder },
             Message::Rename { req, session_id, title } => Msg::Rename { req, session_id, title },

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Where the camera may save the photo it takes for a prompt: this folder in the app's cache
+     only. Picked.kt reads it and deletes it. -->
+<paths>
+    <cache-path name="camera" path="camera/" />
+</paths>

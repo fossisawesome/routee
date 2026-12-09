@@ -1,14 +1,20 @@
 package routee.phone.logic
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.routee_phone.EntryInfo
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.SessionInfo
 
 class ChatsTest {
-    private fun entry(n: Int, kind: String, text: String = "", error: Boolean = false) =
-        EntryInfo(n.toULong(), kind, text, error)
+    private fun entry(n: Int, kind: String, text: String = "", error: Boolean = false, id: String = "") =
+        EntryInfo(n.toULong(), kind, text, error, id)
+
+    /** A step as a routee too old to say how it went sends it. */
+    private fun plain(n: Int, text: String, state: StepState = StepState.UNKNOWN) =
+        Step(n.toULong(), text, 0, 0, false, state, false)
 
     private fun chat(id: String, title: String, project: String, status: String = "") =
         SessionInfo(id, title, project, "C:/$project", false, true, 0L, false, project, status)
@@ -31,7 +37,7 @@ class ChatsTest {
         assertEquals(
             listOf(
                 ChatItem.You(0uL, "run the tests"),
-                ChatItem.Steps(1uL, listOf("Read · a.rs", "Bash · cargo test")),
+                ChatItem.Steps(1uL, listOf(plain(1, "Read · a.rs"), plain(3, "Bash · cargo test"))),
                 ChatItem.Reply(5uL, "All pass."),
             ),
             items,
@@ -53,11 +59,66 @@ class ChatsTest {
         )
         assertEquals(
             listOf(
-                ChatItem.Steps(0uL, listOf("Bash · cargo test")),
+                ChatItem.Steps(0uL, listOf(plain(0, "Bash · cargo test"))),
                 ChatItem.Problem(1uL, "boom"),
                 ChatItem.Problem(2uL, "subagent haiku · gave up"),
                 ChatItem.Problem(3uL, "limit reached"),
                 ChatItem.Note(4uL, "switched account"),
+            ),
+            items,
+        )
+    }
+
+    @Test
+    fun eachStepTakesItsOwnResult() {
+        val items = chatItems(
+            listOf(
+                entry(0, "tool", "Read · a", id = "a"),
+                entry(1, "tool", "Read · b", id = "b"),
+                entry(2, "tool", "Read · c", id = "c"),
+                entry(3, "result", "no such file", error = true, id = "b"),
+                entry(4, "result", "contents", id = "a"),
+                EntryInfo(5uL, "tool", "Edit · x", false, "e", 3u, 1u, true),
+                entry(6, "tool", "Subagent · haiku", id = "sub-6"),
+                entry(7, "tool", "Subagent · mini", error = true, id = "sub-7"),
+            ),
+        )
+        val first = items[0] as ChatItem.Steps
+        assertEquals(listOf(StepState.OK, StepState.FAILED, StepState.RUNNING), first.steps.map { it.state })
+        assertEquals(ChatItem.Problem(3uL, "no such file"), items[1])
+        val rest = items[2] as ChatItem.Steps
+        assertEquals(Step(5uL, "Edit · x", 3, 1, true, StepState.RUNNING, true), rest.steps[0])
+        assertEquals(listOf(StepState.OK, StepState.FAILED), rest.steps.drop(1).map { it.state })
+        assertEquals(3, items.size)
+    }
+
+    @Test
+    fun anOpenStepIsAskedForAgainWhenItsResultArrives() {
+        assertTrue(reasks("a", listOf(entry(1, "reply"), entry(2, "result", id = "a"))))
+        assertFalse(reasks("a", listOf(entry(2, "result", id = "b"))))
+        assertFalse(reasks("a", listOf(entry(2, "tool", id = "a"))))
+        assertFalse(reasks(null, listOf(entry(2, "result"))))
+    }
+
+    @Test
+    fun thinkingTheModelAndTheCostEachGetALine() {
+        val items = chatItems(
+            listOf(
+                entry(0, "route", "Opus · high\na race to track down"),
+                entry(1, "thinking", "hmm\nmaybe"),
+                entry(2, "reply", "Done."),
+                entry(3, "done", "$0.04 · 12k in · 800 out"),
+                entry(4, "route", "Haiku · low"),
+                entry(5, "done"),
+            ),
+        )
+        assertEquals(
+            listOf(
+                ChatItem.Picked(0uL, "Opus · high", "a race to track down"),
+                ChatItem.Thought(1uL, "hmm\nmaybe"),
+                ChatItem.Reply(2uL, "Done."),
+                ChatItem.Footer(3uL, "$0.04 · 12k in · 800 out"),
+                ChatItem.Picked(4uL, "Haiku · low", ""),
             ),
             items,
         )
