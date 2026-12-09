@@ -7,9 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -62,22 +59,12 @@ fun RouteeTheme(content: @Composable () -> Unit) {
         onDispose { Palette.listeners.remove(listener) }
     }
     val c = remember(version) { colors() }
-    val base = if (Palette.light) lightColorScheme() else darkColorScheme()
-    val scheme = base.copy(
-        primary = c.accent, onPrimary = c.onAccent, background = c.bg, onBackground = c.fg,
-        surface = c.bg, onSurface = c.fg, surfaceVariant = c.surface, onSurfaceVariant = c.dim,
-        surfaceContainerLowest = c.bg, surfaceContainerLow = c.surface, surfaceContainer = c.surface,
-        surfaceContainerHigh = c.surface, surfaceContainerHighest = c.surface,
-        outline = c.border, outlineVariant = c.border, error = c.err,
-    )
-    MaterialTheme(colorScheme = scheme) {
-        CompositionLocalProvider(
-            LocalColors provides c,
-            LocalIndication provides PressShade(c.fg.copy(alpha = 0.08f)),
-            LocalTextSelectionColors provides TextSelectionColors(c.accent, c.accent.copy(alpha = 0.35f)),
-        ) {
-            Box(Modifier.fillMaxSize().background(c.bg)) { content() }
-        }
+    CompositionLocalProvider(
+        LocalColors provides c,
+        LocalIndication provides PressShade(c.fg.copy(alpha = 0.08f)),
+        LocalTextSelectionColors provides TextSelectionColors(c.accent, c.accent.copy(alpha = 0.35f)),
+    ) {
+        Box(Modifier.fillMaxSize().background(c.bg)) { content() }
     }
 }
 

@@ -116,8 +116,18 @@ kotlin {
     jvmToolchain(17)
 }
 
+// Every control is routee's own: nothing Material may come in, not even through a library.
+val noMaterial by tasks.registering {
+    doLast {
+        val found = configurations.getByName("debugRuntimeClasspath").incoming.resolutionResult.allComponents
+            .mapNotNull { it.moduleVersion }
+            .filter { it.group.startsWith("androidx.compose.material") || it.group.startsWith("com.google.android.material") }
+        check(found.isEmpty()) { "Material came in: " + found.joinToString { "${it.group}:${it.name}" } }
+    }
+}
+
 tasks.named("preBuild") {
-    dependsOn(cargoNdk, uniffiBindings)
+    dependsOn(cargoNdk, uniffiBindings, noMaterial)
 }
 
 dependencies {
@@ -128,9 +138,10 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.04.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
-    // Replies are markdown. No image loading: nothing in a reply makes the phone fetch.
-    implementation("com.mikepenz:multiplatform-markdown-renderer-m3:0.33.0")
+    implementation("androidx.compose.animation:animation")
+    // Replies are markdown, from the renderer's core: no Material, and no image loading, so
+    // nothing in a reply makes the phone fetch.
+    implementation("com.mikepenz:multiplatform-markdown-renderer-android:0.33.0")
     testImplementation("junit:junit:4.13.2")
     // QR scanning without Google Play Services: CameraX for frames, ZXing to decode.
     implementation("androidx.camera:camera-camera2:1.4.1")

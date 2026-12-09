@@ -2,34 +2,41 @@ package routee.phone.ui
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDrawerState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,17 +44,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import routee.phone.Notifier
 import routee.phone.Phone
 import routee.phone.SecureStore
@@ -205,9 +215,9 @@ private fun DropMissingChat(state: UiState) {
 @Composable
 fun App(saved: SecureStore.Saved?, host: Host) {
     RouteeTheme {
-        Surface(Modifier.fillMaxSize()) {
+        SheetHost {
             if (saved == null) {
-                Box(Modifier.safeDrawingPadding()) { Setup(host) }
+                Box(Modifier.fillMaxSize().safeDrawingPadding()) { Setup(host) }
             } else {
                 Paired(saved, host)
             }
@@ -218,35 +228,40 @@ fun App(saved: SecureStore.Saved?, host: Host) {
 @Composable
 private fun Paired(saved: SecureStore.Saved, host: Host) {
     val state = phoneState()
-    val drawer = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
+    val handle = rememberDrawerHandle()
+    val chats = rememberLazyListState()
     val focus = LocalFocusManager.current
     FollowSends(state)
     DropMissingChat(state)
 
-    val close: () -> Unit = { scope.launch { drawer.close() } }
     val menu: () -> Unit = {
         focus.clearFocus()
-        scope.launch { drawer.open() }
+        handle.open()
     }
-    BackHandler(enabled = drawer.isOpen || Nav.route != Route.CHAT) {
-        if (drawer.isOpen) close() else Nav.route = Route.CHAT
-    }
+    // Before the drawer, so an open drawer takes the back gesture first.
+    BackHandler(enabled = Nav.route != Route.CHAT) { Nav.route = Route.CHAT }
 
-    ModalNavigationDrawer(
-        drawerState = drawer,
-        drawerContent = {
-            ModalDrawerSheet(Modifier.width(300.dp), drawerContainerColor = LocalColors.current.surface) {
-                Drawer(state, close)
-            }
-        },
-    ) {
+    PushDrawer(handle, drawer = { Drawer(state, chats) { handle.close() } }) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            if (!state.connected) Offline(state.status)
-            when (Nav.route) {
-                Route.CHAT -> ChatScreen(state, host, menu)
-                Route.ASSISTANT -> AssistantScreen(state, host, menu)
-                Route.SETTINGS -> SettingsScreen(saved, state, host, menu)
+            AnimatedVisibility(!state.connected, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Offline(state.status)
+            }
+            AnimatedContent(
+                Nav.route,
+                Modifier.weight(1f),
+                transitionSpec = {
+                    val way = if (targetState == Route.CHAT) -1 else 1
+                    (slideInHorizontally { way * it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { -way * it / 4 } + fadeOut())
+                },
+                label = "screen",
+            ) { route ->
+                Column(Modifier.fillMaxSize()) {
+                    when (route) {
+                        Route.CHAT -> ChatScreen(state, host, menu)
+                        Route.ASSISTANT -> AssistantScreen(state, host, menu)
+                        Route.SETTINGS -> SettingsScreen(saved, state, host, menu)
+                    }
+                }
             }
         }
     }
@@ -254,25 +269,30 @@ private fun Paired(saved: SecureStore.Saved, host: Host) {
 
 @Composable
 private fun Offline(status: String) {
-    Text(
-        status.replaceFirstChar { it.uppercase() },
+    Row(
         Modifier.fillMaxWidth().background(LocalColors.current.fill).padding(horizontal = 16.dp, vertical = 6.dp),
-        fontSize = 13.sp,
-        color = LocalColors.current.dim,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Dots(12.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(
+            status.replaceFirstChar { it.uppercase() },
+            fontSize = 13.sp, color = LocalColors.current.dim, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 // ---------- the drawer ----------
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Drawer(state: UiState, close: () -> Unit) {
+private fun Drawer(state: UiState, list: LazyListState, close: () -> Unit) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val c = LocalColors.current
     var query by remember { mutableStateOf("") }
     var held by remember { mutableStateOf<SessionInfo?>(null) }
+    var holding by remember { mutableStateOf(false) }
     val waiting = needsYou(state.sessions, state.pending)
     val open: (String?) -> Unit = {
         Nav.open(context, it)
@@ -281,7 +301,7 @@ private fun Drawer(state: UiState, close: () -> Unit) {
     }
 
     @Composable
-    fun chatRow(s: SessionInfo) {
+    fun chatRow(s: SessionInfo, modifier: Modifier) {
         val note = when {
             s.status == "waiting" -> "needs you" to c.accent
             s.status == "question" -> "question" to c.accent
@@ -289,112 +309,136 @@ private fun Drawer(state: UiState, close: () -> Unit) {
             s.status == "error" -> "failed" to c.err
             else -> age(s.updated) to c.dim
         }
+        val current = Nav.route == Route.CHAT && s.id == Nav.chat
+        val fill by animateColorAsState(if (current) c.fill else Color.Transparent, label = "row")
         Row(
-            Modifier
+            modifier
                 .fillMaxWidth()
-                .background(if (Nav.route == Route.CHAT && s.id == Nav.chat) c.fill else c.surface)
-                .combinedClickable(onLongClick = { if (state.pcNew) held = s }, onClick = { open(s.id) })
-                .heightIn(min = 46.dp)
-                .padding(start = 24.dp, end = 16.dp),
+                .padding(horizontal = 8.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(fill)
+                .combinedClickable(
+                    onLongClick = {
+                        if (state.pcNew) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            held = s
+                            holding = true
+                        }
+                    },
+                    onClick = { open(s.id) },
+                )
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(s.title.ifBlank { "Chat" }, Modifier.weight(1f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.width(8.dp))
+            if (s.busy && s.status != "waiting") {
+                Dots(12.dp)
+                Spacer(Modifier.width(6.dp))
+            }
             Text(note.first, fontSize = 12.sp, color = note.second, maxLines = 1)
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        DrawerRow(Icons.plus, "New chat") { open(null) }
-        OutlinedTextField(
-            query, { query = it },
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            placeholder = { Text("Search") },
-            leadingIcon = { Icon(Icons.search, null, Modifier.size(18.dp)) },
-            singleLine = true,
-        )
-        LazyColumn(Modifier.weight(1f)) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Field(query, { query = it }, "Search chats", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), Icons.search)
+        DrawerRow(Icons.plus, "New chat", Modifier.fillMaxWidth()) { open(null) }
+        LazyColumn(Modifier.weight(1f), state = list) {
             if (waiting.isNotEmpty() && query.isBlank()) {
-                item { Heading("Needs you (${waiting.size})") }
-                items(waiting, key = { "w-${it.id}" }) { chatRow(it) }
+                item(key = "needs") { Heading("Needs you (${waiting.size})") }
+                items(waiting, key = { "w-${it.id}" }) { chatRow(it, Modifier.animateItem()) }
             }
-            for ((name, chats) in projects(state.sessions, query)) {
+            for ((name, found) in projects(state.sessions, query)) {
                 item(key = "p-$name") { Heading(name) }
-                items(chats, key = { it.id }) { chatRow(it) }
+                items(found, key = { it.id }) { chatRow(it, Modifier.animateItem()) }
             }
             if (state.sessions.isEmpty()) {
                 item {
                     Text(
                         if (state.listed) "No chats yet" else "Waiting for your PC",
-                        Modifier.padding(16.dp), color = c.dim, fontSize = 14.sp,
+                        Modifier.padding(20.dp), color = c.dim, fontSize = 14.sp,
                     )
                 }
             }
         }
-        HorizontalDivider()
-        DrawerRow(Icons.chat, "Assistant") {
-            Nav.route = Route.ASSISTANT
-            close()
-        }
-        DrawerRow(Icons.settings, "Settings") {
-            Nav.route = Route.SETTINGS
-            close()
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.border))
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            DrawerRow(Icons.chat, "Assistant", Modifier.weight(1f)) {
+                Nav.route = Route.ASSISTANT
+                close()
+            }
+            DrawerRow(Icons.settings, "Settings", Modifier.weight(1f)) {
+                Nav.route = Route.SETTINGS
+                close()
+            }
         }
     }
 
-    held?.let { ChatMenu(it) { held = null } }
+    ChatMenu(held, holding) { holding = false }
 }
 
 @Composable
-private fun DrawerRow(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun DrawerRow(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 52.dp).padding(horizontal = 16.dp),
+        modifier
+            .press(source, 0.97f)
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(source, LocalIndication.current, role = Role.Button, onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(20.dp))
         Spacer(Modifier.width(14.dp))
-        Text(label, fontSize = 15.sp)
+        Text(label, fontSize = 15.sp, maxLines = 1)
     }
 }
 
 @Composable
 private fun Heading(text: String) {
     Text(
-        text, Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp, end = 16.dp),
+        text, Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp, end = 20.dp),
         fontSize = 12.sp, color = LocalColors.current.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
 }
 
 /** Rename or delete, after a long press. Delete asks first. */
 @Composable
-private fun ChatMenu(chat: SessionInfo, close: () -> Unit) {
-    var title by remember { mutableStateOf(chat.title) }
+private fun ChatMenu(chat: SessionInfo?, visible: Boolean, close: () -> Unit) {
+    var title by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text(if (deleting) "Delete this chat?" else "Chat") },
-        text = {
+    // Fresh each time it opens.
+    LaunchedEffect(visible, chat?.id) {
+        if (visible) {
+            title = chat?.title ?: ""
+            deleting = false
+        }
+    }
+    Sheet(visible, close, if (deleting) "Delete this chat?" else "Chat") {
+        Column(
+            Modifier.fillMaxWidth().animateContentSize().padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             if (deleting) {
-                Text("\"${chat.title}\" and its transcript are removed from your PC.")
-            } else {
-                OutlinedTextField(title, { title = it.take(120) }, label = { Text("Name") }, singleLine = true)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                if (deleting) Phone.delete(chat.id) else if (title.isNotBlank()) Phone.rename(chat.id, title.trim())
-                close()
-            }) { Text(if (deleting) "Delete" else "Rename") }
-        },
-        dismissButton = {
-            Row {
-                if (!deleting) {
-                    TextButton(onClick = { deleting = true }) { Text("Delete", color = LocalColors.current.err) }
+                Text("\"${chat?.title}\" and its transcript are removed from your PC.", fontSize = 15.sp)
+                Pill("Delete", Modifier.fillMaxWidth(), Kind.END) {
+                    chat?.let { Phone.delete(it.id) }
+                    close()
                 }
-                TextButton(onClick = close) { Text("Cancel") }
+                Pill("Cancel", Modifier.fillMaxWidth()) { deleting = false }
+            } else {
+                Field(title, { title = it.take(120) }, "Name", Modifier.fillMaxWidth(), Icons.pencil)
+                Pill("Rename", Modifier.fillMaxWidth(), Kind.SOLID, enabled = title.isNotBlank()) {
+                    chat?.let { Phone.rename(it.id, title.trim()) }
+                    close()
+                }
+                Pill("Delete", Modifier.fillMaxWidth(), Kind.DANGER) { deleting = true }
             }
-        },
-    )
+        }
+    }
 }
 
 private fun age(updated: Long): String {

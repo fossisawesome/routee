@@ -116,6 +116,9 @@ object Phone : LinkListener {
 
     private val watchers = CopyOnWriteArraySet<() -> Unit>()
     private var audio: CallAudio? = null
+
+    /** How loud the call is right now, either way. The call screen asks every frame. */
+    fun audioLevel(): Float = audio?.level ?: 0f
     private var tts: TextToSpeech? = null
     /** null while the engine starts, then whether it works. */
     @Volatile private var ttsReady: Boolean? = null
