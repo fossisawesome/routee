@@ -177,8 +177,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   and approve or deny a pending action with one tap while the phone is unlocked. routee notifies
   the phone when a chat finishes, fails, asks a question or needs approval. It works over your LAN,
   a mesh VPN such as Tailscale, or a relay you host yourself (for 5G, or a PC in a VM), always on an
-  end-to-end post-quantum TLS link. The app is in `android/`; it has been built but not yet tried
-  on a real phone.
+  end-to-end post-quantum TLS link. The app is in `android/`.
 - **Themes.** Six built in: nothing (the default), ember, glacier, moss, paper and mono. Custom themes
   go in `~/.routee/themes/<name>.toml` and reload when you save the file. Keys: `bg`, `panel`,
   `surface`, `border`, `fg`, `dim`, `accent`, `accent2`, `ok`, `warn`, `err`, `font`, `mono`,
