@@ -94,7 +94,7 @@ fn board_path(cwd: &str, id: &str) -> PathBuf {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    jiff::Timestamp::now().as_second()
 }
 
 /// Ids are short slugs, so they are safe in file names.

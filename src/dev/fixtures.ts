@@ -103,6 +103,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     ],
     agent: { max_steps: 60, bash_timeout_secs: 120, max_tool_output: 30000, context_window: 200000 },
     show_thinking: true,
+    notifications: true,
     phone: {
       enabled: true, port: 7480, bind_addrs: ["100.101.102.103"], away_idle_mins: 10, unanswered_mins: 5, retry_mins: 15,
       quiet_start: "22:00", quiet_end: "07:30", stt_model: "auto", tts: "piper", assistant: "auto", relay_url: "",
@@ -144,7 +145,7 @@ function skill(name: string, description: string, source = "routee"): Skill {
 }
 
 function summary(s: Session): SessionSummary {
-  return { id: s.id, title: s.title, cwd: s.cwd, updated: s.updated, open_tasks: s.tasks.filter((t) => t.status !== "completed").length, status: "" };
+  return { pinned: (s as any).pinned, archived: (s as any).archived, id: s.id, title: s.title, cwd: s.cwd, updated: s.updated, open_tasks: s.tasks.filter((t) => t.status !== "completed").length, status: "" };
 }
 
 function session(id: string, title: string, cwd: string, updated: number, entries: Entry[], extra: Partial<Session> = {}): Session {

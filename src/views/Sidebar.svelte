@@ -2,12 +2,13 @@
      whatever needs the user. -->
 <script lang="ts">
   import { SvelteSet } from "svelte/reactivity";
+  import { api } from "../api";
   import { chatStatus } from "../chat-status";
   import Dot from "../components/Dot.svelte";
   import Icon from "../components/Icon.svelte";
   import Meter from "../components/Meter.svelte";
   import { ago } from "../format";
-  import { groupByProject, statusNotices, urgent, visibleChats, type SettingsPage } from "../projects";
+  import { ARCHIVED, PINNED, sections, statusNotices, urgent, visibleChats, type SettingsPage } from "../projects";
   import { sidebar } from "../sidebar-state.svelte";
   import { store } from "../state.svelte";
 
@@ -34,6 +35,20 @@
   /** Projects showing all their chats, not just the first few. */
   const all = new SvelteSet<string>();
   let query = $state("");
+  /** Chats whose messages match the search, not only their name. */
+  let found = $state.raw(new Set<string>());
+  let asked = 0;
+  $effect(() => {
+    const q = query.trim();
+    const n = ++asked;
+    found = new Set();
+    // Reading every chat isn't free: not for one or two letters, and not on every key.
+    if (q.length < 3) return;
+    const wait = setTimeout(() => {
+      api.searchChats(q).then((ids) => n === asked && (found = new Set(ids)), () => {});
+    }, 250);
+    return () => clearTimeout(wait);
+  });
 
   function toggle(key: string) {
     if (!collapsed.delete(key)) collapsed.add(key);
@@ -44,14 +59,15 @@
     sidebar.tick;
     const q = query.toLowerCase().trim();
     const current = sidebar.current;
-    return groupByProject(sidebar.chats).flatMap((p) => {
-      const chats = q ? p.chats.filter((c) => c.title.toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q)) : p.chats;
+    return sections(sidebar.chats).flatMap((p) => {
+      const chats = q ? p.chats.filter((c) => c.title.toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q) || found.has(c.id)) : p.chats;
       if (!chats.length) return [];
-      const closed = !q && collapsed.has(p.key);
+      // "Archived" starts closed; what is remembered for it is that it was opened.
+      const closed = !q && collapsed.has(p.key) !== (p.key === ARCHIVED);
       const status = closed ? urgent(chats) : "";
       const worst = status ? chats.find((c) => c.status === status) : undefined;
       // A closed project still shows the chat that's open.
-      const shown = closed ? chats.filter((c) => c.id === current) : visibleChats({ ...p, chats }, current, !!q || all.has(p.key));
+      const shown = closed ? chats.filter((c) => c.id === current) : visibleChats({ ...p, chats }, current, !!q || p.key === PINNED || all.has(p.key));
       const hidden = chats.length - shown.length;
       return [{
         key: p.key,

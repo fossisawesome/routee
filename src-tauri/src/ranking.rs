@@ -234,7 +234,7 @@ pub fn sync_codex(catalog: &mut Vec<ModelEntry>, models: &[crate::codex::CodexMo
 }
 
 /// A cautious estimate from metadata alone, for when the judge can't run. Never frontier.
-pub fn metadata_level(m: &ZenModel, today: chrono::NaiveDate) -> (Level, String) {
+pub fn metadata_level(m: &ZenModel, today: jiff::civil::Date) -> (Level, String) {
     let id = m.id.to_ascii_lowercase();
     if ["lightning", "nano", "lite", "mini", "tiny", "small"].iter().any(|w| id.contains(w)) {
         return (Level::Light, "name marks a small, fast model".into());
@@ -247,8 +247,9 @@ pub fn metadata_level(m: &ZenModel, today: chrono::NaiveDate) -> (Level, String)
             return (Level::Mid, format!("about {b}B parameters"));
         }
     }
-    let months = chrono::NaiveDate::parse_from_str(&m.release_date, "%Y-%m-%d")
-        .map(|d| (today - d).num_days() / 30)
+    let months = m.release_date
+        .parse::<jiff::civil::Date>()
+        .map(|d| (today.duration_since(d).as_hours() / 24 / 30) as i64)
         .unwrap_or(99);
     if m.reasoning && m.context >= 200_000 && months <= 6 {
         return (Level::Strong, format!("reasoning model from the last {} months, {}k context", months.max(1), m.context / 1000));
@@ -301,7 +302,7 @@ pub struct SyncReport {
 }
 
 /// Brings the opencode part of the catalog in line with Zen's list. Never called with an empty list.
-pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model: &mut String, today: chrono::NaiveDate) -> SyncReport {
+pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model: &mut String, today: jiff::civil::Date) -> SyncReport {
     let mut r = SyncReport::default();
     let free: Vec<&ZenModel> = zen.iter().filter(|m| m.is_free_chat()).collect();
     let is_free_listed = |name: &str| free.iter().any(|m| m.id == name);
@@ -479,8 +480,8 @@ mod tests {
         parse_zen(&serde_json::from_str(include_str!("testdata/zen_models.json")).unwrap())
     }
 
-    fn today() -> chrono::NaiveDate {
-        chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap()
+    fn today() -> jiff::civil::Date {
+        jiff::civil::date(2026, 12, 3)
     }
 
     #[test]

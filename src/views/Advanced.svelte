@@ -6,7 +6,6 @@
   import Toggle from "../components/Toggle.svelte";
   import { store } from "../state.svelte";
 
-  const c = untrack(() => store.config);
   const home = untrack(() => store.tools?.routee_home ?? "");
 </script>
 
@@ -14,8 +13,8 @@
   <PageHeader title="Advanced" />
   <Card title="Spend caps · US$, 0 = no limit">
     <div class="form">
-      <Field id="cap-turn" label="Most per Claude turn" value={c.safety.max_turn_usd} save={(x, v) => (x.safety.max_turn_usd = Math.max(0, Number(v) || 0))} type="number" width="120px" />
-      <Field id="cap-day" label="Most per day" value={c.safety.max_day_usd} save={(x, v) => (x.safety.max_day_usd = Math.max(0, Number(v) || 0))} type="number" width="120px" />
+      <Field id="cap-turn" label="Most per Claude turn" get={(x) => x.safety.max_turn_usd} save={(x, v) => (x.safety.max_turn_usd = Math.max(0, Number(v) || 0))} type="number" width="120px" />
+      <Field id="cap-day" label="Most per day" get={(x) => x.safety.max_day_usd} save={(x, v) => (x.safety.max_day_usd = Math.max(0, Number(v) || 0))} type="number" width="120px" />
     </div>
   </Card>
   <Card title="Safety filter">

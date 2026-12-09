@@ -143,9 +143,9 @@
           <select id="judge-model" class="field" value={c.router.judge_model} onchange={(e) => { const v = e.currentTarget.value; store.saveConfig((x) => (x.router.judge_model = v)); }}>
             {#each judgeOpts as m (m)}<option value={m}>{m}</option>{/each}
           </select>
-          <Field id="judge-timeout" label="Timeout (ms)" value={c.router.judge_timeout_ms} save={(x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000))} type="number" width="120px" />
-          <Field id="skip-short" label="Skip under (chars)" value={c.router.skip_short_chars} save={(x, v) => (x.router.skip_short_chars = Math.max(0, Number(v) || 0))} type="number" width="120px" />
-          <Field id="unclear" label="Ask at ambiguity ≥" value={c.router.unclear_threshold} save={(x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7)))} type="number" width="120px" />
+          <Field id="judge-timeout" label="Timeout (ms)" get={(x) => x.router.judge_timeout_ms} save={(x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000))} type="number" width="120px" />
+          <Field id="skip-short" label="Skip under (chars)" get={(x) => x.router.skip_short_chars} save={(x, v) => (x.router.skip_short_chars = Math.max(0, Number(v) || 0))} type="number" width="120px" />
+          <Field id="unclear" label="Ask at ambiguity ≥" get={(x) => x.router.unclear_threshold} save={(x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7)))} type="number" width="120px" />
         </div>
       </Card>
     </div>

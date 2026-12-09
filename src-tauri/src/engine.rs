@@ -27,7 +27,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
@@ -38,7 +38,7 @@ const ALREADY_RUNNING: &str = "this chat is already running";
 
 /// `2026-12-07-a1b2c3`: the day it was made, and enough chance that two are never alike.
 fn scratch_name() -> String {
-    format!("{}-{}", chrono::Local::now().format("%Y-%m-%d"), &uuid::Uuid::new_v4().simple().to_string()[..6])
+    format!("{}-{}", jiff::Zoned::now().strftime("%Y-%m-%d"), &uuid::Uuid::new_v4().simple().to_string()[..6])
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -267,7 +267,26 @@ impl Engine {
         if let Some(tap) = self.event_tap.get() {
             let _ = tap.send(ev.clone());
         }
+        // Not run here: it takes locks that a caller of `emit` may be holding.
+        if matches!(ev, UiEvent::Permission { .. } | UiEvent::Busy { busy: false, .. }) {
+            let (app, ev) = (self.app.clone(), ev.clone());
+            tauri::async_runtime::spawn(async move {
+                if let Some(e) = app.try_state::<Arc<Engine>>() {
+                    crate::alerts::on_event(&e, &app, &ev);
+                }
+            });
+        }
         let _ = self.app.emit(EVENT, ev);
+    }
+
+    /// A chat's name and how its last turn ended. None for a side chat.
+    pub fn alert_info(&self, id: &str) -> Option<(String, &'static str)> {
+        let map = self.sessions.lock().unwrap();
+        map.get(id).filter(|s| s.side_of.is_none()).map(|s| (s.title.clone(), s.last_status()))
+    }
+
+    pub fn has_queued(&self, id: &str) -> bool {
+        self.queue.lock().unwrap().get(id).is_some_and(|q| !q.is_empty())
     }
 
     /// Emits a reply's text as it arrives, for tasks that can't borrow the engine.
@@ -426,6 +445,21 @@ impl Engine {
             let mut map = self.sessions.lock().unwrap();
             let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such chat"))?;
             s.title = title;
+            store::save(s)?;
+        }
+        self.emit(UiEvent::Sessions);
+        Ok(())
+    }
+
+    /// Pins a chat to the top of the list, or puts it away. Archiving unpins.
+    pub fn mark_session(&self, id: &str, pinned: bool, archived: bool) -> anyhow::Result<()> {
+        self.session(id)?;
+        {
+            // Not `edit`: this isn't activity, so the session keeps its date.
+            let mut map = self.sessions.lock().unwrap();
+            let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such chat"))?;
+            s.pinned = pinned && !archived;
+            s.archived = archived;
             store::save(s)?;
         }
         self.emit(UiEvent::Sessions);
@@ -1395,8 +1429,8 @@ impl Engine {
     /// Keeps the turn open until an account of `runners` is usable again. Polls, so stopping the
     /// turn, the computer sleeping, or a sign-in all end the wait properly. False when cancelled.
     async fn wait_for_reset(&self, session_id: &str, until: i64, estimated: bool, runners: &HashSet<String>, cancelled: &Arc<AtomicBool>) -> bool {
-        let at = chrono::DateTime::from_timestamp(until, 0)
-            .map(|d| d.with_timezone(&chrono::Local).format("%a %H:%M").to_string())
+        let at = jiff::Timestamp::from_second(until)
+            .map(|d| d.to_zoned(jiff::tz::TimeZone::system()).strftime("%a %H:%M").to_string())
             .unwrap_or_default();
         let guess = if estimated { " (estimated: the limit message gave no time)" } else { "" };
         self.notice(
@@ -1782,7 +1816,7 @@ impl Engine {
              visual design, use the design_* tools, starting with design_overview.\n\
              HTML or SVG you write is shown to the user in a preview with no network, so keep each one self-contained: no CDN scripts, no linked CSS, JavaScript or images.\n",
             std::env::consts::OS,
-            chrono::Local::now().format("%Y-%m-%d"),
+            jiff::Zoned::now().strftime("%Y-%m-%d"),
         );
         if subagent {
             s.push_str("For self-contained side work you may call opencode_task; it cannot see this conversation, so give it complete instructions, and check what it returns.\n");
@@ -2760,7 +2794,7 @@ impl Engine {
                     // Park the account briefly so failover moves on; signing in clears it.
                     self.with_state(|s| {
                         let st = s.accounts.entry(account.id.clone()).or_default();
-                        st.limited_until = Some(chrono::Utc::now().timestamp() + 600);
+                        st.limited_until = Some(jiff::Timestamp::now().as_second() + 600);
                         st.last_error = Some("not signed in".into());
                     });
                     self.emit(UiEvent::Accounts);
@@ -3183,7 +3217,7 @@ impl Engine {
     pub async fn rank_models(&self) -> RankReport {
         let mut report = RankReport::default();
         let codex_sync = self.sync_codex_models().await;
-        let today = chrono::Local::now().date_naive();
+        let today = jiff::Zoned::now().date();
         let zen = match ranking::fetch_zen().await {
             Ok(z) => z,
             Err(e) => {
@@ -3662,7 +3696,7 @@ mod scratch_tests {
         let (a, b) = (scratch_name(), scratch_name());
         assert_ne!(a, b);
         assert_eq!(a.len(), "2026-12-07-a1b2c3".len(), "{a}");
-        assert!(chrono::NaiveDate::parse_from_str(&a[..10], "%Y-%m-%d").is_ok(), "{a}");
+        assert!(a[..10].parse::<jiff::civil::Date>().is_ok(), "{a}");
         assert!(a[11..].chars().all(|c| c.is_ascii_hexdigit()), "{a}");
     }
 }

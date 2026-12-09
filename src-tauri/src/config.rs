@@ -48,6 +48,8 @@ pub struct Config {
     /// Code and Anthropic APIs: summaries; OpenAI-compatible APIs: reasoning text). Thinking is
     /// always recorded; this only decides whether the UI shows it.
     pub show_thinking: bool,
+    /// Tell the desktop when a chat finishes or needs an answer while routee is behind.
+    pub notifications: bool,
     /// The phone companion app (docs/phone.md). Only the phone commands change this.
     pub phone: PhoneConfig,
 }
@@ -128,6 +130,7 @@ impl Default for Config {
             agent: AgentConfig::default(),
             trusted_folders: vec![],
             show_thinking: false,
+            notifications: true,
             phone: PhoneConfig::default(),
         }
     }
@@ -589,12 +592,23 @@ pub fn load() -> Config {
     load_from(&config_path())
 }
 
+/// What to tell the person when the config couldn't be read this run.
+static UNREADABLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn warning() -> Option<String> {
+    UNREADABLE.get().cloned()
+}
+
 /// A config that can't be read is copied aside before defaults can be saved over it.
 fn keep_unreadable(path: &Path, why: &dyn std::fmt::Display) -> Config {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let mut name = path.as_os_str().to_os_string();
     name.push(format!(".unreadable-{at}"));
-    let _ = std::fs::copy(path, PathBuf::from(name));
+    let copy = PathBuf::from(name);
+    let _ = UNREADABLE.set(match std::fs::copy(path, &copy) {
+        Ok(_) => format!("routee couldn't read its settings and started with the defaults. Your file was kept as {}", copy.display()),
+        Err(e) => format!("routee couldn't read its settings at {} and couldn't copy them aside ({e}).", path.display()),
+    });
     eprintln!("routee: can't read the config, using defaults: {why}");
     Config::default()
 }
@@ -678,6 +692,9 @@ mod tests {
             .collect();
         assert_eq!(copies.len(), 1);
         assert_eq!(std::fs::read(&copies[0]).unwrap(), broken);
+        // Still said after the defaults are saved over the unreadable file.
+        save_to(&path, &Config::default()).unwrap();
+        assert!(warning().unwrap().contains(".unreadable-"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

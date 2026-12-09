@@ -9,6 +9,8 @@
   import Dot from "../components/Dot.svelte";
   import SidePanel from "../components/SidePanel.svelte";
   import GitPane from "../components/GitPane.svelte";
+  import FindBar from "../components/FindBar.svelte";
+  import PreviewPane from "../components/PreviewPane.svelte";
   import FolderPicker from "../components/FolderPicker.svelte";
   import ModelPicker from "../components/ModelPicker.svelte";
   import QueueBar from "../components/QueueBar.svelte";
@@ -26,12 +28,18 @@
   const done = $derived(view.tasks.filter((t) => t.status === "completed").length);
   // The view's element makes room for the panel.
   $effect(() => {
-    view.el.classList.toggle("with-changes", view.changes || view.side.open || !!view.artifact);
+    view.el.classList.toggle("with-changes", view.changes || view.side.open || !!view.artifact || view.preview);
   });
 </script>
 
 {#if view.changes}<GitPane cwd={view.head.session?.cwd ?? ""} tick={view.changed} close={() => view.toggleChanges()} />{/if}
 {#if view.side.open}<SidePanel side={view.side} parent={view.head.session ? (view.current?.id ?? null) : null} cwd={view.head.session?.cwd ?? ""} close={() => { view.openSide(false); view.focus(); }} />{/if}
+
+{#if view.preview && view.head.session}
+  {#key view.head.session.cwd}
+    <PreviewPane cwd={view.head.session.cwd} close={() => { view.preview = false; view.focus(); }} />
+  {/key}
+{/if}
 
 {#if view.artifact && view.head.session}
   {#key `${view.artifact.path ?? ""}|${view.artifact.kind}|${view.artifact.name}`}
@@ -57,6 +65,7 @@
     <span class="busy"><Dot state={view.head.stopping ? "wait" : "run"} />{view.head.stopping ? "Stopping…" : "Working"}{#if !view.head.stopping}<kbd class="kbd">Esc</kbd>{/if}</span>
   {/if}
   {#if view.head.session}<Button kind="plain" title="Ask on the side (/btw)" onclick={() => view.openSide()}>Side chat</Button>{/if}
+  {#if view.head.session}<Button kind="plain" title="Preview a dev server (/preview)" onclick={() => view.togglePreview()}>Preview</Button>{/if}
   {#if view.head.session}<Button kind="plain" title={view.changes ? "Hide changes" : "Show changes"} onclick={() => view.toggleChanges()}>Changes</Button>{/if}
   {#if view.head.session}<Button kind="plain" icon="trash" title="Delete chat" onclick={() => view.remove()} />{/if}
 </div>
@@ -81,6 +90,12 @@
     </div>
   {/if}
 </div>
+
+{#if view.finding && view.head.session}
+  {#key view.current?.id}
+    <FindBar bind:this={view.findBar} root={view.thread} close={() => { view.finding = false; view.focus(); }} />
+  {/key}
+{/if}
 
 <div bind:this={view.scroller} class="transcript">
   <!-- The observer holds this very element: it must never be recreated. -->

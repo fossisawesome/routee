@@ -1711,9 +1711,8 @@ impl Phone {
         let away_idle = Policy::from_config(&cfg).away_idle;
         let idle = if idle::locked() { Some(idle::idle().map_or(away_idle, |d| d.max(away_idle))) } else { idle::idle() };
         let minute = {
-            use chrono::Timelike;
-            let t = chrono::Local::now();
-            t.hour() * 60 + t.minute()
+            let t = jiff::Zoned::now();
+            t.hour() as u32 * 60 + t.minute() as u32
         };
         // Turns that run long on a call: routee promises to call back and hangs up.
         for id in self.calls() {
@@ -2023,7 +2022,7 @@ struct RemoteDesk<'a> {
 
 impl remote::Desk for RemoteDesk<'_> {
     fn sessions(&self) -> Vec<routee_phone_core::proto::SessionItem> {
-        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat).collect();
+        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat && !s.archived).collect();
         list.sort_by(|a, b| b.updated.cmp(&a.updated));
         let items = list
             .into_iter()
@@ -2141,7 +2140,7 @@ impl EngineTalk<'_> {
 
 impl talk::Talk for EngineTalk<'_> {
     fn sessions(&self) -> Vec<talk::SessionRef> {
-        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat).collect();
+        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat && !s.archived).collect();
         list.sort_by(|a, b| b.updated.cmp(&a.updated));
         list.into_iter().map(|s| talk::SessionRef { id: s.id, title: s.title, cwd: s.cwd }).collect()
     }

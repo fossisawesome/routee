@@ -34,6 +34,9 @@ pub fn command(program: &PathBuf) -> Command {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    // Its own group, so that what it starts can be ended with it.
+    #[cfg(unix)]
+    cmd.process_group(0);
     cmd.kill_on_drop(true);
     cmd
 }
@@ -45,7 +48,27 @@ pub fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     if let Some(process) = child.raw_handle() {
         adopt(process);
     }
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        let mut groups = GROUPS.lock().unwrap();
+        // SAFETY: signal 0 only asks whether the group still has a process in it.
+        groups.retain(|&g| unsafe { libc::kill(-g, 0) } == 0);
+        groups.push(pid as i32);
+    }
     Ok(child)
+}
+
+#[cfg(unix)]
+static GROUPS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+/// Ends everything still running, as routee quits. Windows does this itself (the job object); a
+/// routee that crashes on macOS or Linux still leaves its children behind.
+pub fn kill_all() {
+    #[cfg(unix)]
+    for group in GROUPS.lock().unwrap().drain(..) {
+        // SAFETY: sends a signal; a group that is gone is an error we ignore.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
 }
 
 /// Puts a process in a job whose members Windows ends when the job's last handle closes. This
@@ -76,7 +99,12 @@ pub async fn kill_tree(pid: u32) {
     }
     #[cfg(not(windows))]
     {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).output().await;
+        // The group first (everything it started), then the process itself if it leads none.
+        // SAFETY: sends signals; targets that are gone are errors we ignore.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
     }
 }
 
@@ -111,6 +139,20 @@ mod tests {
         assert!(out.status.success());
         // `ping` holds the pipe read here, so one left running makes this take its 30 s.
         assert!(began.elapsed().as_secs() < 15, "a child of the child was left running");
+    }
+
+    /// `sh` starts a long `sleep` which holds the pipe: ending routee's group must end both.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quitting_ends_a_childs_children() {
+        use std::process::Stdio;
+        let mut c = super::command(&"sh".into());
+        c.args(["-c", "sleep 30; true"]).stdout(Stdio::piped());
+        let child = super::spawn(&mut c).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        super::kill_all();
+        let out = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait_with_output()).await;
+        assert!(out.is_ok(), "the sleep was left running");
     }
 
     #[test]

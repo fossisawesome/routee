@@ -27,6 +27,7 @@ const ROUTEE_COMMANDS: SlashItem[] = [
   { name: "mode", hint: "manual · accept-edits · plan · auto" },
   { name: "delete", hint: "delete this chat" },
   { name: "btw", hint: "ask on the side, without touching this chat" },
+  { name: "preview", hint: "show a dev server beside the chat" },
   { name: "window", hint: "open another routee window" },
   { name: "accounts", hint: "settings: accounts" },
   { name: "router", hint: "settings: models" },
@@ -69,6 +70,9 @@ export class SessionView {
   changed = $state(0);
   readonly side = new SideChat();
   artifact = $state.raw<Artifact | null>(null);
+  preview = $state(false);
+  finding = $state(false);
+  findBar?: { focus(): void };
   context = $state("");
 
   // Filled in by Chat.svelte as it is drawn.
@@ -390,9 +394,12 @@ export class SessionView {
     this.focus();
   }
 
-  /** Changes, the side chat and artifacts share one spot. */
+  /** Changes, the side chat, artifacts and the preview share one spot. */
   openSide(on = !this.side.open) {
-    if (on) this.artifact = null;
+    if (on) {
+      this.artifact = null;
+      this.preview = false;
+    }
     this.side.open = on;
     if (on && this.changes) this.toggleChanges();
   }
@@ -401,14 +408,39 @@ export class SessionView {
     if (!this.changes) {
       this.side.open = false;
       this.artifact = null;
+      this.preview = false;
     }
     this.changes = !this.changes;
     localStorage.setItem("routee.changes", this.changes ? "open" : "closed");
   }
 
+  togglePreview(on = !this.preview) {
+    if (on) {
+      if (this.changes) this.toggleChanges();
+      this.side.open = false;
+      this.artifact = null;
+    }
+    this.preview = on;
+  }
+
+  /** Opens the find bar. Earlier pages are loaded first, so the whole chat is searched. */
+  find() {
+    if (!this.session) return;
+    while (this.log.earlier()) {
+      // Kept where it was, as when a page loads on scrolling up.
+      const before = this.scroller.scrollHeight;
+      flushSync();
+      this.scroller.scrollTop += this.scroller.scrollHeight - before;
+    }
+    this.finding = true;
+    flushSync();
+    this.findBar?.focus();
+  }
+
   openArtifact(a: Artifact) {
     if (this.changes) this.toggleChanges();
     this.side.open = false;
+    this.preview = false;
     this.artifact = a;
   }
 
@@ -516,6 +548,7 @@ export class SessionView {
   private renderTranscript() {
     if (!this.session) return this.renderEmpty();
     this.artifact = null;
+    this.finding = false;
     this.log.load(this.session);
     flushSync();
     this.scroll(true);
@@ -814,6 +847,10 @@ export class SessionView {
       case "stop":
         this.stop();
         return true;
+      case "preview":
+        if (!this.session) await this.newSession();
+        this.togglePreview(true);
+        return true;
       case "window":
         await api.newWindow().catch((err) => toast(String(err), "err"));
         return true;
@@ -838,7 +875,7 @@ export class SessionView {
         this.appendEntry({
           kind: "notice",
           level: "dim",
-          text: "/new · /folder · /clear · /stop · /mode <manual|accept-edits|plan|auto> · /delete · /btw <question> · /window · /accounts · /router · /mcp · /skills · /theme · /design\nPrefix a prompt with a model alias (/opus /deepseek …), a level (/light … /frontier), an effort (/low … /max), /free, or /go to skip the clarify step.\nOther /commands (e.g. /compact) go to Claude Code. Type / to see them all.\nPrompts sent while a turn runs wait in a queue and run in order; esc stops the turn and puts them back.",
+          text: "/new · /folder · /clear · /stop · /mode <manual|accept-edits|plan|auto> · /delete · /btw <question> · /preview · /window · /accounts · /router · /mcp · /skills · /theme · /design\nPrefix a prompt with a model alias (/opus /deepseek …), a level (/light … /frontier), an effort (/low … /max), /free, or /go to skip the clarify step.\nOther /commands (e.g. /compact) go to Claude Code. Type / to see them all.\nPrompts sent while a turn runs wait in a queue and run in order; esc stops the turn and puts them back.",
         });
         return true;
     }

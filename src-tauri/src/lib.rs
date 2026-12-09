@@ -1,6 +1,7 @@
 //! routee: a minimal, TUI-style harness around Claude Code and opencode.
 
 mod accounts;
+mod alerts;
 mod agent_tools;
 mod artifacts;
 mod checkpoint;
@@ -136,6 +137,16 @@ fn delete_session(e: Eng, id: String) -> Res<()> {
 #[tauri::command]
 fn rename_session(e: Eng, id: String, title: String) -> Res<()> {
     e.rename_session(&id, &title).map_err(err)
+}
+
+#[tauri::command]
+fn mark_session(e: Eng, id: String, pinned: bool, archived: bool) -> Res<()> {
+    e.mark_session(&id, pinned, archived).map_err(err)
+}
+
+#[tauri::command]
+async fn search_chats(query: String) -> Res<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || store::search(&query)).await.map_err(|x| x.to_string())
 }
 
 #[tauri::command]
@@ -798,6 +809,11 @@ fn untrust_folder(e: Eng, cwd: String) -> Res<Vec<String>> {
 }
 
 #[tauri::command]
+fn config_warning() -> Option<String> {
+    config::warning()
+}
+
+#[tauri::command]
 fn open_link(url: String) -> Res<()> {
     codex::open_url(&url).then_some(()).ok_or_else(|| "routee only opens https links".to_string())
 }
@@ -932,6 +948,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         // The main window comes back where and how big it was. Extra windows open fresh.
         .plugin(
             tauri_plugin_window_state::Builder::new()
@@ -1016,6 +1033,8 @@ pub fn run() {
             new_scratch_folder,
             delete_session,
             rename_session,
+            mark_session,
+            search_chats,
             is_busy,
             send_prompt,
             stop_turn,
@@ -1070,6 +1089,7 @@ pub fn run() {
             design_brief,
             open_path,
             open_link,
+            config_warning,
             side_chat,
             side_clear,
             git_changes,
@@ -1080,6 +1100,11 @@ pub fn run() {
             trust_folder,
             untrust_folder,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running routee");
+        .build(tauri::generate_context!())
+        .expect("error while running routee")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                proc_util::kill_all();
+            }
+        });
 }

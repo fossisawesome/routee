@@ -58,7 +58,7 @@ fn git(cwd: &str) -> Command {
     let mut c = Command::new("git");
     c.args([
         "--no-optional-locks", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.quotepath=off",
-        "-c", "core.bigFileThreshold=1m",
+        "-c", "core.bigFileThreshold=1m", "-c", "safe.bareRepository=explicit",
     ]);
     c.current_dir(cwd).stdin(Stdio::null());
     #[cfg(windows)]
@@ -103,7 +103,20 @@ fn base(cwd: &str) -> (String, String) {
 
 /// The answer for a folder git must not be run in. Checked by the caller before `changes`.
 pub fn refused(cfg: &Config, cwd: &str) -> Option<GitView> {
-    (!cwd.is_empty() && !crate::trust::is_trusted(cfg, cwd)).then(|| GitView::state("untrusted"))
+    if cwd.is_empty() {
+        return None;
+    }
+    if !crate::trust::is_trusted(cfg, cwd) {
+        return Some(GitView::state("untrusted"));
+    }
+    // Git reads the config of the repository the folder sits in, so that one needs trust too.
+    // Found by looking, not by asking git.
+    let dir = crate::trust::canonical(cwd)?;
+    let root = dir.ancestors().find(|d| d.join(".git").exists())?.to_string_lossy().into_owned();
+    (!crate::trust::is_trusted(cfg, &root)).then(|| GitView {
+        message: format!("This folder is part of a repository that isn't trusted ({}), so git isn't run in it.", root.trim_start_matches(r"\\?\")),
+        ..GitView::state("untrusted_repo")
+    })
 }
 
 pub fn changes(cwd: &str) -> GitView {
@@ -304,6 +317,19 @@ fn new_file(cwd: &str, path: &str, budget: &mut usize) -> File {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_trusted_folder_inside_an_untrusted_repository_is_refused() {
+        let repo = Temp::new("outer");
+        let sub = repo.0.join("sub");
+        std::fs::create_dir_all(repo.0.join(".git")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        let mut cfg = Config::default();
+        crate::trust::trust(&mut cfg, sub.to_str().unwrap()).unwrap();
+        assert_eq!(refused(&cfg, sub.to_str().unwrap()).unwrap().state, "untrusted_repo");
+        crate::trust::trust(&mut cfg, repo.s()).unwrap();
+        assert!(refused(&cfg, sub.to_str().unwrap()).is_none());
+    }
 
     struct Temp(PathBuf);
     impl Temp {

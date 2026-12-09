@@ -1,7 +1,7 @@
 // Boots routee: loads the saved state, puts the window together and listens to the backend.
 import { flushSync, mount } from "svelte";
 import App from "./App.svelte";
-import { onEvent as subscribe } from "./api";
+import { api, onEvent as subscribe } from "./api";
 import ContextMenu from "./components/ContextMenu.svelte";
 import TitleBar from "./components/TitleBar.svelte";
 import Toasts from "./components/Toasts.svelte";
@@ -50,6 +50,7 @@ async function boot() {
   applyTheme(store.themes.find((t) => t.name === (devTheme || store.config.theme)) ?? store.themes[0]);
   mount(App, { target: app });
   mount(Layers, { target: layer() });
+  api.configWarning().then((w) => w && toast(w, "err")).catch(() => {});
   flushSync();
   restoreSide();
   store.on(renderChrome);

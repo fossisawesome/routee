@@ -828,3 +828,11 @@ dialog.confirm-dialog { width: min(420px, calc(100vw - 48px)); padding: 18px 20p
 dialog.confirm-dialog:not([open]) { display: none; }
 .confirm-msg { margin: 4px 0 14px; white-space: pre-line; overflow-wrap: anywhere; }
 .confirm-actions { justify-content: flex-end; }
+
+/* find in chat, preview, notifications */
+.find-bar { display: flex; align-items: center; gap: 8px; padding: 0 16px 8px; }
+.find-bar .field { flex: 1 1 auto; min-width: 0; }
+.find-count { flex: 0 0 auto; min-width: 6ch; text-align: right; }
+::highlight(find) { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+::highlight(find-now) { background: var(--accent); color: var(--bg); }
+.preview-address { flex: 1 1 auto; min-width: 0; }
