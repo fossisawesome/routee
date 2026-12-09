@@ -829,6 +829,45 @@ impl Phone {
                 let (me, device) = (self.clone(), device_id.to_string());
                 tauri::async_runtime::spawn_blocking(move || me.on_request(&device, m));
             }
+            Msg::Changes { req, session_id } => {
+                let desk = RemoteDesk { engine: &self.engine, phone: self };
+                match remote::changes_check(&Msg::Changes { req, session_id: session_id.clone() }, &desk) {
+                    Some(Err(no)) => self.send(device_id, no),
+                    Some(Ok(cwd)) => {
+                        let (me, device) = (self.clone(), device_id.to_string());
+                        // Git runs in the folder, which can take a while: not on the message loop.
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let view = crate::gitview::refused(&me.engine.cfg(), &cwd).unwrap_or_else(|| crate::gitview::changes(&cwd));
+                            me.send(&device, remote::changes_msg(req, &session_id, view));
+                        });
+                    }
+                    None => {}
+                }
+            }
+            Msg::Rewind { .. } => {
+                let (app, unlocked, seen) = {
+                    let rt = self.rt.lock().unwrap();
+                    let Some(c) = rt.conns.get(device_id) else { return };
+                    (c.app, c.unlocked, c.seen.clone())
+                };
+                let desk = RemoteDesk { engine: &self.engine, phone: self };
+                match remote::rewind_check(&m, &remote::Phone { app, unlocked, seen: &seen }, &desk) {
+                    Some(Err(no)) => self.send(device_id, no),
+                    Some(Ok(r)) => {
+                        let (me, device) = (self.clone(), device_id.to_string());
+                        let req = if let Msg::Rewind { req, .. } = &m { *req } else { 0 };
+                        spawn(async move {
+                            let result = me.engine.clone().rewind(&r.session_id, r.entry, Some(r.ts), r.conversation, r.code).await;
+                            let (ok, message) = match result {
+                                Ok(()) => (true, "Rewound.".to_string()),
+                                Err(e) => (false, e.to_string()),
+                            };
+                            me.send(&device, Msg::Done { req, ok, message, session_id: Some(r.session_id) });
+                        });
+                    }
+                    None => {}
+                }
+            }
             m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Rename { .. } | Msg::Delete { .. } | Msg::Decide { .. } | Msg::Mark { .. } | Msg::Unqueue { .. } | Msg::Side { .. }) => {
                 self.on_request(device_id, m);
             }
@@ -1393,8 +1432,12 @@ impl Phone {
             return;
         }
         match &ev {
-            UiEvent::Sessions | UiEvent::Busy { .. } | UiEvent::Trust | UiEvent::PermissionResolved { .. } => self.push_lists_soon(),
+            UiEvent::Sessions | UiEvent::Trust | UiEvent::PermissionResolved { .. } => self.push_lists_soon(),
             UiEvent::Queue { session_id, .. } => self.push_queue(session_id),
+            UiEvent::Busy { session_id, .. } => {
+                self.push_lists_soon();
+                self.push_checkpoints(session_id);
+            }
             UiEvent::Entry { session_id, .. } => {
                 // The entry replaces what was streaming; push_entries sends both, in order.
                 self.live.lock().unwrap().remove(session_id);
@@ -1680,6 +1723,18 @@ impl Phone {
         self.push_live();
     }
 
+    /// The prompts of the chat whose files can be rewound, to the apps watching it. Without a
+    /// trusted folder there are none: the engine refuses a code rewind there.
+    fn push_checkpoints(&self, session_id: &str) {
+        let Ok(s) = self.engine.session(session_id) else { return };
+        let entries: Vec<u64> = if self.engine.is_trusted(&s.cwd) { s.checkpoints.iter().map(|c| c.entry as u64).collect() } else { vec![] };
+        for c in self.rt.lock().unwrap().conns.values_mut() {
+            if c.app >= 3 && c.watching.as_ref().is_some_and(|(w, _)| w == session_id) {
+                c.post(Msg::Checkpoints { session_id: session_id.into(), entries: entries.clone() });
+            }
+        }
+    }
+
     /// What waits behind the chat's running turn, to the apps watching it.
     fn push_queue(&self, session_id: &str) {
         let items = self.engine.queued(session_id);
@@ -1710,6 +1765,7 @@ impl Phone {
         self.push_live();
         if let Some(sid) = watched {
             self.push_queue(&sid);
+            self.push_checkpoints(&sid);
         }
     }
 

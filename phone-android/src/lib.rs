@@ -217,6 +217,17 @@ pub struct SessionInfo {
     pub archived: bool,
 }
 
+/// `proto::ChangeItem`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChangeInfo {
+    pub path: String,
+    pub kind: String,
+    pub add: u32,
+    pub del: u32,
+    pub note: String,
+    pub diff: String,
+}
+
 /// `proto::ModelItem`.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ModelInfo {
@@ -253,17 +264,19 @@ pub struct EntryInfo {
     pub removed: u32,
     #[uniffi(default = false)]
     pub sub: bool,
+    #[uniffi(default = 0)]
+    pub ts: i64,
 }
 
 impl From<proto::EntryItem> for EntryInfo {
     fn from(e: proto::EntryItem) -> Self {
-        EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error, id: e.id, added: e.added, removed: e.removed, sub: e.sub }
+        EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error, id: e.id, added: e.added, removed: e.removed, sub: e.sub, ts: e.ts }
     }
 }
 
 impl From<EntryInfo> for proto::EntryItem {
     fn from(e: EntryInfo) -> Self {
-        proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error, id: e.id, added: e.added, removed: e.removed, sub: e.sub }
+        proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error, id: e.id, added: e.added, removed: e.removed, sub: e.sub, ts: e.ts }
     }
 }
 
@@ -304,6 +317,10 @@ pub enum Message {
     Queue { session_id: String, items: Vec<String>, returned: Vec<String> },
     Unqueue { req: u64, session_id: String, index: u32 },
     Side { req: u64, session_id: String, open: bool },
+    Changes { req: u64, session_id: String },
+    ChangesResult { req: u64, session_id: String, state: String, message: String, base: String, files: Vec<ChangeInfo>, more: u32 },
+    Checkpoints { session_id: String, entries: Vec<u64> },
+    Rewind { req: u64, session_id: String, entry: u64, ts: i64, conversation: bool, code: bool },
     Step { session_id: String, n: u64 },
     StepDetail { session_id: String, n: u64, input: String, diff: String, output: String, error: bool, running: bool },
     /// `reason` as in [`RingInfo`].
@@ -413,6 +430,18 @@ impl From<Msg> for Message {
             Msg::Queue { session_id, items, returned } => Message::Queue { session_id, items, returned },
             Msg::Unqueue { req, session_id, index } => Message::Unqueue { req, session_id, index },
             Msg::Side { req, session_id, open } => Message::Side { req, session_id, open },
+            Msg::Changes { req, session_id } => Message::Changes { req, session_id },
+            Msg::ChangesResult { req, session_id, state, message, base, files, more } => Message::ChangesResult {
+                req,
+                session_id,
+                state,
+                message,
+                base,
+                files: files.into_iter().map(|f| ChangeInfo { path: f.path, kind: f.kind, add: f.add, del: f.del, note: f.note, diff: f.diff }).collect(),
+                more,
+            },
+            Msg::Checkpoints { session_id, entries } => Message::Checkpoints { session_id, entries },
+            Msg::Rewind { req, session_id, entry, ts, conversation, code } => Message::Rewind { req, session_id, entry, ts, conversation, code },
             Msg::Step { session_id, n } => Message::Step { session_id, n },
             Msg::StepDetail { session_id, n, input, diff, output, error, running } => {
                 Message::StepDetail { session_id, n, input, diff, output, error, running }
@@ -517,6 +546,18 @@ impl TryFrom<Message> for Msg {
             Message::Queue { session_id, items, returned } => Msg::Queue { session_id, items, returned },
             Message::Unqueue { req, session_id, index } => Msg::Unqueue { req, session_id, index },
             Message::Side { req, session_id, open } => Msg::Side { req, session_id, open },
+            Message::Changes { req, session_id } => Msg::Changes { req, session_id },
+            Message::ChangesResult { req, session_id, state, message, base, files, more } => Msg::ChangesResult {
+                req,
+                session_id,
+                state,
+                message,
+                base,
+                files: files.into_iter().map(|f| proto::ChangeItem { path: f.path, kind: f.kind, add: f.add, del: f.del, note: f.note, diff: f.diff }).collect(),
+                more,
+            },
+            Message::Checkpoints { session_id, entries } => Msg::Checkpoints { session_id, entries },
+            Message::Rewind { req, session_id, entry, ts, conversation, code } => Msg::Rewind { req, session_id, entry, ts, conversation, code },
             Message::Step { session_id, n } => Msg::Step { session_id, n },
             Message::StepDetail { session_id, n, input, diff, output, error, running } => {
                 Msg::StepDetail { session_id, n, input, diff, output, error, running }

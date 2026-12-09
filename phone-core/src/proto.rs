@@ -85,6 +85,20 @@ pub struct SessionItem {
     pub archived: bool,
 }
 
+/// One file of a chat's folder that differs from the remote, for the app's changes sheet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeItem {
+    pub path: String,
+    /// "modified", "new", "deleted" or "renamed".
+    pub kind: String,
+    pub add: u32,
+    pub del: u32,
+    /// Why contents are missing or cut: "binary", "large", "link", "unread" or "clipped".
+    pub note: String,
+    /// Changed lines as `+ text` and `- text`, places in the file apart by a line of `…`.
+    pub diff: String,
+}
+
 /// One model the app may pick, with the efforts it takes (lowest first).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelItem {
@@ -131,6 +145,13 @@ pub struct EntryItem {
     /// A call made inside a subagent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sub: bool,
+    /// When a `you` entry was sent (unix seconds), which a rewind names.
+    #[serde(default, skip_serializing_if = "is_zero_time")]
+    pub ts: i64,
+}
+
+fn is_zero_time(n: &i64) -> bool {
+    *n == 0
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -228,6 +249,18 @@ pub enum Msg {
     /// phone → routee: open the read-only side chat of a chat (the answer names it), or clear it.
     /// Needs the phone unlocked.
     Side { req: u64, session_id: String, open: bool },
+    /// phone → routee: what differs from the remote in a chat's folder. Read only, and only
+    /// where the desktop would look (a trusted folder).
+    Changes { req: u64, session_id: String },
+    /// routee → phone: the answer. `state`: "ok", "gone", "no_folder", "untrusted",
+    /// "untrusted_repo", "no_git", "not_repo" or "error"; `base`: what it is compared with.
+    ChangesResult { req: u64, session_id: String, state: String, message: String, base: String, files: Vec<ChangeItem>, more: u32 },
+    /// routee → phone: the prompts of the watched chat whose files can be rewound too (a
+    /// checkpoint exists and the folder is trusted).
+    Checkpoints { session_id: String, entries: Vec<u64> },
+    /// phone → routee: rewind a chat to before the prompt at `entry`, sent at `ts`: its
+    /// conversation, its files, or both. Needs the phone unlocked.
+    Rewind { req: u64, session_id: String, entry: u64, ts: i64, conversation: bool, code: bool },
     /// phone → routee: the tool step at entry `n` of the watched session.
     Step { session_id: String, n: u64 },
     /// routee → phone: its input, the change it makes (lines starting `-` or `+`) and what came
@@ -330,6 +363,10 @@ mod tests {
         assert_eq!(serde_json::from_str::<EntryItem>(j).unwrap(), e);
         for m in [
             Msg::Step { session_id: "s".into(), n: 3 },
+            Msg::Checkpoints { session_id: "s".into(), entries: vec![2, 5] },
+            Msg::Changes { req: 2, session_id: "s".into() },
+            Msg::ChangesResult { req: 2, session_id: "s".into(), state: "ok".into(), message: String::new(), base: "origin/main".into(), files: vec![ChangeItem { path: "a".into(), kind: "new".into(), add: 1, del: 0, note: String::new(), diff: "+ x".into() }], more: 0 },
+            Msg::Rewind { req: 1, session_id: "s".into(), entry: 2, ts: 99, conversation: true, code: false },
             Msg::StepDetail { session_id: "s".into(), n: 3, input: "ls".into(), diff: String::new(), output: "a".into(), error: false, running: true },
         ] {
             assert_eq!(serde_json::from_str::<Msg>(&serde_json::to_string(&m).unwrap()).unwrap(), m);

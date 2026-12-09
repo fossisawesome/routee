@@ -84,8 +84,107 @@ pub trait Desk {
 }
 
 /// What this routee understands of the app's messages, told to it in `Catalog`: 3 adds
-/// queueing, pinning, searching and side chats.
-pub const PC_LEVEL: u32 = 3;
+/// queueing, pinning, searching and side chats; 4 adds rewind, changes and attachments.
+pub const PC_LEVEL: u32 = 4;
+
+/// A rewind the phone may ask the engine for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rewind {
+    pub session_id: String,
+    pub entry: usize,
+    pub ts: i64,
+    pub conversation: bool,
+    pub code: bool,
+}
+
+/// Whether a rewind request may go to the engine, or the `Done` that refuses it. The engine
+/// still checks the message, the checkpoint and the folder's trust, and its words reach the app.
+pub fn rewind_check(m: &Msg, phone: &Phone, desk: &dyn Desk) -> Option<Result<Rewind, Msg>> {
+    let Msg::Rewind { req, session_id, entry, ts, conversation, code } = m else { return None };
+    let no = |why: &str, id: Option<String>| Some(Err(done(*req, false, why, id)));
+    if !phone.unlocked {
+        return no("Unlock your phone first.", None);
+    }
+    if !(*conversation || *code) {
+        return no("Pick what to rewind.", None);
+    }
+    let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
+        return no("That chat is gone.", None);
+    };
+    if s.busy {
+        return no("That chat is still working. Stop it first.", Some(s.id));
+    }
+    Some(Ok(Rewind { session_id: s.id, entry: *entry as usize, ts: *ts, conversation: *conversation, code: *code }))
+}
+
+const CHANGE_FILES: usize = 30;
+/// Characters of changed lines in one answer, and in one line: at six bytes each at worst, the
+/// answer stays within [`MESSAGE_BYTES`].
+const CHANGE_CHARS: usize = 20_000;
+const CHANGE_LINE_CHARS: usize = 200;
+
+/// The chat whose folder `Changes` asks about, or the answer that refuses it.
+pub fn changes_check(m: &Msg, desk: &dyn Desk) -> Option<Result<String, Msg>> {
+    let Msg::Changes { req, session_id } = m else { return None };
+    Some(match desk.sessions().into_iter().find(|s| &s.id == session_id) {
+        Some(s) => Ok(s.cwd),
+        None => Err(Msg::ChangesResult {
+            req: *req,
+            session_id: session_id.clone(),
+            state: "gone".into(),
+            message: "That chat is gone.".into(),
+            base: String::new(),
+            files: vec![],
+            more: 0,
+        }),
+    })
+}
+
+/// The desktop's view of a folder as one message: the first files, the changed lines of them
+/// cut to fit.
+pub fn changes_msg(req: u64, session_id: &str, view: crate::gitview::GitView) -> Msg {
+    let mut room = CHANGE_CHARS;
+    let more = view.more + view.files.len().saturating_sub(CHANGE_FILES);
+    let files = view
+        .files
+        .into_iter()
+        .take(CHANGE_FILES)
+        .map(|f| {
+            let mut diff = String::new();
+            let mut clipped = false;
+            'hunks: for (i, hunk) in f.hunks.iter().enumerate() {
+                if i > 0 {
+                    diff.push_str("…\n");
+                }
+                for l in hunk {
+                    let text = crate::seal::redact(&clip(&l.text, CHANGE_LINE_CHARS));
+                    let row = format!("{} {}\n", if l.add { '+' } else { '-' }, text);
+                    let cost = row.chars().count();
+                    if cost > room {
+                        clipped = true;
+                        break 'hunks;
+                    }
+                    room -= cost;
+                    diff.push_str(&row);
+                }
+            }
+            let note = match (f.note, clipped) {
+                (Some(n), _) => n.to_string(),
+                (None, true) => "clipped".to_string(),
+                (None, false) => String::new(),
+            };
+            routee_phone_core::proto::ChangeItem {
+                path: clip(&f.path, LINE_CHARS),
+                kind: f.kind.to_string(),
+                add: f.add as u32,
+                del: f.del as u32,
+                note,
+                diff: diff.trim_end().to_string(),
+            }
+        })
+        .collect();
+    Msg::ChangesResult { req, session_id: session_id.into(), state: view.state.into(), message: clip(&view.message, LINE_CHARS), base: clip(&view.base, LINE_CHARS), files, more: more as u32 }
+}
 
 /// Most chats a search answers with, and the longest query.
 const SEARCH_HITS: usize = 100;
@@ -421,7 +520,13 @@ pub fn entry_item(n: usize, e: &Entry, app: u32) -> Option<EntryItem> {
     let new = app >= 3;
     let item = |kind: &str, text: String, error: bool| Some(EntryItem { n: n as u64, kind: kind.into(), text, error, ..Default::default() });
     match e {
-        Entry::User { text, .. } => item("you", clip(text, USER_CHARS), false),
+        Entry::User { text, ts } => {
+            let mut out = item("you", clip(text, USER_CHARS), false)?;
+            if new {
+                out.ts = *ts;
+            }
+            Some(out)
+        }
         Entry::Assistant { text, .. } => item("reply", clip(text, REPLY_CHARS), false),
         Entry::ToolUse { id, name, input, subagent } => {
             let mut out = item("tool", tool_line(name, input), false)?;
@@ -740,6 +845,74 @@ mod tests {
         assert_eq!(answer(3, ask(&"x".repeat(201)), false, &[], &mut d), Some(Msg::Found { req: 7, ids: vec![] }));
         d.found = (0..500).map(|i| format!("c{i}")).chain(["s1".to_string()]).collect();
         assert_eq!(answer(3, ask("x"), false, &[], &mut d), Some(Msg::Found { req: 7, ids: vec!["s1".into()] }));
+    }
+
+    #[test]
+    fn a_rewind_needs_an_unlocked_phone_a_choice_and_a_chat_that_isn_t_running() {
+        let mut d = FakeDesk::default();
+        let ask = |conversation, code| Msg::Rewind { req: 1, session_id: "s1".into(), entry: 4, ts: 99, conversation, code };
+        let seen = HashSet::new();
+        let check = |m: &Msg, unlocked, d: &FakeDesk| rewind_check(m, &Phone { app: 3, unlocked, seen: &seen }, d).unwrap();
+        let why = |r: Result<Rewind, Msg>| match r {
+            Err(Msg::Done { ok: false, message, .. }) => message,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(why(check(&ask(true, false), false, &d)), "Unlock your phone first.");
+        assert_eq!(why(check(&ask(false, false), true, &d)), "Pick what to rewind.");
+        assert_eq!(
+            check(&ask(true, true), true, &d),
+            Ok(Rewind { session_id: "s1".into(), entry: 4, ts: 99, conversation: true, code: true })
+        );
+        d.busy = true;
+        assert_eq!(why(check(&ask(true, false), true, &d)), "That chat is still working. Stop it first.");
+        let gone = Msg::Rewind { req: 1, session_id: "x".into(), entry: 0, ts: 0, conversation: true, code: false };
+        assert_eq!(why(check(&gone, true, &d)), "That chat is gone.");
+        assert!(rewind_check(&Msg::Ping { n: 1 }, &Phone { app: 3, unlocked: true, seen: &seen }, &d).is_none());
+    }
+
+    fn file(path: &str, lines: usize, width: usize, note: Option<&'static str>) -> crate::gitview::File {
+        let hunk = (0..lines).map(|n| crate::gitview::Line { n, add: n % 2 == 0, text: "x".repeat(width) }).collect();
+        crate::gitview::File { path: path.into(), from: None, kind: "modified", add: lines, del: 0, note, hunks: vec![hunk, vec![crate::gitview::Line { n: 99, add: true, text: "tail".into() }]] }
+    }
+
+    #[test]
+    fn changes_are_for_a_chat_that_exists_and_come_back_clipped() {
+        let d = FakeDesk::default();
+        assert_eq!(changes_check(&Msg::Changes { req: 1, session_id: "s1".into() }, &d), Some(Ok("C:\\code\\routee".into())));
+        match changes_check(&Msg::Changes { req: 1, session_id: "x".into() }, &d) {
+            Some(Err(Msg::ChangesResult { state, files, .. })) => assert_eq!((state.as_str(), files.len()), ("gone", 0)),
+            other => panic!("{other:?}"),
+        }
+        let view = crate::gitview::GitView {
+            state: "ok",
+            base: "origin/main".into(),
+            files: vec![file("a.rs", 3, 5, None), file("b.bin", 0, 0, Some("binary"))],
+            ..Default::default()
+        };
+        let Msg::ChangesResult { files, base, more, .. } = changes_msg(5, "s1", view) else { panic!() };
+        assert_eq!((base.as_str(), more), ("origin/main", 0));
+        assert_eq!(files[0].diff, "+ xxxxx\n- xxxxx\n+ xxxxx\n…\n+ tail");
+        assert_eq!((files[1].note.as_str(), files[1].kind.as_str()), ("binary", "modified"));
+    }
+
+    #[test]
+    fn the_worst_changes_still_fit_one_message() {
+        let files: Vec<_> = (0..80).map(|i| file(&format!("f{i}"), 400, 900, None)).collect();
+        let view = crate::gitview::GitView { state: "ok", files, more: 5, ..Default::default() };
+        let msg = changes_msg(1, "s", view);
+        let Msg::ChangesResult { files, more, .. } = &msg else { panic!() };
+        assert_eq!((files.len(), *more), (CHANGE_FILES, 55));
+        assert_eq!(files[0].note, "clipped");
+        let total: usize = files.iter().map(|f| f.diff.chars().count()).sum();
+        assert!(total <= CHANGE_CHARS, "{total}");
+        assert!(serde_json::to_vec(&msg).unwrap().len() < 130_000);
+    }
+
+    #[test]
+    fn your_messages_carry_their_time_for_a_newer_app_only() {
+        let entries = vec![Entry::User { text: "go".into(), ts: 1234 }];
+        assert_eq!(entries_from(&entries, 0, 3)[0].ts, 1234);
+        assert_eq!(entries_from(&entries, 0, 2)[0].ts, 0);
     }
 
     #[test]
