@@ -211,6 +211,10 @@ pub struct SessionInfo {
     pub job: bool,
     pub project: String,
     pub status: String,
+    #[uniffi(default = false)]
+    pub pinned: bool,
+    #[uniffi(default = false)]
+    pub archived: bool,
 }
 
 /// `proto::ModelItem`.
@@ -285,7 +289,7 @@ pub enum Message {
     /// `kind`: "reply", "diff", "sessions" or "notice".
     Show { call_id: String, kind: String, title: String, body: String },
     Hello { app: u32 },
-    Catalog { models: Vec<ModelInfo> },
+    Catalog { models: Vec<ModelInfo>, commands: Vec<String> },
     Subscribe { on: bool },
     Sessions { items: Vec<SessionInfo>, folders: Vec<String> },
     Pending { items: Vec<PendingInfo> },
@@ -294,6 +298,12 @@ pub enum Message {
     Older { session_id: String, before: u64 },
     Earlier { session_id: String, entries: Vec<EntryInfo> },
     Live { session_id: String, text: String },
+    Mark { req: u64, session_id: String, pinned: bool, archived: bool },
+    Search { req: u64, query: String },
+    Found { req: u64, ids: Vec<String> },
+    Queue { session_id: String, items: Vec<String>, returned: Vec<String> },
+    Unqueue { req: u64, session_id: String, index: u32 },
+    Side { req: u64, session_id: String, open: bool },
     Step { session_id: String, n: u64 },
     StepDetail { session_id: String, n: u64, input: String, diff: String, output: String, error: bool, running: bool },
     /// `reason` as in [`RingInfo`].
@@ -358,14 +368,15 @@ impl From<Msg> for Message {
             Msg::ApprovalResolved { request_id } => Message::ApprovalResolved { request_id },
             Msg::Show { call_id, kind, title, body } => Message::Show { call_id, kind: name_of(&kind), title, body },
             Msg::Hello { app } => Message::Hello { app },
-            Msg::Catalog { models } => Message::Catalog {
+            Msg::Catalog { models, commands } => Message::Catalog {
+                commands,
                 models: models.into_iter().map(|m| ModelInfo { id: m.id, alias: m.alias, efforts: m.efforts }).collect(),
             },
             Msg::Subscribe { on } => Message::Subscribe { on },
             Msg::Sessions { items, folders } => Message::Sessions {
                 items: items
                     .into_iter()
-                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status })
+                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status, pinned: i.pinned, archived: i.archived })
                     .collect(),
                 folders,
             },
@@ -395,6 +406,12 @@ impl From<Msg> for Message {
                 entries: entries.into_iter().map(EntryInfo::from).collect(),
             },
             Msg::Live { session_id, text } => Message::Live { session_id, text },
+            Msg::Mark { req, session_id, pinned, archived } => Message::Mark { req, session_id, pinned, archived },
+            Msg::Search { req, query } => Message::Search { req, query },
+            Msg::Found { req, ids } => Message::Found { req, ids },
+            Msg::Queue { session_id, items, returned } => Message::Queue { session_id, items, returned },
+            Msg::Unqueue { req, session_id, index } => Message::Unqueue { req, session_id, index },
+            Msg::Side { req, session_id, open } => Message::Side { req, session_id, open },
             Msg::Step { session_id, n } => Message::Step { session_id, n },
             Msg::StepDetail { session_id, n, input, diff, output, error, running } => {
                 Message::StepDetail { session_id, n, input, diff, output, error, running }
@@ -452,14 +469,15 @@ impl TryFrom<Message> for Msg {
             Message::ApprovalResolved { request_id } => Msg::ApprovalResolved { request_id },
             Message::Show { call_id, kind, title, body } => Msg::Show { call_id, kind: parse_name::<ShowKind>(&kind, "show kind")?, title, body },
             Message::Hello { app } => Msg::Hello { app },
-            Message::Catalog { models } => Msg::Catalog {
+            Message::Catalog { models, commands } => Msg::Catalog {
+                commands,
                 models: models.into_iter().map(|m| proto::ModelItem { id: m.id, alias: m.alias, efforts: m.efforts }).collect(),
             },
             Message::Subscribe { on } => Msg::Subscribe { on },
             Message::Sessions { items, folders } => Msg::Sessions {
                 items: items
                     .into_iter()
-                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status })
+                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status, pinned: i.pinned, archived: i.archived })
                     .collect(),
                 folders,
             },
@@ -491,6 +509,12 @@ impl TryFrom<Message> for Msg {
                 entries: entries.into_iter().map(proto::EntryItem::from).collect(),
             },
             Message::Live { session_id, text } => Msg::Live { session_id, text },
+            Message::Mark { req, session_id, pinned, archived } => Msg::Mark { req, session_id, pinned, archived },
+            Message::Search { req, query } => Msg::Search { req, query },
+            Message::Found { req, ids } => Msg::Found { req, ids },
+            Message::Queue { session_id, items, returned } => Msg::Queue { session_id, items, returned },
+            Message::Unqueue { req, session_id, index } => Msg::Unqueue { req, session_id, index },
+            Message::Side { req, session_id, open } => Msg::Side { req, session_id, open },
             Message::Step { session_id, n } => Msg::Step { session_id, n },
             Message::StepDetail { session_id, n, input, diff, output, error, running } => {
                 Msg::StepDetail { session_id, n, input, diff, output, error, running }

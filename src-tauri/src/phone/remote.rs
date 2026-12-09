@@ -70,6 +70,31 @@ pub trait Desk {
     fn rename(&mut self, session_id: &str, title: &str) -> Result<(), String>;
     fn delete(&mut self, session_id: &str) -> Result<(), String>;
     fn decide(&mut self, request_id: &str, allow: bool) -> Resolved;
+    /// Puts a prompt behind the chat's running turn.
+    fn queue(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String>;
+    /// Takes the queued prompt at `index` off; false when there is none.
+    fn unqueue(&mut self, session_id: &str, index: usize) -> bool;
+    fn mark(&mut self, session_id: &str, pinned: bool, archived: bool) -> Result<(), String>;
+    /// The chats whose prompts or replies hold `query`, best first.
+    fn search(&self, query: &str) -> Vec<String>;
+    /// The side chat beside a chat, as a session item: it isn't in [`Desk::sessions`].
+    fn side_item(&self, session_id: &str) -> Option<SessionItem>;
+    /// Opens (returning its id) or clears (returning nothing) the side chat of `parent`.
+    fn side(&mut self, parent: &str, open: bool) -> Result<String, String>;
+}
+
+/// Most chats a search answers with, and the longest query.
+const SEARCH_HITS: usize = 100;
+const MAX_QUERY: usize = 200;
+
+/// The chats list as an app sees it: below 3, no archived chats and no pins; from 3, all of
+/// it, flagged, in the order routee made (the app sets pinned and archived ones apart).
+pub fn list_for_app(mut list: Vec<SessionItem>, app: u32) -> Vec<SessionItem> {
+    if app < 3 {
+        list.retain(|s| !s.archived);
+        list.iter_mut().for_each(|s| s.pinned = false);
+    }
+    list
 }
 
 /// One spelling per folder, as `folderKey` in `src/projects.ts`: Windows paths don't care about
@@ -136,6 +161,8 @@ pub fn should_notify(from_phone: bool, idle: Option<Duration>) -> bool {
 
 /// What the phone has shown about itself.
 pub struct Phone<'a> {
+    /// What the app said it understands (`Hello`).
+    pub app: u32,
     pub unlocked: bool,
     pub seen: &'a HashSet<String>,
 }
@@ -164,10 +191,13 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
             let Some(mode) = MODES.iter().find(|m| **m == mode.as_str()) else {
                 return Some(done(req, false, "That isn't a mode routee knows.", None));
             };
-            let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
+            let found = desk.sessions().into_iter().find(|s| &s.id == session_id);
+            // A side chat is no list item, but it takes prompts.
+            let found = found.or_else(|| desk.side_item(session_id).filter(|_| phone.app >= 3));
+            let Some(s) = found else {
                 return Some(done(req, false, "That chat is gone.", None));
             };
-            if s.busy {
+            if s.busy && phone.app < 3 {
                 return Some(done(req, false, "That chat is still working. Stop it first.", Some(s.id)));
             }
             // The engine would quietly route around a model it can't find, so say so instead.
@@ -185,6 +215,12 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
                 },
                 None => None,
             };
+            if s.busy {
+                return Some(match desk.queue(&s.id, text, talk::engine_mode(mode), model.as_deref(), effort) {
+                    Ok(()) => done(req, true, "Queued. It runs when this turn is done.", Some(s.id)),
+                    Err(e) => done(req, false, &e, Some(s.id)),
+                });
+            }
             match desk.send(&s.id, text, talk::engine_mode(mode), model.as_deref(), effort) {
                 Ok(()) => done(req, true, if s.trusted { "Sent." } else { "Sent. This folder isn't trusted, so it runs read-only in plan mode." }, Some(s.id)),
                 Err(e) => done(req, false, &e, Some(s.id)),
@@ -241,6 +277,55 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
             }
             match desk.delete(&s.id) {
                 Ok(()) => done(req, true, "Deleted.", Some(s.id)),
+                Err(e) => done(req, false, &e, Some(s.id)),
+            }
+        }
+        Msg::Mark { req, session_id, pinned, archived } => {
+            let req = *req;
+            if !phone.unlocked {
+                return Some(done(req, false, "Unlock your phone first.", None));
+            }
+            let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
+                return Some(done(req, false, "That chat is gone.", None));
+            };
+            match desk.mark(&s.id, *pinned && !*archived, *archived) {
+                Ok(()) => done(req, true, if *archived { "Put away." } else if *pinned { "Pinned." } else { "Done." }, Some(s.id)),
+                Err(e) => done(req, false, &e, Some(s.id)),
+            }
+        }
+        Msg::Search { req, query } => {
+            let query = query.trim();
+            let ids = if query.is_empty() || query.chars().count() > MAX_QUERY {
+                vec![]
+            } else {
+                // Only chats the app is shown.
+                let shown: HashSet<String> = list_for_app(desk.sessions(), phone.app).into_iter().map(|s| s.id).collect();
+                desk.search(query).into_iter().filter(|id| shown.contains(id)).take(SEARCH_HITS).collect()
+            };
+            Msg::Found { req: *req, ids }
+        }
+        Msg::Unqueue { req, session_id, index } => {
+            let req = *req;
+            if !desk.sessions().iter().any(|s| &s.id == session_id) && desk.side_item(session_id).is_none() {
+                return Some(done(req, false, "That chat is gone.", None));
+            }
+            if desk.unqueue(session_id, *index as usize) {
+                done(req, true, "Taken off.", Some(session_id.clone()))
+            } else {
+                done(req, false, "That one has already started.", Some(session_id.clone()))
+            }
+        }
+        Msg::Side { req, session_id, open } => {
+            let req = *req;
+            if !phone.unlocked {
+                return Some(done(req, false, "Unlock your phone first.", None));
+            }
+            let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id) else {
+                return Some(done(req, false, "That chat is gone.", None));
+            };
+            match desk.side(&s.id, *open) {
+                Ok(side) if *open => done(req, true, "Side chat.", Some(side)),
+                Ok(_) => done(req, true, "Side chat cleared.", Some(s.id)),
                 Err(e) => done(req, false, &e, Some(s.id)),
             }
         }
@@ -483,6 +568,12 @@ mod tests {
         busy: bool,
         untrusted: bool,
         answer: Option<Resolved>,
+        queued: Vec<(String, String)>,
+        /// What is queued behind the chat.
+        waiting: usize,
+        marked: Vec<(String, bool, bool)>,
+        found: Vec<String>,
+        sides: Vec<(String, bool)>,
     }
 
     impl Desk for FakeDesk {
@@ -498,6 +589,8 @@ mod tests {
                 job: false,
                 project: String::new(),
                 status: String::new(),
+                pinned: false,
+                archived: false,
             }]
         }
         fn models(&self) -> Vec<ModelItem> {
@@ -542,14 +635,124 @@ mod tests {
             self.decided.push((request_id.into(), allow));
             self.answer.unwrap_or(Resolved::Done)
         }
+        fn queue(&mut self, session_id: &str, text: &str, _: &str, _: Option<&str>, _: Option<Effort>) -> Result<(), String> {
+            self.queued.push((session_id.into(), text.into()));
+            Ok(())
+        }
+        fn unqueue(&mut self, _: &str, index: usize) -> bool {
+            let found = index < self.waiting;
+            if found {
+                self.waiting -= 1;
+            }
+            found
+        }
+        fn mark(&mut self, session_id: &str, pinned: bool, archived: bool) -> Result<(), String> {
+            self.marked.push((session_id.into(), pinned, archived));
+            Ok(())
+        }
+        fn search(&self, _: &str) -> Vec<String> {
+            self.found.clone()
+        }
+        fn side_item(&self, session_id: &str) -> Option<SessionItem> {
+            (session_id == "side1").then(|| SessionItem { id: "side1".into(), busy: self.busy, trusted: true, ..Default::default() })
+        }
+        fn side(&mut self, parent: &str, open: bool) -> Result<String, String> {
+            self.sides.push((parent.into(), open));
+            Ok(if open { "side1".into() } else { String::new() })
+        }
     }
 
     fn run(m: Msg, unlocked: bool, seen: &[&str], d: &mut FakeDesk) -> (bool, String) {
-        let seen: HashSet<String> = seen.iter().map(|s| s.to_string()).collect();
-        match handle(&m, &Phone { unlocked, seen: &seen }, d) {
+        run_app(2, m, unlocked, seen, d)
+    }
+
+    fn run_app(app: u32, m: Msg, unlocked: bool, seen: &[&str], d: &mut FakeDesk) -> (bool, String) {
+        match answer(app, m, unlocked, seen, d) {
             Some(Msg::Done { ok, message, .. }) => (ok, message),
             other => panic!("{other:?}"),
         }
+    }
+
+    fn answer(app: u32, m: Msg, unlocked: bool, seen: &[&str], d: &mut FakeDesk) -> Option<Msg> {
+        let seen: HashSet<String> = seen.iter().map(|s| s.to_string()).collect();
+        handle(&m, &Phone { app, unlocked, seen: &seen }, d)
+    }
+
+    #[test]
+    fn a_busy_chat_queues_for_a_newer_app_and_still_refuses_an_older_one() {
+        let mut d = FakeDesk { busy: true, ..Default::default() };
+        let (ok, msg) = run(prompt("also lint", "plan", "s1"), true, &[], &mut d);
+        assert_eq!((ok, msg.as_str()), (false, "That chat is still working. Stop it first."));
+        assert!(d.queued.is_empty() && d.sent.is_empty());
+        assert_eq!(run_app(3, prompt("also lint", "plan", "s1"), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        assert!(run_app(3, prompt("also lint", "plan", "s1"), true, &[], &mut d).0);
+        assert_eq!(d.queued, [("s1".into(), "also lint".into())]);
+        assert!(d.sent.is_empty());
+        // A chat that isn't busy just runs.
+        d.busy = false;
+        assert!(run_app(3, prompt("go", "plan", "s1"), true, &[], &mut d).0);
+        assert_eq!(d.sent.len(), 1);
+    }
+
+    #[test]
+    fn a_queued_prompt_comes_off_locked_but_only_if_it_is_still_there() {
+        let mut d = FakeDesk { waiting: 2, ..Default::default() };
+        let off = |i: u32| Msg::Unqueue { req: 1, session_id: "s1".into(), index: i };
+        assert!(run_app(3, off(1), false, &[], &mut d).0);
+        assert_eq!(run_app(3, off(1), false, &[], &mut d), (false, "That one has already started.".into()));
+        assert_eq!(d.waiting, 1);
+        assert_eq!(run_app(3, Msg::Unqueue { req: 1, session_id: "nope".into(), index: 0 }, false, &[], &mut d), (false, "That chat is gone.".into()));
+    }
+
+    #[test]
+    fn pinning_and_putting_away_need_the_phone_unlocked() {
+        let mut d = FakeDesk::default();
+        let mark = |pinned, archived| Msg::Mark { req: 1, session_id: "s1".into(), pinned, archived };
+        assert_eq!(run_app(3, mark(true, false), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        assert!(run_app(3, mark(true, false), true, &[], &mut d).0);
+        // Putting away unpins.
+        assert!(run_app(3, mark(true, true), true, &[], &mut d).0);
+        assert_eq!(d.marked, [("s1".into(), true, false), ("s1".into(), false, true)]);
+        assert_eq!(run_app(3, Msg::Mark { req: 1, session_id: "x".into(), pinned: true, archived: false }, true, &[], &mut d), (false, "That chat is gone.".into()));
+    }
+
+    #[test]
+    fn the_list_an_older_app_gets_has_no_archived_chats_or_pins() {
+        let chat = |id: &str, pinned, archived| SessionItem { id: id.into(), pinned, archived, ..Default::default() };
+        let all = || vec![chat("a", false, false), chat("b", false, true), chat("c", true, false), chat("d", false, false)];
+        let ids = |l: Vec<SessionItem>| l.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids(list_for_app(all(), 3)), ["a", "b", "c", "d"]);
+        let old = list_for_app(all(), 2);
+        assert_eq!(ids(old.clone()), ["a", "c", "d"]);
+        assert!(old.iter().all(|s| !s.pinned && !s.archived));
+    }
+
+    #[test]
+    fn search_answers_only_with_chats_the_app_is_shown() {
+        let mut d = FakeDesk { found: vec!["gone".into(), "s1".into()], ..Default::default() };
+        let ask = |q: &str| Msg::Search { req: 7, query: q.into() };
+        assert_eq!(answer(3, ask(" race "), false, &[], &mut d), Some(Msg::Found { req: 7, ids: vec!["s1".into()] }));
+        assert_eq!(answer(3, ask("  "), false, &[], &mut d), Some(Msg::Found { req: 7, ids: vec![] }));
+        assert_eq!(answer(3, ask(&"x".repeat(201)), false, &[], &mut d), Some(Msg::Found { req: 7, ids: vec![] }));
+        d.found = (0..500).map(|i| format!("c{i}")).chain(["s1".to_string()]).collect();
+        assert_eq!(answer(3, ask("x"), false, &[], &mut d), Some(Msg::Found { req: 7, ids: vec!["s1".into()] }));
+    }
+
+    #[test]
+    fn a_side_chat_opens_unlocked_and_takes_prompts_only_from_a_newer_app() {
+        let mut d = FakeDesk::default();
+        let side = |open| Msg::Side { req: 1, session_id: "s1".into(), open };
+        assert_eq!(run_app(3, side(true), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        match answer(3, side(true), true, &[], &mut d) {
+            Some(Msg::Done { ok: true, session_id: Some(id), .. }) => assert_eq!(id, "side1"),
+            other => panic!("{other:?}"),
+        }
+        assert!(run_app(3, side(false), true, &[], &mut d).0);
+        assert_eq!(d.sides, [("s1".into(), true), ("s1".into(), false)]);
+        // A side chat can't have one of its own: it isn't a listed chat.
+        assert_eq!(run_app(3, Msg::Side { req: 1, session_id: "side1".into(), open: true }, true, &[], &mut d), (false, "That chat is gone.".into()));
+        assert!(run_app(3, prompt("what is x?", "auto", "side1"), true, &[], &mut d).0);
+        assert_eq!(run(prompt("what is x?", "plan", "side1"), true, &[], &mut d), (false, "That chat is gone.".into()));
     }
 
     fn prompt(text: &str, mode: &str, session: &str) -> Msg {

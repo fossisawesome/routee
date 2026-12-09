@@ -56,7 +56,7 @@ pub enum ShowKind {
 }
 
 /// One session, for the app's sessions list.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionItem {
     pub id: String,
     pub title: String,
@@ -76,6 +76,13 @@ pub struct SessionItem {
     /// "running", "waiting" (an approval), "question", "error" or "".
     #[serde(default)]
     pub status: String,
+    // The rest only for an app that says 3.
+    /// Kept at the top of the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// Put away. Only an app that says 3 is sent these.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 /// One model the app may pick, with the efforts it takes (lowest first).
@@ -178,7 +185,12 @@ pub enum Msg {
     /// first release (`Catalog` on) only to an app that says 2 or more.
     Hello { app: u32 },
     /// routee → phone: the models turned on, sent with the lists.
-    Catalog { models: Vec<ModelItem> },
+    /// `commands`: the slash commands the app may offer, each starting with `/`.
+    Catalog {
+        models: Vec<ModelItem>,
+        #[serde(default)]
+        commands: Vec<String>,
+    },
     /// phone → routee: the app is open (`on`) and wants [`Msg::Sessions`] and [`Msg::Pending`]
     /// as they change, or is going to the background.
     Subscribe { on: bool },
@@ -198,6 +210,20 @@ pub enum Msg {
     /// routee → phone: the end of the watched session's reply that is still being written; the
     /// whole of it each time, empty once its entry has arrived.
     Live { session_id: String, text: String },
+    /// phone → routee: pin or put away a chat. Needs the phone unlocked.
+    Mark { req: u64, session_id: String, pinned: bool, archived: bool },
+    /// phone → routee: the chats whose prompts or replies hold `query`.
+    Search { req: u64, query: String },
+    /// routee → phone: the answer, best first.
+    Found { req: u64, ids: Vec<String> },
+    /// routee → phone: what waits behind the running turn of the watched chat, and prompts
+    /// that were taken off the queue unrun.
+    Queue { session_id: String, items: Vec<String>, returned: Vec<String> },
+    /// phone → routee: take the queued prompt at `index` off. Needs no unlock.
+    Unqueue { req: u64, session_id: String, index: u32 },
+    /// phone → routee: open the read-only side chat of a chat (the answer names it), or clear it.
+    /// Needs the phone unlocked.
+    Side { req: u64, session_id: String, open: bool },
     /// phone → routee: the tool step at entry `n` of the watched session.
     Step { session_id: String, n: u64 },
     /// routee → phone: its input, the change it makes (lines starting `-` or `+`) and what came

@@ -154,7 +154,7 @@ fn every_message_survives_the_trip_through_kotlin_types() {
         Msg::Show { call_id: "c".into(), kind: ShowKind::Diff, title: "t".into(), body: "b".into() },
         Msg::Subscribe { on: true },
         Msg::Sessions {
-            items: vec![SessionItem { id: "s".into(), title: "t".into(), folder: "f".into(), cwd: "C:/f".into(), busy: true, trusted: false, updated: 9, job: true, project: "f".into(), status: "waiting".into() }],
+            items: vec![SessionItem { id: "s".into(), title: "t".into(), folder: "f".into(), cwd: "C:/f".into(), busy: true, trusted: false, updated: 9, job: true, project: "f".into(), status: "waiting".into(), pinned: true, archived: true }],
             folders: vec!["C:/f".into()],
         },
         Msg::Pending {
@@ -171,6 +171,13 @@ fn every_message_survives_the_trip_through_kotlin_types() {
         Msg::Watch { session_id: Some("s".into()) },
         Msg::Watch { session_id: None },
         Msg::Transcript { session_id: "s".into(), entries: vec![EntryItem { n: 4, kind: "tool".into(), text: "ok".into(), error: false, id: "t".into(), added: 3, removed: 1, sub: true }], reset: true },
+        Msg::Mark { req: 1, session_id: "s".into(), pinned: true, archived: false },
+        Msg::Search { req: 2, query: "q".into() },
+        Msg::Found { req: 2, ids: vec!["s".into()] },
+        Msg::Queue { session_id: "s".into(), items: vec!["a".into()], returned: vec!["b".into()] },
+        Msg::Unqueue { req: 3, session_id: "s".into(), index: 0 },
+        Msg::Side { req: 4, session_id: "s".into(), open: true },
+        Msg::Catalog { models: vec![], commands: vec!["/help".into()] },
         Msg::Step { session_id: "s".into(), n: 4 },
         Msg::StepDetail { session_id: "s".into(), n: 4, input: "ls".into(), diff: "+ a".into(), output: "o".into(), error: true, running: true },
         Msg::SendPrompt { req: 1, session_id: "s".into(), text: "go".into(), mode: "plan".into(), model: Some("sonnet".into()), effort: Some("low".into()) },

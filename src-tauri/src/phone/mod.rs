@@ -824,14 +824,30 @@ impl Phone {
                 }
             }
             Msg::Chat { req, text } => self.on_chat(device_id, req, text),
-            m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Rename { .. } | Msg::Delete { .. } | Msg::Decide { .. }) => {
+            // Reads every chat from disk: not on the message loop, which carries call audio.
+            m @ Msg::Search { .. } => {
+                let (me, device) = (self.clone(), device_id.to_string());
+                tauri::async_runtime::spawn_blocking(move || me.on_request(&device, m));
+            }
+            m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Rename { .. } | Msg::Delete { .. } | Msg::Decide { .. } | Msg::Mark { .. } | Msg::Unqueue { .. } | Msg::Side { .. }) => {
+                self.on_request(device_id, m);
+            }
+            // routee → phone messages coming from a phone are ignored.
+            _ => {}
+        }
+    }
+
+    /// Acts on one request of the app's and answers it.
+    fn on_request(&self, device_id: &str, m: Msg) {
+        {
+            {
                 let reply = {
                     let rt = self.rt.lock().unwrap();
                     let Some(c) = rt.conns.get(device_id) else { return };
-                    let (unlocked, seen) = (c.unlocked, c.seen.clone());
+                    let (app, unlocked, seen) = (c.app, c.unlocked, c.seen.clone());
                     drop(rt);
                     let mut desk = RemoteDesk { engine: &self.engine, phone: self };
-                    remote::handle(&m, &remote::Phone { unlocked, seen: &seen }, &mut desk)
+                    remote::handle(&m, &remote::Phone { app, unlocked, seen: &seen }, &mut desk)
                 };
                 if let (Msg::SendPrompt { session_id, .. }, Some(Msg::Done { ok: true, .. })) = (&m, &reply) {
                     self.from_phone.lock().unwrap().insert(session_id.clone());
@@ -840,8 +856,6 @@ impl Phone {
                     self.send(device_id, r);
                 }
             }
-            // routee → phone messages coming from a phone are ignored.
-            _ => {}
         }
     }
 
@@ -1380,6 +1394,7 @@ impl Phone {
         }
         match &ev {
             UiEvent::Sessions | UiEvent::Busy { .. } | UiEvent::Trust | UiEvent::PermissionResolved { .. } => self.push_lists_soon(),
+            UiEvent::Queue { session_id, .. } => self.push_queue(session_id),
             UiEvent::Entry { session_id, .. } => {
                 // The entry replaces what was streaming; push_entries sends both, in order.
                 self.live.lock().unwrap().remove(session_id);
@@ -1545,15 +1560,17 @@ impl Phone {
     /// Sends the sessions and approvals lists to one app, or to every subscribed one.
     fn push_lists(&self, only: Option<&str>) {
         let desk = RemoteDesk { engine: &self.engine, phone: self };
-        let sessions = Msg::Sessions { items: remote::Desk::sessions(&desk), folders: remote::Desk::folders(&desk) };
+        let all = remote::Desk::sessions(&desk);
+        let folders = remote::Desk::folders(&desk);
         let pending = Msg::Pending { items: remote::Desk::pending(&desk) };
-        let catalog = Msg::Catalog { models: remote::Desk::models(&desk) };
+        let commands = Engine::claude_commands().into_iter().filter(|c| c.starts_with('/')).collect();
+        let catalog = Msg::Catalog { models: remote::Desk::models(&desk), commands };
         for (id, c) in self.rt.lock().unwrap().conns.iter_mut() {
             if c.subscribed && only.is_none_or(|o| o == id) {
                 if c.app >= 2 {
                     c.post(catalog.clone());
                 }
-                c.post(sessions.clone());
+                c.post(Msg::Sessions { items: remote::list_for_app(all.clone(), c.app), folders: folders.clone() });
                 c.post(pending.clone());
             }
         }
@@ -1663,9 +1680,21 @@ impl Phone {
         self.push_live();
     }
 
+    /// What waits behind the chat's running turn, to the apps watching it.
+    fn push_queue(&self, session_id: &str) {
+        let items = self.engine.queued(session_id);
+        let returned = self.engine.peek_returned(session_id);
+        for c in self.rt.lock().unwrap().conns.values_mut() {
+            if c.app >= 3 && c.watching.as_ref().is_some_and(|(s, _)| s == session_id) {
+                c.post(Msg::Queue { session_id: session_id.into(), items: items.clone(), returned: returned.clone() });
+            }
+        }
+    }
+
     /// The app opened a session (or closed it, with None): send its recent entries.
     fn watch(&self, device_id: &str, session_id: Option<String>) {
         let found = session_id.and_then(|sid| self.engine.session(&sid).ok().filter(|s| !s.chat));
+        let watched = found.as_ref().map(|s| s.id.clone());
         let mut rt = self.rt.lock().unwrap();
         let Some(c) = rt.conns.get_mut(device_id) else { return };
         match found {
@@ -1679,6 +1708,9 @@ impl Phone {
         }
         drop(rt);
         self.push_live();
+        if let Some(sid) = watched {
+            self.push_queue(&sid);
+        }
     }
 
     /// The calls and chats waiting on a turn of `session_id`.
@@ -2032,12 +2064,17 @@ struct RemoteDesk<'a> {
 
 impl remote::Desk for RemoteDesk<'_> {
     fn sessions(&self) -> Vec<routee_phone_core::proto::SessionItem> {
-        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat && !s.archived).collect();
+        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat).collect();
         list.sort_by(|a, b| b.updated.cmp(&a.updated));
-        let items = list
+        // The newest 150, and 50 put away; an app that says 3 sees the second kind.
+        let (away, live): (Vec<_>, Vec<_>) = list.into_iter().partition(|s| s.archived);
+        let items = live
             .into_iter()
             .take(150)
+            .chain(away.into_iter().take(50))
             .map(|s| routee_phone_core::proto::SessionItem {
+                pinned: s.pinned,
+                archived: s.archived,
                 project: String::new(),
                 status: self.engine.live_status(&s.id).map(String::from).unwrap_or(s.status),
                 busy: self.engine.is_busy(&s.id),
@@ -2116,6 +2153,49 @@ impl remote::Desk for RemoteDesk<'_> {
 
     fn delete(&mut self, session_id: &str) -> Result<(), String> {
         self.engine.delete_session(session_id).map_err(|e| e.to_string())
+    }
+
+    fn queue(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<crate::router::Effort>) -> Result<(), String> {
+        let opts = crate::engine::SendOpts { pin: model.map(String::from), effort, ..Default::default() };
+        self.engine.submit(session_id.to_string(), text.to_string(), mode.to_string(), opts);
+        Ok(())
+    }
+
+    fn unqueue(&mut self, session_id: &str, index: usize) -> bool {
+        self.engine.unqueue(session_id, index)
+    }
+
+    fn mark(&mut self, session_id: &str, pinned: bool, archived: bool) -> Result<(), String> {
+        self.engine.mark_session(session_id, pinned, archived).map_err(|e| e.to_string())
+    }
+
+    fn search(&self, query: &str) -> Vec<String> {
+        crate::store::search(query)
+    }
+
+    fn side_item(&self, session_id: &str) -> Option<routee_phone_core::proto::SessionItem> {
+        let s = self.engine.session(session_id).ok().filter(|s| s.side_of.is_some())?;
+        Some(routee_phone_core::proto::SessionItem {
+            busy: self.engine.is_busy(&s.id),
+            trusted: self.engine.is_trusted(&s.cwd),
+            id: s.id,
+            title: s.title,
+            cwd: s.cwd,
+            ..Default::default()
+        })
+    }
+
+    fn side(&mut self, parent: &str, open: bool) -> Result<String, String> {
+        if open {
+            return self.engine.side_chat(parent).map(|s| s.id).map_err(|e| e.to_string());
+        }
+        // Stopping its answer takes a moment; the app doesn't wait for it.
+        let engine = self.engine.clone();
+        let parent = parent.to_string();
+        spawn(async move {
+            let _ = engine.clear_side_chat(&parent).await;
+        });
+        Ok(String::new())
     }
 
     fn decide(&mut self, request_id: &str, allow: bool) -> Resolved {
