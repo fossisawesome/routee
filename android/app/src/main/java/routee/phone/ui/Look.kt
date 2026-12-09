@@ -1,22 +1,13 @@
 package routee.phone.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -27,19 +18,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import routee.phone.Palette
 
 /** The desktop's colours ([Palette]), for Compose. */
@@ -85,7 +71,13 @@ fun RouteeTheme(content: @Composable () -> Unit) {
         outline = c.border, outlineVariant = c.border, error = c.err,
     )
     MaterialTheme(colorScheme = scheme) {
-        CompositionLocalProvider(LocalColors provides c, content = content)
+        CompositionLocalProvider(
+            LocalColors provides c,
+            LocalIndication provides PressShade(c.fg.copy(alpha = 0.08f)),
+            LocalTextSelectionColors provides TextSelectionColors(c.accent, c.accent.copy(alpha = 0.35f)),
+        ) {
+            Box(Modifier.fillMaxSize().background(c.bg)) { content() }
+        }
     }
 }
 
@@ -121,57 +113,8 @@ object Icons {
         "settings", "M4 7h9", "M17 7h3", "M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z", "M4 17h3", "M11 17h9",
         "M9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z",
     )
-}
-
-// ---------- shared pieces ----------
-
-@Composable
-fun IconTap(icon: ImageVector, label: String, enabled: Boolean = true, tint: Color = LocalColors.current.fg, onClick: () -> Unit) {
-    IconButton(onClick = onClick, enabled = enabled) {
-        Icon(icon, label, Modifier.size(22.dp), tint = if (enabled) tint else LocalColors.current.dim.copy(alpha = 0.5f))
-    }
-}
-
-@Composable
-fun TopBar(title: String, left: @Composable () -> Unit, right: @Composable () -> Unit = { Box(Modifier.size(48.dp)) }) {
-    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        left()
-        Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        right()
-    }
-}
-
-/** [OK] says yes (approve, answer), [END] hangs up; the rest follow the theme's accent. */
-enum class Kind { SOLID, QUIET, DANGER, OK, END }
-
-@Composable
-fun Pill(label: String, modifier: Modifier = Modifier, kind: Kind = Kind.QUIET, enabled: Boolean = true, onClick: () -> Unit) {
-    val c = LocalColors.current
-    val (fill, text) = when (kind) {
-        Kind.SOLID -> c.accent to c.onAccent
-        Kind.OK -> c.ok to c.onOk
-        Kind.END -> c.err to c.onErr
-        Kind.DANGER -> c.fill to c.err
-        Kind.QUIET -> c.fill to c.fg
-    }
-    Box(
-        modifier
-            .clip(CircleShape)
-            .background(if (enabled) fill else c.fill)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = if (enabled) text else c.dim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/** A quiet box with a hairline border. */
-@Composable
-fun Panel(modifier: Modifier = Modifier, edge: Color = LocalColors.current.border, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
-    Column(
-        modifier.fillMaxWidth().clip(shape).background(LocalColors.current.surface).border(1.dp, edge, shape).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) { content() }
+    val close = line("close", "M6 6l12 12", "M18 6L6 18")
+    val check = line("check", "M5 12.5l4.5 4.5L19 7.5")
+    val pencil = line("pencil", "M4 20l1-4L16 5l3 3L8 19Z", "M14 7l3 3")
+    val trash = line("trash", "M4.5 7h15", "M9.5 7V5h5v2", "M6.5 7l1 12.5h9l1-12.5")
 }
