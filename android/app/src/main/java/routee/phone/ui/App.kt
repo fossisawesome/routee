@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import routee.phone.Notifier
+import routee.phone.OpenStep
 import routee.phone.Phone
 import routee.phone.SecureStore
 import routee.phone.logic.needsYou
@@ -86,6 +87,7 @@ data class UiState(
     val transcript: List<EntryInfo>,
     val atStart: Boolean,
     val live: String,
+    val step: OpenStep?,
     val chat: List<Pair<Boolean, String>>,
     val done: Message.Done?,
 )
@@ -93,7 +95,7 @@ data class UiState(
 private fun snapshot() = UiState(
     Phone.link != null, Phone.status, Phone.isUnlocked(), Phone.pcNew, Phone.callState != Phone.CallState.NONE, Phone.listed,
     Phone.sessions, Phone.folders, Phone.pending, Phone.pendingSeen.toSet(), Phone.models, Phone.watching,
-    Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.chat.toList(), Phone.lastDone,
+    Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.step, Phone.chat.toList(), Phone.lastDone,
 )
 
 @Composable

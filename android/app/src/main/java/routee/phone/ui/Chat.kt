@@ -63,7 +63,6 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -75,6 +74,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -146,6 +146,9 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
     val busy = session?.busy == true
     val list = remember(id) { LazyListState() }
     val open = remember(id) { mutableStateListOf<ULong>() }
+    fun toggle(n: ULong) {
+        if (!open.remove(n)) open.add(n)
+    }
     val scope = rememberCoroutineScope()
 
     // Stay at the newest, unless you've scrolled up to read.
@@ -189,9 +192,10 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
                     when (item) {
                         is ChatItem.You -> Yours(item.text)
                         is ChatItem.Reply -> Reply(item.text)
-                        is ChatItem.Steps -> Steps(item, item.n in open) {
-                            if (!open.remove(item.n)) open.add(item.n)
-                        }
+                        is ChatItem.Steps -> Steps(item, busy, item.n in open) { toggle(item.n) }
+                        is ChatItem.Thought -> Thought(item.text, item.n in open) { toggle(item.n) }
+                        is ChatItem.Picked -> Picked(item, item.n in open) { toggle(item.n) }
+                        is ChatItem.Footer -> Text(item.text, color = c.dim, fontSize = 12.sp)
                         is ChatItem.Problem -> Code(item.text.lines().take(8).joinToString("\n"), c.err)
                         is ChatItem.Note -> Text(item.text, color = c.dim, fontSize = 13.sp)
                     }
@@ -207,6 +211,7 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
                 }
             }
         }
+        StepSheet(state.step)
         JumpToNewest(away, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
             scope.launch { list.animateScrollToItem(0) }
         }
@@ -249,33 +254,10 @@ private fun Yours(text: String) {
 }
 
 @Composable
-private fun Steps(steps: ChatItem.Steps, open: Boolean, toggle: () -> Unit) {
-    val c = LocalColors.current
-    val turn by animateFloatAsState(if (open) 90f else 0f, label = "chevron")
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = toggle).heightIn(min = 48.dp).padding(end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.chevron, null, Modifier.size(16.dp).rotate(turn), tint = c.dim)
-            Spacer(Modifier.width(6.dp))
-            Text(if (steps.lines.size == 1) "1 step" else "${steps.lines.size} steps", color = c.dim, fontSize = 13.sp)
-        }
-        AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Column {
-                for (line in steps.lines) {
-                    Text(
-                        line, Modifier.padding(start = 22.dp, top = 4.dp), color = c.dim, fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
+internal fun Code(text: String, color: Color) = Code(AnnotatedString(text), color)
 
 @Composable
-internal fun Code(text: String, color: Color) {
+internal fun Code(text: AnnotatedString, color: Color) {
     SelectionContainer {
         Text(
             text,

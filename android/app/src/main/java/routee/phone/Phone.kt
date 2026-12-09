@@ -19,6 +19,9 @@ import uniffi.routee_phone.visibleText
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 
+/** A tool step on screen. [id] is its call's, [title] its line in the chat. */
+data class OpenStep(val n: ULong, val id: String, val title: String, val detail: Message.StepDetail?)
+
 /**
  * The app's one piece of state: the link to routee and the call on it.
  *
@@ -37,7 +40,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 object Phone : LinkListener {
     private const val TAG = "routee"
     /** What this app understands, so routee sends it. */
-    private val APP_FEATURES = 2u
+    private val APP_FEATURES = 3u
     private const val TRANSCRIPT_KEPT = 2000
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
@@ -96,6 +99,9 @@ object Phone : LinkListener {
     var watching: String? = null
         private set
     val transcript = ArrayList<EntryInfo>()
+    /** The tool step being looked at; [OpenStep.detail] is null until routee sends it. */
+    var step: OpenStep? = null
+        private set
     /** There's nothing before the first entry held. */
     var atStart = false
         private set
@@ -275,6 +281,8 @@ object Phone : LinkListener {
             }
             is Message.Transcript -> if (m.sessionId == watching) {
                 if (m.reset) {
+                    // Entry numbers may mean other things now.
+                    step = null
                     transcript.clear()
                     live = ""
                     atStart = false
@@ -282,6 +290,10 @@ object Phone : LinkListener {
                 }
                 val last = transcript.lastOrNull()?.n
                 transcript.addAll(m.entries.filter { last == null || it.n > last })
+                // The open step got its result: ask again.
+                step?.let { open ->
+                    if (m.entries.any { it.kind == "result" && it.id == open.id }) send(Message.Step(m.sessionId, open.n))
+                }
                 while (transcript.size > TRANSCRIPT_KEPT) {
                     transcript.removeAt(0)
                     atStart = false
@@ -292,6 +304,10 @@ object Phone : LinkListener {
                 if (m.entries.isEmpty()) atStart = true
                 val first = transcript.firstOrNull()?.n
                 transcript.addAll(0, m.entries.filter { first == null || it.n < first })
+            }
+            is Message.StepDetail -> step?.takeIf { m.sessionId == watching && m.n == it.n }?.let {
+                val detail = m.copy(input = visibleText(m.input, false), diff = visibleText(m.diff, false), output = visibleText(m.output, false))
+                step = it.copy(detail = detail)
             }
             // Only for the chat on screen: a switch can pass one still on the way.
             is Message.Live -> if (m.sessionId == watching) live = m.text
@@ -306,7 +322,7 @@ object Phone : LinkListener {
             is Message.Dial, is Message.Answer, is Message.LockState, is Message.Seen, is Message.Spoken,
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
             is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat, is Message.Hello,
-            is Message.Older, is Message.Rename, is Message.Delete -> {}
+            is Message.Older, is Message.Rename, is Message.Delete, is Message.Step -> {}
         }
         changed()
     }
@@ -421,11 +437,27 @@ object Phone : LinkListener {
     fun watchSession(id: String?) {
         if (id == watching) return
         watching = id
+        step = null
         transcript.clear()
         live = ""
         atStart = false
         loadingOlder = false
         send(Message.Watch(id))
+        changed()
+    }
+
+    /** Opens a tool step of the watched chat. Only entries with an id can be asked for. */
+    fun openStep(n: ULong) {
+        val id = watching ?: return
+        val entry = transcript.firstOrNull { it.n == n && it.id.isNotEmpty() } ?: return
+        if (link == null) return
+        step = OpenStep(n, entry.id, entry.text, null)
+        send(Message.Step(id, n))
+        changed()
+    }
+
+    fun closeStep() {
+        step = null
         changed()
     }
 
@@ -453,6 +485,7 @@ object Phone : LinkListener {
         models = emptyList()
         pcNew = false
         watching = null
+        step = null
         transcript.clear()
         live = ""
         chat.clear()
