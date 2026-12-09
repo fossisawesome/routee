@@ -27,7 +27,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
@@ -267,7 +267,15 @@ impl Engine {
         if let Some(tap) = self.event_tap.get() {
             let _ = tap.send(ev.clone());
         }
-        crate::alerts::on_event(self, &self.app, &ev);
+        // Not run here: it takes locks that a caller of `emit` may be holding.
+        if matches!(ev, UiEvent::Permission { .. } | UiEvent::Busy { busy: false, .. }) {
+            let (app, ev) = (self.app.clone(), ev.clone());
+            tauri::async_runtime::spawn(async move {
+                if let Some(e) = app.try_state::<Arc<Engine>>() {
+                    crate::alerts::on_event(&e, &app, &ev);
+                }
+            });
+        }
         let _ = self.app.emit(EVENT, ev);
     }
 

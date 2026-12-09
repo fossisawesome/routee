@@ -29,7 +29,7 @@ pub fn on_event(engine: &Engine, app: &AppHandle, ev: &UiEvent) {
     }
     // A side chat is part of the chat beside it, and a queued prompt means it isn't done yet.
     let Some((title, last)) = engine.alert_info(session_id) else { return };
-    if matches!(ev, UiEvent::Busy { .. }) && engine.has_queued(session_id) {
+    if matches!(ev, UiEvent::Busy { .. }) && (engine.is_busy(session_id) || engine.has_queued(session_id)) {
         return;
     }
     let Some(why) = reason(ev, last) else { return };

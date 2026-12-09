@@ -426,7 +426,12 @@ export class SessionView {
   /** Opens the find bar. Earlier pages are loaded first, so the whole chat is searched. */
   find() {
     if (!this.session) return;
-    while (this.log.earlier());
+    while (this.log.earlier()) {
+      // Kept where it was, as when a page loads on scrolling up.
+      const before = this.scroller.scrollHeight;
+      flushSync();
+      this.scroller.scrollTop += this.scroller.scrollHeight - before;
+    }
     this.finding = true;
     flushSync();
     this.findBar?.focus();

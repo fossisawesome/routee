@@ -2140,7 +2140,7 @@ impl EngineTalk<'_> {
 
 impl talk::Talk for EngineTalk<'_> {
     fn sessions(&self) -> Vec<talk::SessionRef> {
-        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat).collect();
+        let mut list: Vec<_> = crate::store::list().into_iter().filter(|s| !s.chat && !s.archived).collect();
         list.sort_by(|a, b| b.updated.cmp(&a.updated));
         list.into_iter().map(|s| talk::SessionRef { id: s.id, title: s.title, cwd: s.cwd }).collect()
     }
