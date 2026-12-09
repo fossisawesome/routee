@@ -38,6 +38,13 @@ const LINE_CHARS: usize = 300;
 /// Most bytes of entry text, as sent, in one message: well under the 256 KiB frame limit, so a
 /// transcript never holds up call audio on the same link for long.
 const MESSAGE_BYTES: usize = 120_000;
+const THINKING_CHARS: usize = 8_000;
+/// Most of a step sent when it's opened, in characters. At six bytes each at worst, the three
+/// together stay within [`MESSAGE_BYTES`].
+const STEP_INPUT_CHARS: usize = 4_000;
+const STEP_DIFF_CHARS: usize = 8_000;
+const STEP_OUTPUT_CHARS: usize = 8_000;
+const STEP_DIFF_LINES: usize = 200;
 /// Most of an unfinished reply sent as it's written, in characters. It's resent whole.
 pub const LIVE_CHARS: usize = 8_000;
 
@@ -268,41 +275,190 @@ fn tool_line(name: &str, input: &serde_json::Value) -> String {
     clip(&if arg.is_empty() { name.to_string() } else { format!("{name} · {arg}") }, LINE_CHARS)
 }
 
-/// One entry for the app, or None for what it doesn't show (routing, thinking).
-pub fn entry_item(n: usize, e: &Entry) -> Option<EntryItem> {
-    let item = |kind: &str, text: String, error: bool| Some(EntryItem { n: n as u64, kind: kind.into(), text, error });
+/// The lines a file edit adds and removes.
+struct Change<'a> {
+    removed: Vec<&'a str>,
+    added: Vec<&'a str>,
+}
+
+/// What a call changes, in order; empty for anything that isn't a file edit.
+fn changes<'a>(name: &str, input: &'a serde_json::Value) -> Vec<Change<'a>> {
+    if !matches!(name, "Edit" | "MultiEdit" | "Write") {
+        return Vec::new();
+    }
+    let lines = |v: &'a serde_json::Value, key: &str| v.get(key).and_then(|s| s.as_str()).map(|s| s.lines().collect()).unwrap_or_default();
+    let edits: Vec<&serde_json::Value> = match input.get("edits").and_then(|e| e.as_array()) {
+        Some(all) => all.iter().collect(),
+        None => vec![input],
+    };
+    edits
+        .into_iter()
+        .map(|e| {
+            let mut added: Vec<&str> = lines(e, "new_string");
+            added.extend::<Vec<&str>>(lines(e, "content"));
+            Change { removed: lines(e, "old_string"), added }
+        })
+        .filter(|c| !c.removed.is_empty() || !c.added.is_empty())
+        .collect()
+}
+
+fn tokens(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=999_999 => format!("{}k", n / 1_000),
+        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
+    }
+}
+
+/// "$0.04 · 12k in · 800 out · work", without what there is nothing to say about.
+fn usage(cost: f64, input: u64, output: u64, account: Option<&str>) -> String {
+    let mut parts = Vec::new();
+    if cost >= 0.005 {
+        parts.push(format!("${cost:.2}"));
+    } else if cost > 0.0 {
+        parts.push("<$0.01".to_string());
+    }
+    if input > 0 || output > 0 {
+        parts.push(format!("{} in", tokens(input)));
+        parts.push(format!("{} out", tokens(output)));
+    }
+    parts.extend(account.map(str::to_string));
+    parts.join(" · ")
+}
+
+/// One entry for the app, or None for what it doesn't show. `app` is what it said it
+/// understands: below 3 there's no thinking or routing, and no entry carries more than its text.
+pub fn entry_item(n: usize, e: &Entry, app: u32) -> Option<EntryItem> {
+    let new = app >= 3;
+    let item = |kind: &str, text: String, error: bool| Some(EntryItem { n: n as u64, kind: kind.into(), text, error, ..Default::default() });
     match e {
         Entry::User { text, .. } => item("you", clip(text, USER_CHARS), false),
         Entry::Assistant { text, .. } => item("reply", clip(text, REPLY_CHARS), false),
-        Entry::ToolUse { name, input, .. } => item("tool", tool_line(name, input), false),
-        Entry::ToolResult { content, is_error, .. } => item("result", clip(content, RESULT_CHARS), *is_error),
+        Entry::ToolUse { id, name, input, subagent } => {
+            let mut out = item("tool", tool_line(name, input), false)?;
+            if new {
+                let changes = changes(name, input);
+                out.id = id.clone();
+                out.added = changes.iter().map(|c| c.added.len() as u32).sum();
+                out.removed = changes.iter().map(|c| c.removed.len() as u32).sum();
+                out.sub = *subagent;
+            }
+            Some(out)
+        }
+        Entry::ToolResult { tool_use_id, content, is_error } => {
+            let mut out = item("result", clip(content, RESULT_CHARS), *is_error)?;
+            if new {
+                out.id = tool_use_id.clone();
+            }
+            Some(out)
+        }
         Entry::Notice { level, text } => item("notice", clip(text, LINE_CHARS * 2), level == "err"),
+        Entry::Subagent { model, prompt, ok, elapsed_ms, .. } if new => {
+            let first = prompt.lines().next().unwrap_or_default();
+            let line = format!("Subagent · {model} · {}s · {first}", elapsed_ms / 1000);
+            let mut out = item("tool", clip(&line, LINE_CHARS), !ok)?;
+            // It has no id of its own; this one says it's over and can be opened.
+            out.id = format!("sub-{n}");
+            Some(out)
+        }
         Entry::Subagent { model, output, ok, .. } => item("tool", clip(&format!("subagent {model} · {output}"), LINE_CHARS), !ok),
         Entry::Clarify { questions, .. } => item("reply", clip(&questions.join("\n"), REPLY_CHARS), false),
+        Entry::TurnDone { cost_usd, input_tokens, output_tokens, account } if new => {
+            item("done", usage(*cost_usd, *input_tokens, *output_tokens, account.as_deref()), false)
+        }
         Entry::TurnDone { .. } => item("done", String::new(), false),
+        Entry::Thinking { text, .. } if new => item("thinking", clip(text, THINKING_CHARS), false),
+        Entry::Route { decision, account } if new => {
+            let mut line = format!("{} · {}", decision.alias, decision.effort.as_str());
+            if decision.free {
+                line.push_str(" · free");
+            }
+            if let Some(a) = account {
+                line = format!("{line} · {a}");
+            }
+            item("route", format!("{line}\n{}", clip(&decision.why, LINE_CHARS)), false)
+        }
         _ => None,
     }
 }
 
+/// Secrets taken out, then cut to size: in that order, so a cut can't leave half of one.
+fn shown(text: &str, chars: usize) -> String {
+    clip(&crate::seal::redact(&text.replace("\r\n", "\n")), chars)
+}
+
+/// The tool step at entry `n`, for the app that has `watched` on screen.
+pub fn step(watched: Option<&str>, session_id: &str, entries: &[Entry], n: u64) -> Option<Msg> {
+    if watched != Some(session_id) {
+        return None;
+    }
+    let (input, diff, output, error, running) = match entries.get(n as usize)? {
+        Entry::ToolUse { id, name, input, .. } => {
+            let changes = changes(name, input);
+            let mut rows: Vec<String> = changes
+                .iter()
+                .flat_map(|c| c.removed.iter().map(|l| format!("- {l}")).chain(c.added.iter().map(|l| format!("+ {l}"))))
+                .take(STEP_DIFF_LINES + 1)
+                .collect();
+            if rows.len() > STEP_DIFF_LINES {
+                rows[STEP_DIFF_LINES] = "…".into();
+            }
+            let asked = match input.get("command").and_then(|c| c.as_str()) {
+                Some(command) => command.to_string(),
+                None => {
+                    let mut rest = input.clone();
+                    // The change shows these.
+                    if let Some(map) = rest.as_object_mut().filter(|_| !changes.is_empty()) {
+                        for key in ["old_string", "new_string", "content", "edits"] {
+                            map.remove(key);
+                        }
+                    }
+                    serde_json::to_string_pretty(&rest).unwrap_or_default()
+                }
+            };
+            let results: Vec<(&str, bool)> = entries[n as usize + 1..]
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::ToolResult { tool_use_id, content, is_error } if tool_use_id == id => Some((content.as_str(), *is_error)),
+                    _ => None,
+                })
+                .collect();
+            let output = results.iter().map(|r| r.0).collect::<Vec<_>>().join("\n");
+            (asked, rows.join("\n"), output, results.iter().any(|r| r.1), results.is_empty())
+        }
+        Entry::Subagent { prompt, output, ok, .. } => (prompt.clone(), String::new(), output.clone(), !ok, false),
+        _ => return None,
+    };
+    Some(Msg::StepDetail {
+        session_id: session_id.to_string(),
+        n,
+        input: shown(&input, STEP_INPUT_CHARS),
+        diff: shown(&diff, STEP_DIFF_CHARS),
+        output: shown(&output, STEP_OUTPUT_CHARS),
+        error,
+        running,
+    })
+}
+
 /// The entries from `from` on, as the app shows them: at most [`TRANSCRIPT_LAST`] (the newest)
 /// and what fits in one message.
-pub fn entries_from(entries: &[Entry], from: usize) -> Vec<EntryItem> {
-    newest(entries.iter().enumerate().skip(from))
+pub fn entries_from(entries: &[Entry], from: usize, app: u32) -> Vec<EntryItem> {
+    newest(entries.iter().enumerate().skip(from), app)
 }
 
 /// The same, ending just before entry `before`: one page further back.
-pub fn entries_before(entries: &[Entry], before: usize) -> Vec<EntryItem> {
-    newest(entries.iter().enumerate().take(before))
+pub fn entries_before(entries: &[Entry], before: usize, app: u32) -> Vec<EntryItem> {
+    newest(entries.iter().enumerate().take(before), app)
 }
 
-fn newest<'a>(entries: impl Iterator<Item = (usize, &'a Entry)>) -> Vec<EntryItem> {
-    let mut out: Vec<EntryItem> = entries.filter_map(|(n, e)| entry_item(n, e)).collect();
+fn newest<'a>(entries: impl Iterator<Item = (usize, &'a Entry)>, app: u32) -> Vec<EntryItem> {
+    let mut out: Vec<EntryItem> = entries.filter_map(|(n, e)| entry_item(n, e, app)).collect();
     let extra = out.len().saturating_sub(TRANSCRIPT_LAST);
     out.drain(..extra);
     // Keep the newest that fit, and always one.
     let mut total = 0;
     let fit = out.iter().rev().take_while(|e| {
-        total += serde_json::to_string(&e.text).map_or(0, |t| t.len());
+        total += serde_json::to_string(e).map_or(0, |t| t.len());
         total <= MESSAGE_BYTES
     }).count();
     let keep = fit.max(out.len().min(1));
@@ -501,17 +657,17 @@ mod tests {
     #[test]
     fn older_entries_come_a_page_at_a_time() {
         let many: Vec<Entry> = (0..200).map(|i| Entry::Assistant { text: i.to_string(), provider: "c".into() }).collect();
-        let page = entries_before(&many, 140);
+        let page = entries_before(&many, 140, 2);
         assert_eq!((page.len(), page[0].n, page.last().unwrap().n), (TRANSCRIPT_LAST, 80, 139));
-        assert!(entries_before(&many, 0).is_empty());
-        assert_eq!(entries_before(&many, 9_999).last().unwrap().n, 199);
+        assert!(entries_before(&many, 0, 2).is_empty());
+        assert_eq!(entries_before(&many, 9_999, 2).last().unwrap().n, 199);
     }
 
     #[test]
     fn the_longest_entries_still_fit_a_frame() {
         // Four bytes a character, every one at its limit.
         let many: Vec<Entry> = (0..60).map(|_| Entry::Assistant { text: "𝄞".repeat(REPLY_CHARS * 2), provider: "c".into() }).collect();
-        for entries in [entries_from(&many, 0), entries_before(&many, 60)] {
+        for entries in [entries_from(&many, 0, 2), entries_before(&many, 60, 2)] {
             assert!(!entries.is_empty());
             let m = Msg::Earlier { session_id: "s".into(), entries };
             assert!(serde_json::to_vec(&m).unwrap().len() < 250_000);
@@ -560,18 +716,122 @@ mod tests {
             Entry::ToolResult { tool_use_id: "t".into(), content: "x".repeat(5000), is_error: true },
             Entry::Assistant { text: "All pass.".into(), provider: "claude".into() },
         ];
-        let items = entries_from(&entries, 0);
+        let items = entries_from(&entries, 0, 2);
         let kinds: Vec<&str> = items.iter().map(|e| e.kind.as_str()).collect();
         assert_eq!(kinds, ["you", "tool", "result", "reply"]);
         assert_eq!(items[1].text, "Bash · cargo test");
         assert_eq!(items[1].n, 2);
         assert!(items[2].error && items[2].text.chars().count() <= RESULT_CHARS + 1);
-        assert_eq!(entries_from(&entries, 4).len(), 1);
+        assert_eq!(entries_from(&entries, 4, 2).len(), 1);
         // Long sessions: only the newest, and only what fits in one message.
         let many: Vec<Entry> = (0..500).map(|i| Entry::Assistant { text: format!("{i} {}", "y".repeat(5000)), provider: "c".into() }).collect();
-        let items = entries_from(&many, 0);
+        let items = entries_from(&many, 0, 2);
         assert!(items.len() <= TRANSCRIPT_LAST && !items.is_empty());
         assert_eq!(items.last().unwrap().n, 499);
         assert!(items.iter().map(|e| e.text.len()).sum::<usize>() <= MESSAGE_BYTES);
+    }
+
+    fn route() -> Entry {
+        let decision = serde_json::from_value(json!({
+            "level": "strong", "effort": "high", "model": "claude-opus", "alias": "Opus", "provider": "claude",
+            "free": false, "axes": {}, "why": "a race to track down", "source": "judge", "elapsed_ms": 900, "judge_error": null,
+        }))
+        .unwrap();
+        Entry::Route { decision, account: Some("work".into()) }
+    }
+
+    fn call(id: &str, name: &str, input: serde_json::Value) -> Entry {
+        Entry::ToolUse { id: id.into(), name: name.into(), input, subagent: false }
+    }
+
+    fn back(id: &str, content: &str, is_error: bool) -> Entry {
+        Entry::ToolResult { tool_use_id: id.into(), content: content.into(), is_error }
+    }
+
+    fn done(cost: f64, input: u64, output: u64, account: Option<&str>) -> Entry {
+        Entry::TurnDone { cost_usd: cost, input_tokens: input, output_tokens: output, account: account.map(Into::into) }
+    }
+
+    #[test]
+    fn a_newer_app_also_gets_thinking_the_route_steps_and_usage() {
+        let entries = vec![
+            route(),
+            Entry::Thinking { text: "hmm\nmaybe".into(), provider: "claude".into() },
+            Entry::ToolUse { id: "e".into(), name: "Edit".into(), input: json!({"file_path": "a.ts", "old_string": "a", "new_string": "b\nc\nd\n"}), subagent: true },
+            back("e", "ok", false),
+            Entry::Subagent { model: "haiku".into(), prompt: "find it\nplease".into(), output: "found".into(), ok: false, elapsed_ms: 12_400 },
+            done(0.0412, 12_345, 800, Some("work")),
+        ];
+        let items = entries_from(&entries, 0, 3);
+        let kinds: Vec<&str> = items.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["route", "thinking", "tool", "result", "tool", "done"]);
+        assert_eq!(items[0].text, "Opus · high · work\na race to track down");
+        assert_eq!(items[1].text, "hmm\nmaybe");
+        assert_eq!((items[2].id.as_str(), items[2].added, items[2].removed, items[2].sub), ("e", 3, 1, true));
+        assert_eq!(items[3].id, "e");
+        assert_eq!((items[4].text.as_str(), items[4].id.as_str(), items[4].error), ("Subagent · haiku · 12s · find it", "sub-4", true));
+        assert_eq!(items[5].text, "$0.04 · 12k in · 800 out · work");
+        // Nothing to say about a turn that cost nothing and counted nothing.
+        assert_eq!(entry_item(0, &done(0.0, 0, 0, None), 3).unwrap().text, "");
+        assert_eq!(entry_item(0, &done(0.001, 1_200_000, 5, None), 3).unwrap().text, "<$0.01 · 1.2M in · 5 out");
+        // An app that says 2 gets what it always got.
+        let old = entries_from(&entries, 0, 2);
+        assert_eq!(old.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["tool", "result", "tool", "done"]);
+        assert!(old.iter().all(|e| e.id.is_empty() && e.added == 0 && e.removed == 0 && !e.sub));
+        assert_eq!(old[2].text, "subagent haiku · found");
+        assert_eq!(old[3].text, "");
+    }
+
+    fn detail(entries: &[Entry], n: u64) -> (String, String, String, bool, bool) {
+        match step(Some("s"), "s", entries, n) {
+            Some(Msg::StepDetail { input, diff, output, error, running, .. }) => (input, diff, output, error, running),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_step_opens_only_in_the_watched_chat() {
+        let entries = vec![
+            Entry::User { text: "go".into(), ts: 0 },
+            call("a", "Bash", json!({"command": "cargo test\n--all"})),
+            call("b", "Edit", json!({"file_path": "a.ts", "old_string": "x\ny", "new_string": "z"})),
+            back("b", "edited", false),
+            call("c", "Grep", json!({"pattern": "foo"})),
+            back("c", "boom", true),
+            Entry::Subagent { model: "haiku".into(), prompt: "find it".into(), output: "found".into(), ok: true, elapsed_ms: 1 },
+        ];
+        assert_eq!(step(None, "s", &entries, 1), None);
+        assert_eq!(step(Some("other"), "s", &entries, 1), None);
+        assert_eq!(step(Some("s"), "s", &entries, 0), None);
+        assert_eq!(step(Some("s"), "s", &entries, 99), None);
+        assert_eq!(detail(&entries, 1), ("cargo test\n--all".into(), String::new(), String::new(), false, true));
+        let (input, diff, output, error, running) = detail(&entries, 2);
+        assert!(input.contains("a.ts") && !input.contains("old_string"), "{input}");
+        assert_eq!((diff.as_str(), output.as_str(), error, running), ("- x\n- y\n+ z", "edited", false, false));
+        let (input, diff, output, error, running) = detail(&entries, 4);
+        assert!(input.contains("\"pattern\"") && diff.is_empty(), "{input}");
+        assert_eq!((output.as_str(), error, running), ("boom", true, false));
+        assert_eq!(detail(&entries, 6), ("find it".into(), String::new(), "found".into(), false, false));
+    }
+
+    #[test]
+    fn a_step_is_redacted_and_fits_a_frame() {
+        let secret = "export API_KEY=abcdefgh12345678";
+        let entries = vec![call("a", "Bash", json!({"command": secret})), back("a", secret, false)];
+        let (input, _, output, ..) = detail(&entries, 0);
+        assert!(input.contains("[redacted]") && !input.contains("abcdefgh"), "{input}");
+        assert!(output.contains("[redacted]") && !output.contains("abcdefgh"), "{output}");
+        // The worst there is: every character six bytes as JSON.
+        let bad = "\u{1}".repeat(500_000);
+        let entries = vec![call("w", "Write", json!({"file_path": bad, "content": bad})), back("w", &bad, true)];
+        let sent = serde_json::to_vec(&step(Some("s"), "s", &entries, 0).unwrap()).unwrap();
+        assert!(sent.len() < 130_000, "{}", sent.len());
+        let entries = vec![call("a", "Bash", json!({"command": "dir"})), back("a", "one\r\ntwo", false)];
+        assert_eq!(detail(&entries, 0).2, "one\ntwo");
+        // A long edit stops after 200 lines.
+        let entries = vec![call("w", "Write", json!({"file_path": "a", "content": "l\n".repeat(900)}))];
+        let diff = detail(&entries, 0).1;
+        assert_eq!(diff.lines().count(), 201);
+        assert!(diff.ends_with("\n…"));
     }
 }

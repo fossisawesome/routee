@@ -102,14 +102,32 @@ pub struct PendingItem {
 }
 
 /// One entry of a session's transcript, made for a small screen.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryItem {
     /// Its place in the session, so appends can't repeat or skip.
     pub n: u64,
-    /// "you", "reply", "tool", "result", "notice" or "done".
+    /// "you", "reply", "tool", "result", "notice" or "done"; for an app that says 3, also
+    /// "thinking" and "route".
     pub kind: String,
     pub text: String,
     pub error: bool,
+    // The rest only for an app that says 3, and left out when empty.
+    /// A tool call and its result share one. A tool entry that has it can be opened
+    /// ([`Msg::Step`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Lines a file edit adds and removes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub added: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub removed: u32,
+    /// A call made inside a subagent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sub: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,6 +198,11 @@ pub enum Msg {
     /// routee → phone: the end of the watched session's reply that is still being written; the
     /// whole of it each time, empty once its entry has arrived.
     Live { session_id: String, text: String },
+    /// phone → routee: the tool step at entry `n` of the watched session.
+    Step { session_id: String, n: u64 },
+    /// routee → phone: its input, the change it makes (lines starting `-` or `+`) and what came
+    /// back, each clipped. `running`: no result yet.
+    StepDetail { session_id: String, n: u64, input: String, diff: String, output: String, error: bool, running: bool },
     /// routee → phone: something to put in a notification. Never rings and never answers.
     Notify { reason: RingReason, session_id: String, title: String },
     /// routee → phone: that session's notification is out of date.
@@ -267,6 +290,20 @@ mod tests {
         let j = r#"{"id":"s1","title":"t","folder":"f","cwd":"c","busy":false,"trusted":true,"updated":0,"job":false}"#;
         let s: SessionItem = serde_json::from_str(j).unwrap();
         assert_eq!((s.project.as_str(), s.status.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn a_plain_entry_is_sent_as_before_and_steps_round_trip() {
+        let e = EntryItem { n: 1, kind: "you".into(), text: "hi".into(), ..Default::default() };
+        let j = r#"{"n":1,"kind":"you","text":"hi","error":false}"#;
+        assert_eq!(serde_json::to_string(&e).unwrap(), j);
+        assert_eq!(serde_json::from_str::<EntryItem>(j).unwrap(), e);
+        for m in [
+            Msg::Step { session_id: "s".into(), n: 3 },
+            Msg::StepDetail { session_id: "s".into(), n: 3, input: "ls".into(), diff: String::new(), output: "a".into(), error: false, running: true },
+        ] {
+            assert_eq!(serde_json::from_str::<Msg>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
+        }
     }
 
     fn theme() -> Msg {

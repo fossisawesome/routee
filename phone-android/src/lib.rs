@@ -234,13 +234,33 @@ pub struct PendingInfo {
 }
 
 /// `proto::EntryItem`: one transcript entry. `kind`: "you", "reply", "tool", "result",
-/// "notice" or "done".
+/// "notice", "done", "thinking" or "route".
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct EntryInfo {
     pub n: u64,
     pub kind: String,
     pub text: String,
     pub error: bool,
+    #[uniffi(default = "")]
+    pub id: String,
+    #[uniffi(default = 0)]
+    pub added: u32,
+    #[uniffi(default = 0)]
+    pub removed: u32,
+    #[uniffi(default = false)]
+    pub sub: bool,
+}
+
+impl From<proto::EntryItem> for EntryInfo {
+    fn from(e: proto::EntryItem) -> Self {
+        EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error, id: e.id, added: e.added, removed: e.removed, sub: e.sub }
+    }
+}
+
+impl From<EntryInfo> for proto::EntryItem {
+    fn from(e: EntryInfo) -> Self {
+        proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error, id: e.id, added: e.added, removed: e.removed, sub: e.sub }
+    }
 }
 
 /// `proto::Msg`, for Kotlin. Enum-valued fields travel as their protocol names.
@@ -274,6 +294,8 @@ pub enum Message {
     Older { session_id: String, before: u64 },
     Earlier { session_id: String, entries: Vec<EntryInfo> },
     Live { session_id: String, text: String },
+    Step { session_id: String, n: u64 },
+    StepDetail { session_id: String, n: u64, input: String, diff: String, output: String, error: bool, running: bool },
     /// `reason` as in [`RingInfo`].
     Notify { reason: String, session_id: String, title: String },
     Clear { session_id: String },
@@ -364,15 +386,19 @@ impl From<Msg> for Message {
             Msg::Watch { session_id } => Message::Watch { session_id },
             Msg::Transcript { session_id, entries, reset } => Message::Transcript {
                 session_id,
-                entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+                entries: entries.into_iter().map(EntryInfo::from).collect(),
                 reset,
             },
             Msg::Older { session_id, before } => Message::Older { session_id, before },
             Msg::Earlier { session_id, entries } => Message::Earlier {
                 session_id,
-                entries: entries.into_iter().map(|e| EntryInfo { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+                entries: entries.into_iter().map(EntryInfo::from).collect(),
             },
             Msg::Live { session_id, text } => Message::Live { session_id, text },
+            Msg::Step { session_id, n } => Message::Step { session_id, n },
+            Msg::StepDetail { session_id, n, input, diff, output, error, running } => {
+                Message::StepDetail { session_id, n, input, diff, output, error, running }
+            }
             Msg::Notify { reason, session_id, title } => Message::Notify { reason: name_of(&reason), session_id, title },
             Msg::Clear { session_id } => Message::Clear { session_id },
             Msg::SendPrompt { req, session_id, text, mode, model, effort } => Message::SendPrompt { req, session_id, text, mode, model, effort },
@@ -456,15 +482,19 @@ impl TryFrom<Message> for Msg {
             Message::Watch { session_id } => Msg::Watch { session_id },
             Message::Transcript { session_id, entries, reset } => Msg::Transcript {
                 session_id,
-                entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+                entries: entries.into_iter().map(proto::EntryItem::from).collect(),
                 reset,
             },
             Message::Older { session_id, before } => Msg::Older { session_id, before },
             Message::Earlier { session_id, entries } => Msg::Earlier {
                 session_id,
-                entries: entries.into_iter().map(|e| proto::EntryItem { n: e.n, kind: e.kind, text: e.text, error: e.error }).collect(),
+                entries: entries.into_iter().map(proto::EntryItem::from).collect(),
             },
             Message::Live { session_id, text } => Msg::Live { session_id, text },
+            Message::Step { session_id, n } => Msg::Step { session_id, n },
+            Message::StepDetail { session_id, n, input, diff, output, error, running } => {
+                Msg::StepDetail { session_id, n, input, diff, output, error, running }
+            }
             Message::Notify { reason, session_id, title } => Msg::Notify { reason: parse_name::<RingReason>(&reason, "ring reason")?, session_id, title },
             Message::Clear { session_id } => Msg::Clear { session_id },
             Message::SendPrompt { req, session_id, text, mode, model, effort } => Msg::SendPrompt { req, session_id, text, mode, model, effort },

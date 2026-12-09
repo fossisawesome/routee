@@ -809,9 +809,18 @@ impl Phone {
             }
             Msg::Watch { session_id } => self.watch(device_id, session_id),
             Msg::Older { session_id, before } => {
+                let app = self.rt.lock().unwrap().conns.get(device_id).map_or(1, |c| c.app);
                 if let Some(s) = self.engine.session(&session_id).ok().filter(|s| !s.chat) {
-                    let entries = remote::entries_before(&s.entries, before as usize);
+                    let entries = remote::entries_before(&s.entries, before as usize, app);
                     self.send(device_id, Msg::Earlier { session_id, entries });
+                }
+            }
+            Msg::Step { session_id, n } => {
+                let watched = self.rt.lock().unwrap().conns.get(device_id).filter(|c| c.app >= 3).and_then(|c| c.watching.clone()).map(|w| w.0);
+                if let Ok(s) = self.engine.session(&session_id) {
+                    if let Some(detail) = remote::step(watched.as_deref(), &session_id, &s.entries, n) {
+                        self.send(device_id, detail);
+                    }
                 }
             }
             Msg::Chat { req, text } => self.on_chat(device_id, req, text),
@@ -1628,20 +1637,20 @@ impl Phone {
 
     /// New entries of the watched sessions, to the apps watching them.
     fn push_entries(&self) {
-        let watching: Vec<(String, String, usize)> = self
+        let watching: Vec<(String, String, usize, u32)> = self
             .rt
             .lock()
             .unwrap()
             .conns
             .iter()
-            .filter_map(|(id, c)| c.watching.clone().map(|(s, n)| (id.clone(), s, n)))
+            .filter_map(|(id, c)| c.watching.clone().map(|(s, n)| (id.clone(), s, n, c.app)))
             .collect();
-        for (device, sid, from) in watching {
+        for (device, sid, from, app) in watching {
             let Ok(s) = self.engine.session(&sid) else { continue };
             if s.entries.len() <= from {
                 continue;
             }
-            let entries = remote::entries_from(&s.entries, from);
+            let entries = remote::entries_from(&s.entries, from, app);
             if let Some(c) = self.rt.lock().unwrap().conns.get_mut(&device) {
                 if c.watching.as_ref().is_some_and(|(w, _)| w == &sid) {
                     c.watching = Some((sid.clone(), s.entries.len()));
@@ -1663,7 +1672,8 @@ impl Phone {
             Some(s) => {
                 c.watching = Some((s.id.clone(), s.entries.len()));
                 c.live_sent.clear();
-                c.post(Msg::Transcript { session_id: s.id.clone(), entries: remote::entries_from(&s.entries, 0), reset: true });
+                let entries = remote::entries_from(&s.entries, 0, c.app);
+                c.post(Msg::Transcript { session_id: s.id.clone(), entries, reset: true });
             }
             None => c.watching = None,
         }
