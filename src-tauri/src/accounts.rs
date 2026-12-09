@@ -103,16 +103,12 @@ pub fn reset_time(text: &str) -> Option<i64> {
             }
         }
         if hour < 24 && min < 60 {
-            use chrono::{Local, TimeZone, Timelike};
-            let local_now = Local::now();
-            if let Some(today) = local_now.with_hour(hour).and_then(|d| d.with_minute(min)).and_then(|d| d.with_second(0)) {
-                let mut target = today.timestamp();
+            if let Ok(today) = jiff::Zoned::now().with().hour(hour as i8).minute(min as i8).second(0).build() {
+                let mut target = today.timestamp().as_second();
                 if target <= t {
                     target += 24 * 3600;
                 }
-                if Local.timestamp_opt(target, 0).single().is_some() {
-                    return Some(target);
-                }
+                return Some(target);
             }
         }
     }

@@ -213,9 +213,9 @@
           {/each}
         </Group>
         <div class="form">
-          <Field id="claude-path" label="claude path" value={config.claude_path} save={(c, v) => (c.claude_path = v.trim() || "claude")} />
-          <Field id="oc-path" label="opencode path" value={config.opencode_path} save={(c, v) => (c.opencode_path = v.trim() || "opencode")} />
-          <Field id="codex-path" label="codex path" value={config.codex.path} save={(c, v) => (c.codex.path = v.trim() || "codex")} />
+          <Field id="claude-path" label="claude path" get={(c) => c.claude_path} save={(c, v) => (c.claude_path = v.trim() || "claude")} />
+          <Field id="oc-path" label="opencode path" get={(c) => c.opencode_path} save={(c, v) => (c.opencode_path = v.trim() || "opencode")} />
+          <Field id="codex-path" label="codex path" get={(c) => c.codex.path} save={(c, v) => (c.codex.path = v.trim() || "codex")} />
         </div>
       </Card>
       <Card title="opencode">

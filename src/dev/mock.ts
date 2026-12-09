@@ -171,6 +171,7 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
     case "set_theme": f.config.theme = a.name; return null;
     case "save_theme": f.themes.push(clone(a.theme)); return `C:/Users/sam/.routee/themes/${a.theme.name}.toml`;
     case "open_path": return null;
+    case "config_warning": return new URLSearchParams(location.search).has("badconfig") ? "routee couldn't read its settings and started with the defaults. Your file was kept as C:\\x\\config.toml.unreadable-1" : null;
 
     // ---------- phone ----------
     case "phone_status": return clone(f.phone);

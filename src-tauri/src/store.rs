@@ -105,7 +105,7 @@ pub struct SessionSummary {
 }
 
 pub fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    jiff::Timestamp::now().as_second()
 }
 
 fn sessions_dir() -> PathBuf {
@@ -547,7 +547,7 @@ pub fn list() -> Vec<SessionSummary> {
 }
 
 fn today() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+    jiff::Zoned::now().strftime("%Y-%m-%d").to_string()
 }
 
 /// Runtime usage per account, kept apart from config so editing config never loses it.

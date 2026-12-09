@@ -1711,9 +1711,8 @@ impl Phone {
         let away_idle = Policy::from_config(&cfg).away_idle;
         let idle = if idle::locked() { Some(idle::idle().map_or(away_idle, |d| d.max(away_idle))) } else { idle::idle() };
         let minute = {
-            use chrono::Timelike;
-            let t = chrono::Local::now();
-            t.hour() * 60 + t.minute()
+            let t = jiff::Zoned::now();
+            t.hour() as u32 * 60 + t.minute() as u32
         };
         // Turns that run long on a call: routee promises to call back and hangs up.
         for id in self.calls() {

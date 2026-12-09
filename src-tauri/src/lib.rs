@@ -798,6 +798,11 @@ fn untrust_folder(e: Eng, cwd: String) -> Res<Vec<String>> {
 }
 
 #[tauri::command]
+fn config_warning() -> Option<String> {
+    config::warning()
+}
+
+#[tauri::command]
 fn open_link(url: String) -> Res<()> {
     codex::open_url(&url).then_some(()).ok_or_else(|| "routee only opens https links".to_string())
 }
@@ -1070,6 +1075,7 @@ pub fn run() {
             design_brief,
             open_path,
             open_link,
+            config_warning,
             side_chat,
             side_clear,
             git_changes,
@@ -1080,6 +1086,11 @@ pub fn run() {
             trust_folder,
             untrust_folder,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running routee");
+        .build(tauri::generate_context!())
+        .expect("error while running routee")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                proc_util::kill_all();
+            }
+        });
 }

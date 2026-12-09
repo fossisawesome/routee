@@ -472,6 +472,7 @@ export const api = {
   newScratchFolder: () => invoke<string>("new_scratch_folder"),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   /** Opens a link in the user's browser (https only). */
+  configWarning: () => invoke<string | null>("config_warning"),
   openLink: (url: string) => invoke<void>("open_link", { url }),
   renameSession: (id: string, title: string) => invoke<void>("rename_session", { id, title }),
   /** Back to before the prompt at `entry`. `ts` is that prompt's time, null when undoing a rewind. */

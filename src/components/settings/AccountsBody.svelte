@@ -116,8 +116,8 @@
     <Toggle label="Continue on other models when every account is limited" get={(c) => c.failover.opencode_fallback} set={(c, v) => (c.failover.opencode_fallback = v)} />
     <Toggle label="Wait for a limit to reset when nothing else can take the turn" get={(c) => c.failover.wait_for_reset} set={(c, v) => (c.failover.wait_for_reset = v)} />
     <div class="form">
-      <Field id="early" label="Switch early at %" value={cfg.failover.switch_early_pct} save={(c, v) => (c.failover.switch_early_pct = clampInt(v, 0, 100))} type="number" width="100px" />
-      <Field id="cool" label="Cooldown (minutes)" value={cfg.failover.cooldown_minutes} save={(c, v) => (c.failover.cooldown_minutes = clampInt(v, 1, 1440))} type="number" width="100px" />
+      <Field id="early" label="Switch early at %" get={(c) => c.failover.switch_early_pct} save={(c, v) => (c.failover.switch_early_pct = clampInt(v, 0, 100))} type="number" width="100px" />
+      <Field id="cool" label="Cooldown (minutes)" get={(c) => c.failover.cooldown_minutes} save={(c, v) => (c.failover.cooldown_minutes = clampInt(v, 1, 1440))} type="number" width="100px" />
       <label for="order">Order</label>
       <select id="order" class="field" style:width="160px" value={cfg.failover.order} onchange={(e) => { const v = e.currentTarget.value; store.saveConfig((c) => (c.failover.order = v)); }}>
         {#each ["priority", "round-robin", "least-used"] as o (o)}<option value={o}>{o}</option>{/each}
@@ -129,7 +129,7 @@
   <ProvidersCard {refresh} />
   <Card title="opencode">
     <div class="form">
-      <Field id="oc-key" label="API key (paid models)" value={cfg.opencode.api_key ?? ""} save={(x, v) => (x.opencode.api_key = v.trim() || null)} type="password" placeholder="Or set OPENCODE_API_KEY" />
+      <Field id="oc-key" label="API key (paid models)" get={(x) => x.opencode.api_key ?? ""} save={(x, v) => (x.opencode.api_key = v.trim() || null)} type="password" placeholder="Or set OPENCODE_API_KEY" />
     </div>
   </Card>
 </div>
