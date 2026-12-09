@@ -93,7 +93,7 @@ object Phone : LinkListener {
         private set
     var status: String = "not connected"
         private set
-    var callState = CallState.NONE
+    @Volatile var callState = CallState.NONE
         private set
     var callId: String? = null
         private set
@@ -679,7 +679,6 @@ object Phone : LinkListener {
         val why = when {
             link == null -> "Connect to your PC first."
             !isUnlocked() -> "Unlock your phone first."
-            callState != CallState.NONE -> "Files wait until the call is over."
             else -> refusal(name, bytes.size.toLong(), held)
         }
         if (why != null) {
@@ -689,31 +688,53 @@ object Phone : LinkListener {
         val req = nextReq++
         uploadReqs.add(req)
         replies[req] = LinkedBlockingQueue()
-        reportLock()
         mutateFile(key) { it.copy(name = name, size = bytes.size.toLong(), state = FileState.SENDING) }
-        send(Message.UploadStart(req, name, bytes.size.toULong()))
-        uploader.execute { transfer(key, req, bytes) }
+        uploader.execute { transfer(key, req, name, bytes) }
     }
 
     /** The parts of one file, one after the other. Off the main thread. */
-    private fun transfer(key: Long, req: ULong, bytes: ByteArray) {
+    private fun transfer(key: Long, req: ULong, name: String, bytes: ByteArray) {
         val q = replies[req] ?: return
+        var held: String? = null
         fun gone() = attachments.none { it.key == key }
         fun fail(why: String) {
+            // routee drops a file it refused, and ignores a drop for one it doesn't have.
+            held?.let { send(Message.UploadDrop(it)) }
             main.post { failFile(key, why) }
         }
+        /** Files wait while a call is on. False when the file or the link went meanwhile. */
+        fun clear(): Boolean {
+            var waited = false
+            while (callState != CallState.NONE && !gone() && link != null) {
+                waited = true
+                Thread.sleep(500)
+            }
+            if (waited) reportLock()
+            return !gone() && link != null
+        }
         try {
+            if (!clear()) {
+                if (!gone()) fail("routee went offline.")
+                return
+            }
+            reportLock()
+            send(Message.UploadStart(req, name, bytes.size.toULong()))
             val first = q.poll(20, TimeUnit.SECONDS)
             val id = when (first) {
                 is Message.UploadReady -> first.id
                 is Message.Done -> return fail(first.message)
                 else -> return fail("routee didn't answer.")
             }
+            held = id
             main.post { mutateFile(key) { it.copy(id = id) } }
             var sent = 0L
             for (r in parts(bytes.size)) {
                 if (gone()) {
                     send(Message.UploadDrop(id))
+                    return
+                }
+                if (!clear()) {
+                    if (link != null) send(Message.UploadDrop(id)) else fail("routee went offline.")
                     return
                 }
                 // A part routee refused ends the file; one it took gets no answer.
@@ -741,8 +762,9 @@ object Phone : LinkListener {
     fun removeFile(key: Long) {
         val f = attachments.firstOrNull { it.key == key } ?: return
         attachments = attachments - f
-        // One still on its way is dropped by [transfer] when it sees it's gone.
-        if (f.state == FileState.READY) f.id?.let { send(Message.UploadDrop(it)) }
+        // One still on its way is dropped by [transfer] when it sees it's gone. A failed one
+        // may still hold a place on the PC, which ignores a drop for what it already dropped.
+        if (f.state != FileState.SENDING && f.state != FileState.READING) f.id?.let { send(Message.UploadDrop(it)) }
         changed()
     }
 

@@ -90,6 +90,8 @@ class MainActivity : ComponentActivity(), Host {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The camera app may have taken this activity's place while it ran.
+        shot = savedInstanceState?.getString(KEY_SHOT)?.let { File(it) }
         bars()
         Palette.listeners.add(themed)
         Nav.restore(this)
@@ -98,6 +100,11 @@ class MainActivity : ComponentActivity(), Host {
         openAsked(intent)
         val wanted = missingPermissions()
         if (savedInstanceState == null && wanted.isNotEmpty()) askPermissions.launch(wanted.toTypedArray())
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        shot?.let { outState.putString(KEY_SHOT, it.path) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -233,5 +240,6 @@ class MainActivity : ComponentActivity(), Host {
 
     companion object {
         const val EXTRA_CHAT = "chat"
+        private const val KEY_SHOT = "shot"
     }
 }
