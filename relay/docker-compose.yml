@@ -47,7 +47,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-    # The same hardening as other stacks.
+    # Hardening: read-only root, no capabilities, small limits.
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

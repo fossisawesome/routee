@@ -4,10 +4,9 @@
 //! - macOS: `HIDIdleTime` from `ioreg`.
 //! - Linux: `xprintidle` when it's installed (X11).
 //!
-//! Kept to the millisecond: the ringer compares the last input with when an item appeared.
+//! Kept to the millisecond: notifications compare the last input with when an item appeared.
 //!
-//! When it can't be read this returns `None`, and the caller counts you as away, so the
-//! "unanswered for N minutes" timer alone decides.
+//! When it can't be read this returns `None`, and the caller counts you as away.
 //!
 //! A locked screen counts as away at once, where it can be seen (`locked`): Windows only. On
 //! macOS and Linux a locked PC counts as away once its idle time passes the limit.

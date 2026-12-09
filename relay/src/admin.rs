@@ -1,4 +1,4 @@
-//! The admin page, modelled on another project but much smaller: one owner account (password
+//! The admin page, small and self-contained: one owner account (password
 //! and authenticator app), created with a one-time setup token from the container's log; invites;
 //! routee instances with revoke; the audit log.
 //!

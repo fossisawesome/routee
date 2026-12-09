@@ -20,7 +20,7 @@ import javax.crypto.spec.GCMParameterSpec
  * that lives in Android Keystore and never leaves it.
  *
  * The Keystore key doesn't require the user to authenticate: the link to routee has to keep
- * working while the phone is locked, so routee can ring. Approving is still gated on an
+ * working while the phone is locked, so routee can notify. Approving is still gated on an
  * unlocked phone, which routee checks on every yes.
  */
 class SecureStore(context: Context) {
