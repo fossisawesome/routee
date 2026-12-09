@@ -50,11 +50,11 @@ pub struct Config {
     pub show_thinking: bool,
     /// Tell the desktop when a chat finishes or needs an answer while routee is behind.
     pub notifications: bool,
-    /// The phone companion app (docs/phone.md). Only the phone commands change this.
+    /// The phone companion app. Only the phone commands change this.
     pub phone: PhoneConfig,
 }
 
-/// Settings for calls with the phone companion app. Paired devices and their secrets are kept
+/// Settings for the phone companion app. Paired devices and their secrets are kept
 /// apart from this: metadata in `~/.routee/phone/devices.json`, secrets in the OS keychain.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -65,24 +65,6 @@ pub struct PhoneConfig {
     /// The private addresses to listen on (a mesh VPN address and/or a trusted LAN address).
     /// Never "all interfaces"; public addresses are refused.
     pub bind_addrs: Vec<String>,
-    /// Minutes without keyboard or mouse input before routee counts you as away.
-    pub away_idle_mins: u32,
-    /// Minutes an item waits unanswered on screen before routee rings.
-    pub unanswered_mins: u32,
-    /// Minutes before a missed call is retried (once).
-    pub retry_mins: u32,
-    /// Quiet hours as "HH:MM" local time; both empty means none. May wrap past midnight.
-    pub quiet_start: String,
-    pub quiet_end: String,
-    /// Speech to text: "auto" (Parakeet), "parakeet", "base.en" or "small.en".
-    pub stt_model: String,
-    /// Text to speech: "piper" (on the PC, default), "kokoro" (on the PC) or "phone" (the
-    /// phone's own voice).
-    pub tts: String,
-    /// The voice assistant's model (docs/phone.md, "Voice assistant"): "auto" (Claude's Haiku,
-    /// else opencode, Codex or an API model), "off" (code rules only), or a model id from the
-    /// router's catalog. Reply summaries always use the turn's own provider.
-    pub assistant: String,
     /// The relay routee connects out to (docs/relay.md), as `wss://host`; empty for none. Set
     /// only by joining with an invite (`phone_relay_join`); the id and secret it gave routee are
     /// in the keychain. While set, phones pair and connect through it.
@@ -95,14 +77,6 @@ impl Default for PhoneConfig {
             enabled: false,
             port: 47600,
             bind_addrs: vec![],
-            away_idle_mins: 5,
-            unanswered_mins: 2,
-            retry_mins: 10,
-            quiet_start: String::new(),
-            quiet_end: String::new(),
-            stt_model: "auto".into(),
-            tts: "piper".into(),
-            assistant: "auto".into(),
             relay_url: String::new(),
         }
     }

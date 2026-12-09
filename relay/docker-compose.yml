@@ -6,7 +6,7 @@
 #           :47701  the admin page: invites, routee instances, revoke, audit log. Its own proxy host.
 #
 # Both ports are published on loopback only: the proxy on this host reaches them, nothing else can.
-# The relay can't read calls: routee's post-quantum link runs end to end inside the streams it joins.
+# The relay can't read the link: routee's post-quantum link runs end to end inside the streams it joins.
 #
 # Values come from a .env next to this file (see .env.example) or the stack's environment variables
 # (Portainer / Arcane). Only the variables listed below reach the container.

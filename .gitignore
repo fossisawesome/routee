@@ -13,3 +13,9 @@ relay/.env
 docs/superpowers/
 .claude/
 .superpowers/
+
+# Only docs/relay.md and docs/screenshots are published; other notes stay on disk.
+docs/*
+!docs/relay.md
+!docs/screenshots/
+scripts/artifact-test.ps1

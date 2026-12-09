@@ -48,7 +48,7 @@ async fn pair_then_reconnect_then_talk() {
     assert_eq!(devices[0].fingerprint, phone.fingerprint());
     assert_eq!(devices[0].id, p.device_id);
 
-    // Reconnect and exchange messages and audio over the authenticated link.
+    // Reconnect and exchange messages over the authenticated link.
     let (a, b) = tokio::io::duplex(1 << 16);
     let (srv, cli) = tokio::join!(s.accept(a), client::connect(b, &phone, &p));
     let mut srv = srv.unwrap();
@@ -56,10 +56,10 @@ async fn pair_then_reconnect_then_talk() {
     assert!(!srv.newly_paired);
     assert_eq!(srv.device.id, p.device_id);
 
-    send_msg(&mut cli, &Msg::Dial { call_id: "c1".into() }).await.unwrap();
-    assert_eq!(recv_msg::<_, Msg>(&mut srv.stream).await.unwrap(), Msg::Dial { call_id: "c1".into() });
-    write_frame(&mut srv.stream, &Frame::Audio { seq: 7, opus: vec![0xF8, 0xFF, 0xFE] }).await.unwrap();
-    assert_eq!(read_frame(&mut cli).await.unwrap(), Frame::Audio { seq: 7, opus: vec![0xF8, 0xFF, 0xFE] });
+    send_msg(&mut cli, &Msg::Ping { n: 1 }).await.unwrap();
+    assert_eq!(recv_msg::<_, Msg>(&mut srv.stream).await.unwrap(), Msg::Ping { n: 1 });
+    write_frame(&mut srv.stream, &Frame::Control(br#"{"t":"pong","n":1}"#.to_vec())).await.unwrap();
+    assert_eq!(read_frame(&mut cli).await.unwrap(), Frame::Control(br#"{"t":"pong","n":1}"#.to_vec()));
 }
 
 #[tokio::test]

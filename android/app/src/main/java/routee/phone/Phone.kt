@@ -4,8 +4,6 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import android.util.Log
 import uniffi.routee_phone.EntryInfo
@@ -14,14 +12,12 @@ import uniffi.routee_phone.LinkListener
 import uniffi.routee_phone.Message
 import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
-import uniffi.routee_phone.RingInfo
 import uniffi.routee_phone.SessionInfo
 import routee.phone.logic.newlyReturned
 import routee.phone.logic.parts
 import routee.phone.logic.reasks
 import routee.phone.logic.refusal
 import uniffi.routee_phone.visibleText
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
@@ -52,17 +48,14 @@ data class Attachment(
 )
 
 /**
- * The app's one piece of state: the link to routee and the call on it.
+ * The app's one piece of state: the link to routee.
  *
- * Messages from routee arrive on the link's threads and are handled on the main thread.
- * routee's voice goes straight to [CallAudio]. This class is also where the rules routee relies
- * on are kept on the phone's side:
+ * Messages from routee arrive on the link's threads and are handled on the main thread. This
+ * class is also where the rules routee relies on are kept on the phone's side:
  * - [Message.LockState] is sent on connect and on every lock change, and says locked whenever
  *   the phone can't tell.
  * - [Message.Seen] is only sent from the "I've looked" button, and only while unlocked.
- * - [Message.Spoken] is sent when playback has really ended or was cut off, not when audio was
- *   queued: an answer only counts if it starts after its prompt finished.
- * - Remote control (sessions, prompts, approval taps, the text chat) re-sends the lock state
+ * - Remote control (sessions, prompts, approval taps) re-sends the lock state
  *   before every request, so routee judges it on how the phone is now. routee checks every
  *   rule itself; the app's checks only keep buttons honest.
  */
@@ -74,37 +67,10 @@ object Phone : LinkListener {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
 
-    enum class CallState { NONE, RINGING, DIALING, ACTIVE }
-
-    data class Approval(
-        val requestId: String,
-        val toolName: String,
-        val spoken: String,
-        /** The exact input, with hidden characters written out. */
-        val detail: String,
-        val flags: List<String>,
-        var seen: Boolean = false,
-    )
-
-    data class Shown(val kind: String, val title: String, val body: String)
-
     // ----- state the screens read (main thread only) -----
     @Volatile var link: Link? = null
         private set
     var status: String = "not connected"
-        private set
-    @Volatile var callState = CallState.NONE
-        private set
-    var callId: String? = null
-        private set
-    /** elapsedRealtime when the call was answered or placed, for the call timer; 0 when none. */
-    var activeSince = 0L
-        private set
-    var ringItems: List<RingInfo> = emptyList()
-        private set
-    val captions = ArrayDeque<String>()
-    val approvals = LinkedHashMap<String, Approval>()
-    var shown: Shown? = null
         private set
 
     // ----- remote control (main thread only) -----
@@ -117,7 +83,7 @@ object Phone : LinkListener {
         private set
     var pending: List<PendingInfo> = emptyList()
         private set
-    /** Flagged approvals whose details were shown while unlocked ([looked]). */
+    /** Flagged approvals whose details were shown while unlocked ([lookedAt]). */
     val pendingSeen = HashSet<String>()
     /** The models routee offers. [pcNew] says this routee knows model choice, rename and delete. */
     var models: List<ModelInfo> = emptyList()
@@ -172,9 +138,7 @@ object Phone : LinkListener {
     /** The end of the reply still being written there; empty when none. */
     var live = ""
         private set
-    /** The text chat: (from you, text). */
-    val chat = ArrayDeque<Pair<Boolean, String>>()
-    /** Gets [Message.Notify], [Message.Clear] and [Message.Ring], for the notifications. */
+    /** Gets [Message.Notify] and [Message.Clear], for the notifications. */
     var notice: ((Message) -> Unit)? = null
     /** routee's answer to the latest request, for the screen that made it. */
     var lastDone: Message.Done? = null
@@ -184,15 +148,6 @@ object Phone : LinkListener {
     private var nextReq = 1UL
 
     private val watchers = CopyOnWriteArraySet<() -> Unit>()
-    private var audio: CallAudio? = null
-
-    /** How loud the call is right now, either way. The call screen asks every frame. */
-    fun audioLevel(): Float = audio?.level ?: 0f
-    private var tts: TextToSpeech? = null
-    /** null while the engine starts, then whether it works. */
-    @Volatile private var ttsReady: Boolean? = null
-    private var connection: CallService.RouteeConnection? = null
-
     fun init(context: Context) {
         app = context.applicationContext
     }
@@ -201,17 +156,6 @@ object Phone : LinkListener {
     fun watch(w: () -> Unit) = watchers.add(w)
     fun unwatch(w: () -> Unit) = watchers.remove(w)
     private fun changed() = main.post { watchers.forEach { it() } }
-
-    /** Where the call's sound can go now (empty with no call, or before Telecom says). */
-    val audioRoutes: List<CallService.RouteeConnection.Route> get() = connection?.routes.orEmpty()
-
-    /** Telecom reported a new list of routes, or a new current one. */
-    fun audioRoutesChanged() = changed()
-
-    /** The caller picked a place for the sound: earpiece, speaker, a headset or Bluetooth. */
-    fun chooseAudioRoute(route: CallService.RouteeConnection.Route) {
-        connection?.choose(route)
-    }
 
     fun setStatus(s: String) {
         main.post {
@@ -240,7 +184,6 @@ object Phone : LinkListener {
      * With no [reason] the status already says why (set where the service stopped itself).
      */
     fun disconnect(reason: String? = null) {
-        if (callState != CallState.NONE) endCall("the phone disconnected", tellRoutee = true)
         val was = link
         was?.disconnect()
         link = null
@@ -253,13 +196,6 @@ object Phone : LinkListener {
             link?.send(m)
         } catch (e: Exception) {
             Log.w(TAG, "send failed: $e")
-        }
-    }
-
-    fun sendMic(pcm: ByteArray) {
-        try {
-            link?.sendMic(pcm)
-        } catch (_: Exception) {
         }
     }
 
@@ -280,10 +216,6 @@ object Phone : LinkListener {
         main.post { handle(message) }
     }
 
-    override fun onAudio(pcm: ByteArray) {
-        audio?.play(pcm)
-    }
-
     override fun onClosed(reason: String) {
         main.post {
             link = null
@@ -295,7 +227,6 @@ object Phone : LinkListener {
             loadingOlder = false
             // routee forgets what was uploaded when the link ends.
             attachments = emptyList()
-            if (callState != CallState.NONE) endCall("routee went offline", tellRoutee = false)
             changed()
             LinkService.linkEnded()
         }
@@ -303,34 +234,7 @@ object Phone : LinkListener {
 
     private fun handle(m: Message) {
         when (m) {
-            is Message.Ring -> {
-                notice?.invoke(m)
-                ring(m.callId, m.items)
-            }
             is Message.Notify, is Message.Clear -> notice?.invoke(m)
-            is Message.Hangup -> if (m.callId == callId) endCall(m.reason, tellRoutee = false)
-            is Message.Speak -> {
-                caption("routee: ${m.text}")
-                if (m.audio) {
-                    audio?.beginSpeak(m.id.toLong())
-                } else {
-                    say(m.text, m.id.toLong())
-                }
-            }
-            is Message.SpeakEnd -> audio?.endSpeak(m.id.toLong())
-            is Message.StopSpeaking -> {
-                audio?.stopSpeaking()
-                tts?.stop() // onStop reports Spoken for what was cut off
-            }
-            is Message.Heard -> caption("you: ${m.text}")
-            is Message.Approval -> {
-                // The keyguard can lock well after the screen went off, with no broadcast.
-                reportLock()
-                val lookalike = "lookalike" in m.flags
-                approvals[m.requestId] = Approval(m.requestId, m.toolName, m.spoken, visibleText(m.detail, lookalike), m.flags)
-            }
-            is Message.ApprovalResolved -> approvals.remove(m.requestId)
-            is Message.Show -> shown = Shown(m.kind, m.title, m.body)
             is Message.Catalog -> {
                 models = m.models
                 commands = m.commands
@@ -386,7 +290,6 @@ object Phone : LinkListener {
             }
             // Only for the chat on screen: a switch can pass one still on the way.
             is Message.Live -> if (m.sessionId == watching) live = m.text
-            is Message.ChatReply -> addChat(false, m.text)
             // The desktop's theme: the open screens rebuild in it.
             is Message.Theme -> Palette.apply(m, app)
             // An upload's answer is for its chip; the screens' own request must not see it.
@@ -394,12 +297,11 @@ object Phone : LinkListener {
                 replies[m.req]?.offer(m)
             } else {
                 lastDone = m
-                if (!m.ok && m.req == chatReq) addChat(false, m.message)
             }
             // Sent by the phone, never received.
-            is Message.Dial, is Message.Answer, is Message.LockState, is Message.Seen, is Message.Spoken,
+            is Message.ApprovalResolved, is Message.LockState, is Message.Seen,
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
-            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Chat, is Message.Hello,
+            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Hello,
             is Message.Older, is Message.Rename, is Message.Delete, is Message.Step, is Message.Mark, is Message.Search,
             is Message.Unqueue, is Message.Side, is Message.Changes, is Message.Rewind, is Message.UploadStart,
             is Message.UploadChunk, is Message.UploadEnd, is Message.UploadDrop -> {}
@@ -407,104 +309,7 @@ object Phone : LinkListener {
         changed()
     }
 
-    private fun caption(line: String) {
-        captions.addLast(line)
-        while (captions.size > 40) captions.removeFirst()
-    }
-
-    // ----- calls -----
-
-    private fun ring(id: String, items: List<RingInfo>) {
-        if (callState != CallState.NONE) return // already on a call
-        callId = id
-        ringItems = items
-        callState = CallState.RINGING
-        CallService.incoming(app, id, items)
-    }
-
-    /** Called routee from the app. */
-    fun dial() {
-        if (callState != CallState.NONE || link == null) return
-        val id = UUID.randomUUID().toString()
-        callId = id
-        callState = CallState.DIALING
-        changed()
-        CallService.outgoing(app, id)
-    }
-
-    /** Telecom created the connection for our call. */
-    fun connected(c: CallService.RouteeConnection, outgoing: Boolean) {
-        connection = c
-        if (outgoing) {
-            send(Message.Dial(c.callId))
-            startAudio()
-            callState = CallState.ACTIVE
-            activeSince = android.os.SystemClock.elapsedRealtime()
-            c.setActive()
-        }
-        changed()
-    }
-
-    /** Answer pressed (call screen, notification or headset). */
-    fun answer() {
-        val id = callId ?: return
-        if (callState != CallState.RINGING) return
-        send(Message.Answer(id))
-        // Answered (here, on the notification or a headset): the ringing notification goes.
-        app.getSystemService(android.app.NotificationManager::class.java)?.cancel(CallService.RING_NOTIFICATION)
-        reportLock()
-        startAudio()
-        callState = CallState.ACTIVE
-        activeSince = android.os.SystemClock.elapsedRealtime()
-        connection?.setActive()
-        changed()
-    }
-
-    /** Hang up from the phone. */
-    fun hangUp() {
-        endCall("hung up", tellRoutee = true)
-    }
-
-    fun endCall(reason: String, tellRoutee: Boolean) {
-        val id = callId
-        if (tellRoutee && id != null) send(Message.Hangup(id, reason))
-        audio?.stop()
-        audio = null
-        tts?.stop()
-        connection?.ended()
-        connection = null
-        callState = CallState.NONE
-        activeSince = 0L
-        callId = null
-        ringItems = emptyList()
-        approvals.clear()
-        shown = null
-        LinkService.callEnded(app)
-        changed()
-    }
-
-    private fun startAudio() {
-        LinkService.callStarted(app)
-        audio = CallAudio(app, onSpoken = { id -> main.post { spoken(id) } }).also { it.start() }
-    }
-
-    private fun spoken(id: Long) {
-        val c = callId ?: return
-        send(Message.Spoken(c, id.toULong()))
-    }
-
-    /** "I've looked" on an approval. Only counts while the phone is unlocked. */
-    fun looked(requestId: String) {
-        if (!isUnlocked()) return
-        val a = approvals[requestId] ?: return
-        a.seen = true
-        send(Message.Seen(requestId))
-        changed()
-    }
-
     // ----- remote control -----
-
-    private var chatReq = 0UL
 
     /** A remote screen opened (true) or closed (false). */
     fun subscribe(on: Boolean) {
@@ -611,7 +416,6 @@ object Phone : LinkListener {
         found = emptyList()
         transcript.clear()
         live = ""
-        chat.clear()
         lastDone = null
         changed()
     }
@@ -702,18 +506,8 @@ object Phone : LinkListener {
             held?.let { send(Message.UploadDrop(it)) }
             main.post { failFile(key, why) }
         }
-        /** Files wait while a call is on. False when the file or the link went meanwhile. */
-        fun clear(): Boolean {
-            var waited = false
-            while (callState != CallState.NONE && !gone() && link != null) {
-                waited = true
-                Thread.sleep(500)
-            }
-            if (waited) reportLock()
-            return !gone() && link != null
-        }
         try {
-            if (!clear()) {
+            if (gone() || link == null) {
                 if (!gone()) fail("routee went offline.")
                 return
             }
@@ -733,7 +527,7 @@ object Phone : LinkListener {
                     send(Message.UploadDrop(id))
                     return
                 }
-                if (!clear()) {
+                if (link == null || gone()) {
                     if (link != null) send(Message.UploadDrop(id)) else fail("routee went offline.")
                     return
                 }
@@ -800,62 +594,5 @@ object Phone : LinkListener {
         reportLock()
         send(Message.Seen(requestId))
         changed()
-    }
-
-    fun sendChat(text: String) {
-        addChat(true, text)
-        chatReq = request { Message.Chat(it, text) }
-        changed()
-    }
-
-    private fun addChat(you: Boolean, text: String) {
-        chat.addLast(you to text)
-        while (chat.size > 100) chat.removeFirst()
-    }
-
-    // ----- the phone's own voice (routee's "phone" voice setting) -----
-
-    private fun say(text: String, id: Long) {
-        val t = tts ?: TextToSpeech(app) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-        }.also { engine ->
-            tts = engine
-            // The phone's own voice is call audio too: it goes where the caller chose.
-            engine.setAudioAttributes(
-                android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String) {}
-                override fun onDone(utteranceId: String) {
-                    utteranceId.toLongOrNull()?.let { main.post { spoken(it) } }
-                }
-                override fun onStop(utteranceId: String, interrupted: Boolean) {
-                    utteranceId.toLongOrNull()?.let { main.post { spoken(it) } }
-                }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String) {
-                    utteranceId.toLongOrNull()?.let { main.post { spoken(it) } }
-                }
-            })
-        }
-        when (ttsReady) {
-            // Starting (first use): try again shortly; ids still go out in order.
-            null -> {
-                val call = callId
-                // Not if the call has ended meanwhile: nothing is said after hanging up.
-                main.postDelayed({ if (callId == call) say(text, id) }, 300)
-                return
-            }
-            // No text-to-speech on this phone: the caption is all there is, so it's "spoken".
-            false -> {
-                spoken(id)
-                return
-            }
-            true -> {}
-        }
-        t.speak(text, TextToSpeech.QUEUE_ADD, null, id.toString())
     }
 }

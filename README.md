@@ -172,13 +172,13 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     are approved automatically because they only touch that folder. opencode edits the files
     directly. The canvas reloads whenever they change.
   - Previews run in a sandboxed frame with scripts off.
-- **Phone calls (off by default).** Pair an Android phone in Settings, under Phone, and routee rings it
-  when a chat needs you while you're away: approve by saying yes (with the phone unlocked),
-  or call routee and start or continue a chat by voice. It works over your LAN, a mesh VPN
-  such as Tailscale, or a relay you host yourself (for 5G, or a PC in a VM), always on an
-  end-to-end post-quantum TLS link. Speech runs on the PC
-  (Whisper, Piper or Kokoro, downloaded from the same page). The app is in `android/`; it has
-  been built but not yet tried on a real phone. See [docs/phone.md](docs/phone.md).
+- **Phone app (off by default).** Pair an Android phone in Settings, under Phone, and control routee from
+  it: read and start chats, send prompts, photos and files, rewind a chat, see a folder's changes,
+  and approve or deny a pending action with one tap while the phone is unlocked. routee notifies
+  the phone when a chat finishes, fails, asks a question or needs approval. It works over your LAN,
+  a mesh VPN such as Tailscale, or a relay you host yourself (for 5G, or a PC in a VM), always on an
+  end-to-end post-quantum TLS link. The app is in `android/`; it has been built but not yet tried
+  on a real phone.
 - **Themes.** Six built in: nothing (the default), ember, glacier, moss, paper and mono. Custom themes
   go in `~/.routee/themes/<name>.toml` and reload when you save the file. Keys: `bg`, `panel`,
   `surface`, `border`, `fg`, `dim`, `accent`, `accent2`, `ok`, `warn`, `err`, `font`, `mono`,
@@ -212,7 +212,7 @@ cd src-tauri; cargo test probe_provider_hosts -- --ignored --nocapture
 - [opencode](https://opencode.ai) CLI (`opencode`) for free models, the judge and subagents (optional)
 - [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`) for a ChatGPT plan's Codex (optional)
 - API keys for any model APIs you want to use (optional)
-- To build: Rust (stable), Node 20+, CMake (for the phone calls' Opus audio), and on Windows the
+- To build: Rust (stable), Node 20+, and on Windows the
   MSVC build tools and WebView2
 - To build the phone app: JDK 17, the Android SDK and NDK 27, `cargo-ndk` and the Rust target
   `aarch64-linux-android`. CI builds it too (`.github/workflows/ci.yml`).
@@ -255,7 +255,7 @@ The APK needs four repository secrets: `ROUTEE_KEYSTORE_BASE64` (the keystore fi
 `ROUTEE_KEYSTORE_PASSWORD`, `ROUTEE_KEY_ALIAS` and `ROUTEE_KEY_PASSWORD`. Keep a backup of the
 keystore: phones only install an update signed with the same key.
 
-The relay for phone calls (optional, [docs/relay.md](docs/relay.md)) is a small Docker container
+The relay for the phone app (optional, [docs/relay.md](docs/relay.md)) is a small Docker container
 built from this repository. On the server, copy `relay/.env.example` to `relay/.env` and fill it
 in, then:
 
@@ -285,7 +285,7 @@ Everything routee stores is in `~/.routee`:
 | `codex/<id>/` | extra Codex accounts' `CODEX_HOME` folders |
 | `router/judge.md`, `router/examples.jsonl` | judge prompt and learned examples |
 | `skills/`, `themes/` | your skills and themes |
-| `phone/` | paired phones (their secrets are in the OS keychain) and `phone/models/`, the speech models |
+| `phone/` | paired phones (their secrets are in the OS keychain) |
 
 Each project's design canvas is kept with the project, in `<project>/.routee/design/`.
 

@@ -53,7 +53,6 @@ import uniffi.routee_phone.relayHost
 class ScanActivity : ComponentActivity(), PairActions {
     private var step by mutableStateOf<PairStep>(PairStep.Scanning())
     private var camera by mutableStateOf(false)
-    private var contactAdded by mutableStateOf(false)
     private var provider: ProcessCameraProvider? = null
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     /** Set once a code is read, so the analyzer stops before the camera is unbound. */
@@ -69,19 +68,13 @@ class ScanActivity : ComponentActivity(), PairActions {
         show(PairStep.Scanning())
     }
 
-    private val askContacts = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (RouteeContact.canWrite(this)) RouteeContact.add(this)
-        contactAdded = RouteeContact.isAdded(this)
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val style = if (Palette.light) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT) else SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(style, style)
         window.setBackgroundDrawable(ColorDrawable(Palette.bg))
         camera = hasCamera()
-        contactAdded = RouteeContact.isAdded(this)
-        setContent { RouteeTheme { PairScreen(step, camera, contactAdded, this@ScanActivity) } }
+        setContent { RouteeTheme { PairScreen(step, camera, this@ScanActivity) } }
         if (!camera) askCamera.launch(Manifest.permission.CAMERA)
     }
 
@@ -145,15 +138,6 @@ class ScanActivity : ComponentActivity(), PairActions {
 
     override fun scanAgain() {
         if (step is PairStep.Failed) show(PairStep.Scanning())
-    }
-
-    override fun addContact() {
-        if (RouteeContact.canWrite(this)) {
-            RouteeContact.add(this)
-            contactAdded = RouteeContact.isAdded(this)
-        } else {
-            askContacts.launch(RouteeContact.PERMISSIONS)
-        }
     }
 
     // ---------- camera ----------

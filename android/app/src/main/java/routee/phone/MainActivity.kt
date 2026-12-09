@@ -33,23 +33,11 @@ import java.io.File
  */
 class MainActivity : ComponentActivity(), Host {
     private var saved by mutableStateOf<SecureStore.Saved?>(null)
-    override var microphone by mutableStateOf(false)
-        private set
     override var notifications by mutableStateOf(false)
         private set
-    override var contactAdded by mutableStateOf(false)
-        private set
-    override var contactDenied by mutableStateOf(false)
-        private set
-    /** Asked for contacts once already, so a refusal leads to Android's settings. */
-    private var askedContacts = false
 
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { look() }
 
-    private val askContacts = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (RouteeContact.canWrite(this)) RouteeContact.add(this)
-        look()
-    }
 
     /** Files go to the box of the chat that's open. */
     private fun chatKey() = Nav.chat ?: ""
@@ -166,17 +154,12 @@ class MainActivity : ComponentActivity(), Host {
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     private fun missingPermissions() = buildList {
-        add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }.filter { !granted(it) }
 
-    /** Reads what Android allows now (the contact is a query, so not on every change). */
+    /** Reads what Android allows now . */
     private fun look() {
-        microphone = granted(Manifest.permission.RECORD_AUDIO)
         notifications = Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS)
-        contactAdded = RouteeContact.isAdded(this)
-        contactDenied = askedContacts && !RouteeContact.canWrite(this) &&
-            RouteeContact.PERMISSIONS.none { shouldShowRequestPermissionRationale(it) }
     }
 
     // ---------- Host ----------
@@ -198,24 +181,9 @@ class MainActivity : ComponentActivity(), Host {
         filePicker.launch(arrayOf("*/*"))
     }
 
-    override fun call() {
-        if (Phone.callState == Phone.CallState.NONE) Phone.dial()
-        startActivity(Intent(this, CallActivity::class.java))
-    }
-
     override fun allow() {
         val wanted = missingPermissions()
         if (wanted.any { shouldShowRequestPermissionRationale(it) }) askPermissions.launch(wanted.toTypedArray()) else appSettings()
-    }
-
-    override fun addContact() {
-        if (RouteeContact.canWrite(this)) {
-            RouteeContact.add(this)
-            look()
-        } else {
-            askedContacts = true
-            askContacts.launch(RouteeContact.PERMISSIONS)
-        }
     }
 
     override fun appSettings() {
@@ -228,7 +196,6 @@ class MainActivity : ComponentActivity(), Host {
         Phone.forgetLists()
         Notifier.cancelAll(this)
         SecureStore(this).clear()
-        RouteeContact.remove(this)
         // Unpaired: back to the default theme.
         Palette.reset(this)
         Nav.open(this, null)

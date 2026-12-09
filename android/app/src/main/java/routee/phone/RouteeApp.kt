@@ -9,8 +9,7 @@ class RouteeApp : Application() {
         Palette.load(this)
         Phone.init(this)
         Phone.notice = { Notifier.handle(this, it) }
-        CallService.register(this)
-        // Paired already: keep the link up from the start, so routee can ring.
+        // Paired already: keep the link up from the start, so routee can notify you.
         if (SecureStore(this).load() != null) {
             try {
                 LinkService.start(this)

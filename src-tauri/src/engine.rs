@@ -70,15 +70,6 @@ pub enum UiEvent {
     Trust,
     /// The phone service changed: a device connected, paired or was revoked, or listening changed.
     Phone,
-    /// A line from the live phone call transcript.
-    PhoneLine {
-        call_id: String,
-        /// "you" (the caller) or "routee".
-        speaker: String,
-        text: String,
-        /// Counts up within a call, so late status refreshes don't duplicate or lose lines.
-        n: u32,
-    },
 }
 
 /// What one catalog ranking did.
@@ -230,16 +221,10 @@ impl Runner {
     }
 }
 
-/// The mode a turn really runs in. An untrusted folder only reads and plans; the assistant's
-/// workspace asks for everything but reading, whatever was asked for.
-fn turn_mode(trusted: bool, workspace: bool, asked: String) -> String {
-    if !trusted {
-        "plan".into()
-    } else if workspace && asked != "plan" {
-        "manual".into()
-    } else {
-        asked
-    }
+/// The mode a turn really runs in. An untrusted folder only reads and plans, whatever was
+/// asked for.
+fn turn_mode(trusted: bool, asked: String) -> String {
+    if trusted { asked } else { "plan".into() }
 }
 
 impl Engine {
@@ -377,15 +362,6 @@ impl Engine {
         Ok(out)
     }
 
-    /// The assistant's own workspace (docs/phone.md, "Jobs"): a folder routee trusts where jobs
-    /// from a call or the phone app run. Not a setting, so it can't become a way to widen trust.
-    pub fn assistant_dir() -> std::path::PathBuf {
-        if std::env::var_os("ROUTEE_HOME").is_some() {
-            return routee_home().join("workspace");
-        }
-        dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from(".")).join("routee-assistant")
-    }
-
     /// A new empty folder for a chat that isn't about an existing project. routee made it and
     /// nothing is in it, so it's trusted: that one folder, not the one holding them.
     pub fn new_scratch_folder(&self) -> anyhow::Result<String> {
@@ -405,34 +381,6 @@ impl Engine {
         stored.map_err(|e| anyhow::anyhow!(e))?;
         self.emit(UiEvent::Trust);
         Ok(cwd)
-    }
-
-    pub fn is_assistant_dir(cwd: &str) -> bool {
-        !cwd.trim().is_empty() && codex::same_dir(cwd, &Self::assistant_dir().to_string_lossy())
-    }
-
-    /// The session jobs go to: the newest one in the workspace, or a new one. Makes the folder
-    /// and trusts it the first time.
-    pub fn assistant_session(&self) -> anyhow::Result<Session> {
-        let dir = Self::assistant_dir();
-        std::fs::create_dir_all(&dir)?;
-        let cwd = dir.to_string_lossy().into_owned();
-        if !self.is_trusted(&cwd) {
-            let mut stored = Err(String::new());
-            self.update_cfg(|c| stored = trust::trust(c, &cwd))?;
-            stored.map_err(|e| anyhow::anyhow!(e))?;
-            self.emit(UiEvent::Trust);
-        }
-        let newest = store::list().into_iter().filter(|s| Self::is_assistant_dir(&s.cwd)).max_by_key(|s| s.updated);
-        match newest {
-            Some(s) => self.session(&s.id),
-            None => {
-                let s = self.new_session(cwd)?;
-                self.edit(&s.id, |s| s.title = "assistant jobs".into());
-                self.persist(&s.id);
-                self.session(&s.id)
-            }
-        }
     }
 
     /// Renames a session. The first prompt only titles a session that still has the default name.
@@ -1068,7 +1016,7 @@ impl Engine {
         // An untrusted folder only gets read and plan: nothing in it runs and nothing changes.
         let trusted = self.is_trusted(&session.cwd);
         // A side chat only ever reads, whatever the window asks for.
-        let mode = if side.is_some() { "plan".into() } else { turn_mode(trusted, Self::is_assistant_dir(&session.cwd), mode) };
+        let mode = if side.is_some() { "plan".into() } else { turn_mode(trusted, mode) };
         {
             let mut running = self.running.lock().unwrap();
             if running.contains_key(&session_id) {
@@ -1086,7 +1034,7 @@ impl Engine {
         }
 
         let first_turn = !session.entries.iter().any(|e| matches!(e, Entry::User { .. }));
-        if first_turn && matches!(session.title.as_str(), "new chat" | "new session") && !Self::is_assistant_dir(&session.cwd) {
+        if first_turn && matches!(session.title.as_str(), "new chat" | "new session") {
             let shown = match raw_prompt.split_once("\nRequest:\n") {
                 Some((_, req)) if raw_prompt.starts_with("[routee design]") => format!("design · {req}"),
                 _ => raw_prompt.trim_start_matches('/').to_string(),
@@ -1097,7 +1045,7 @@ impl Engine {
         }
         // Snapshot the folder before the prompt, so the session can be rewound to this point.
         // Only in a trusted project folder; a failure (no git, say) never stops the turn.
-        if trusted && side.is_none() && !Self::is_assistant_dir(&session.cwd) {
+        if trusted && side.is_none() {
             let (cwd, label) = (session.cwd.clone(), clip(raw_prompt.lines().next().unwrap_or("turn"), 60));
             match tokio::task::spawn_blocking(move || crate::checkpoint::snapshot(&routee_home(), &cwd, &label)).await {
                 Ok(Ok(commit)) => {
@@ -1284,12 +1232,6 @@ impl Engine {
             let images = self.turn_images.lock().unwrap().get(session_id).map(|v| v.len()).unwrap_or(0);
             if images > 0 && !matches!(runner, Runner::Claude | Runner::Codex) {
                 self.notice(session_id, "warn", format!("{} can't see images here, so the {images} attached image(s) were left out", entry.alias));
-            }
-            // The opencode CLI can't ask before it acts; manual mode there is only a request in the
-            // prompt. The assistant's workspace promises that everything but reading asks.
-            if matches!(runner, Runner::OpencodeCli) && self.session(session_id).is_ok_and(|s| Self::is_assistant_dir(&s.cwd)) {
-                self.notice(session_id, "dim", format!("skipped {}: the opencode CLI can't ask before it acts, and jobs here ask for everything but reading", entry.alias));
-                continue;
             }
             if matches!(runner, Runner::OpencodeCli | Runner::Codex) && !self.turn_rules(session_id).1 {
                 let what = if matches!(runner, Runner::Codex) { "Codex" } else { "the opencode CLI" };
@@ -1561,8 +1503,8 @@ impl Engine {
 
     /// One question to a model, with no session, no project folder and (where the runner
     /// allows) no tools: Claude runs with `--tools ""` and every untrusted-folder flag, Codex in
-    /// its read-only sandbox, both in an empty folder of routee's own. Used for the phone's voice
-    /// assistant. Returns the reply text.
+    /// its read-only sandbox, both in an empty folder of routee's own. Used by the router's judge.
+    /// Returns the reply text.
     pub async fn ask_once(&self, model: &str, system: &str, prompt: &str, timeout: Duration) -> anyhow::Result<String> {
         let cfg = self.cfg();
         let entry = Self::model_entry(&cfg, model);
@@ -1621,150 +1563,6 @@ impl Engine {
         let text = text.trim().to_string();
         anyhow::ensure!(!text.is_empty(), "{model} gave an empty reply");
         Ok(text)
-    }
-
-    /// Like [`Engine::ask_once`], but hands each sentence to `on_sentence` the moment the model
-    /// has written it, so it can be spoken while the rest is still coming. `on_sentence` returns
-    /// whether to carry on; false stops the model. Returns the whole text written.
-    ///
-    /// Only a Claude model streams. Any other gives its whole answer at once, which is then handed
-    /// over a sentence at a time.
-    pub async fn ask_stream(
-        &self,
-        model: &str,
-        system: &str,
-        prompt: &str,
-        timeout: Duration,
-        on_sentence: &mut (dyn FnMut(String) -> bool + Send),
-    ) -> anyhow::Result<String> {
-        let cfg = self.cfg();
-        let entry = Self::model_entry(&cfg, model);
-        if !matches!(self.runner(&cfg, &entry), Runner::Claude) {
-            let text = self.ask_once(model, system, prompt, timeout).await?;
-            for s in crate::phone::talk::split_sentences(&text) {
-                if !on_sentence(s) {
-                    break;
-                }
-            }
-            return Ok(text);
-        }
-        let dir = routee_home().join("assistant");
-        std::fs::create_dir_all(&dir)?;
-        let cwd = dir.to_string_lossy().into_owned();
-        let account = accounts::pick(&cfg, &self.state()).cloned().ok_or_else(|| anyhow::anyhow!("no Claude account is usable"))?;
-        let sys = dir.join(format!("system-{}.md", uuid::Uuid::new_v4()));
-        std::fs::write(&sys, system)?;
-        let _cleanup = TempFile(sys.clone());
-        let mut cmd = self.claude_command(&cfg, &account, &cwd, claude_once_args(&entry.id, &sys, true))?;
-        if self.is_trusted(&cwd) {
-            cmd.args(claude::UNTRUSTED_FLAGS);
-        }
-        let run = async {
-            let mut child = proc_util::spawn(&mut cmd).map_err(|e| anyhow::anyhow!("could not start claude: {e}"))?;
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(prompt.as_bytes()).await?;
-                drop(stdin);
-            }
-            let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("claude gave no output"))?;
-            let mut lines = BufReader::new(stdout).lines();
-            let mut sentences = crate::phone::talk::Sentences::default();
-            let mut text = String::new();
-            let mut going = true;
-            let mut result: Option<anyhow::Result<String>> = None;
-            while let Some(line) = lines.next_line().await? {
-                for ev in claude::parse_line(&line) {
-                    match ev {
-                        claude::Ev::TextDelta(t) if going => {
-                            text.push_str(&t);
-                            for s in sentences.push(&t) {
-                                if going && !on_sentence(s) {
-                                    going = false;
-                                }
-                            }
-                        }
-                        claude::Ev::Result { is_error, text: full, .. } => {
-                            result = Some(if is_error { Err(anyhow::anyhow!("{}", clip(&full, 200))) } else { Ok(full) });
-                        }
-                        _ => {}
-                    }
-                }
-                if !going || result.is_some() {
-                    break;
-                }
-            }
-            if going {
-                if let Some(rest) = sentences.finish() {
-                    on_sentence(rest);
-                }
-            }
-            if !going {
-                let _ = child.kill().await;
-                return Ok(text);
-            }
-            match result {
-                Some(Err(e)) => Err(e),
-                Some(Ok(full)) if text.trim().is_empty() => Ok(full),
-                _ if !text.trim().is_empty() => Ok(text),
-                _ => Err(anyhow::anyhow!("{model} gave an empty reply")),
-            }
-        };
-        tokio::time::timeout(timeout, run).await.map_err(|_| anyhow::anyhow!("{model} took longer than {} ms", timeout.as_millis()))?
-    }
-
-    /// The command for a warm Claude on a phone call (`phone::brain`): `claude -p` reading
-    /// stream-json messages from stdin for as long as the call lasts. Its only tools are Read,
-    /// Grep and Glob, limited to `dirs` (none when `dirs` is empty), and it runs with every
-    /// untrusted-folder flag in an empty folder of routee's own. Returns the command and the id
-    /// of the account it runs on, for [`Engine::record_spend`].
-    pub fn claude_brain_command(&self, model: &str, system_file: &std::path::Path, dirs: &[String]) -> anyhow::Result<(tokio::process::Command, String)> {
-        let cfg = self.cfg();
-        let entry = Self::model_entry(&cfg, model);
-        anyhow::ensure!(matches!(self.runner(&cfg, &entry), Runner::Claude), "{model} isn't a Claude model");
-        let account = accounts::pick(&cfg, &self.state()).cloned().ok_or_else(|| anyhow::anyhow!("no Claude account is usable"))?;
-        let dir = routee_home().join("assistant");
-        std::fs::create_dir_all(&dir)?;
-        let cwd = dir.to_string_lossy().into_owned();
-        let tools = if dirs.is_empty() { String::new() } else { "Read,Grep,Glob".to_string() };
-        let mut args: Vec<String> = vec![
-            "-p".into(),
-            "--input-format".into(),
-            "stream-json".into(),
-            "--output-format".into(),
-            "stream-json".into(),
-            "--verbose".into(),
-            // The text arrives as it is written, so a spoken summary can start early.
-            "--include-partial-messages".into(),
-            "--model".into(),
-            entry.id.clone(),
-            "--effort".into(),
-            "low".into(),
-            "--no-session-persistence".into(),
-            "--system-prompt-file".into(),
-            system_file.to_string_lossy().into_owned(),
-            "--tools".into(),
-            tools.clone(),
-        ];
-        if !dirs.is_empty() {
-            args.push("--allowedTools".into());
-            args.push(tools);
-            for d in dirs {
-                args.push("--add-dir".into());
-                args.push(d.clone());
-            }
-        }
-        let mut cmd = self.claude_command(&cfg, &account, &cwd, args)?;
-        // routee's own folder is never trusted, but say it outright.
-        if self.is_trusted(&cwd) {
-            cmd.args(claude::UNTRUSTED_FLAGS);
-        }
-        cmd.kill_on_drop(true);
-        Ok((cmd, account.id.clone()))
-    }
-
-    /// Counts tokens and cost spent outside a session (the phone's warm assistant) against an
-    /// account, so they count toward its usage and the spend cap.
-    pub fn record_spend(&self, account_id: &str, tokens: u64, cost_usd: f64) {
-        self.with_state(|s| s.accounts.entry(account_id.to_string()).or_default().record(tokens, cost_usd));
     }
 
     // ---------- routee's own agent loop ----------
@@ -3620,22 +3418,10 @@ mod turn_mode_tests {
     use super::*;
 
     #[test]
-    fn the_workspace_asks_for_everything_but_reading_in_every_mode() {
-        for asked in ["manual", "accept-edits", "auto", "default"] {
-            assert_eq!(turn_mode(true, true, asked.into()), "manual", "{asked}");
-        }
-        assert_eq!(turn_mode(true, true, "plan".into()), "plan");
-        // Elsewhere the mode asked for stands, and untrusted folders plan.
-        assert_eq!(turn_mode(true, false, "auto".into()), "auto");
-        assert_eq!(turn_mode(false, true, "auto".into()), "plan");
-    }
-
-    #[test]
-    fn the_workspace_is_routees_own_folder() {
-        let dir = Engine::assistant_dir();
-        assert!(Engine::is_assistant_dir(&dir.to_string_lossy()));
-        assert!(!Engine::is_assistant_dir(""));
-        assert!(!Engine::is_assistant_dir(&dir.join("sub").to_string_lossy()));
+    fn untrusted_folders_plan_and_trusted_ones_keep_the_mode_asked_for() {
+        assert_eq!(turn_mode(true, "auto".into()), "auto");
+        assert_eq!(turn_mode(true, "manual".into()), "manual");
+        assert_eq!(turn_mode(false, "auto".into()), "plan");
     }
 }
 

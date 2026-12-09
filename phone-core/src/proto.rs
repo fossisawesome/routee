@@ -1,7 +1,7 @@
 //! Control messages.
 //!
 //! Authentication runs once, right after the TLS handshake ([`AuthRequest`] → [`AuthReply`]).
-//! After that, both sides exchange [`Msg`]s and audio frames.
+//! After that, both sides exchange [`Msg`]s.
 
 use crate::approval::Flag;
 use serde::{Deserialize, Serialize};
@@ -28,31 +28,14 @@ pub enum AuthReply {
     Denied,
 }
 
-/// Why routee is ringing the phone.
+/// Why routee sends the phone a notification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RingReason {
+pub enum NotifyReason {
     Approval,
     TurnFinished,
     TurnFailed,
     Clarify,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RingItem {
-    pub reason: RingReason,
-    pub session_id: String,
-    pub title: String,
-}
-
-/// What a [`Msg::Show`] puts on the phone screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShowKind {
-    Reply,
-    Diff,
-    Sessions,
-    Notice,
 }
 
 /// One session, for the app's sessions list.
@@ -68,8 +51,6 @@ pub struct SessionItem {
     pub trusted: bool,
     /// Unix seconds.
     pub updated: i64,
-    /// The assistant's own workspace, where jobs run.
-    pub job: bool,
     /// The heading it goes under, named as on the desktop. Items of one project are adjacent.
     #[serde(default)]
     pub project: String,
@@ -180,45 +161,17 @@ fn is_zero(n: &u32) -> bool {
 pub enum Msg {
     Ping { n: u64 },
     Pong { n: u64 },
-    /// routee → phone: start ringing. Several pending items share one call.
-    Ring { call_id: String, items: Vec<RingItem> },
-    /// phone → routee: the user is calling routee.
-    Dial { call_id: String },
-    /// phone → routee: the user answered a ring.
-    Answer { call_id: String },
-    /// Either side ends the call.
-    Hangup { call_id: String, reason: String },
     /// phone → routee: whether the phone is unlocked. Approving and starting turns need `true`.
     LockState { unlocked: bool },
-    /// routee → phone: what Whisper heard, shown on screen. `confidence` is 0–1.
-    Heard { call_id: String, text: String, confidence: f32 },
-    /// routee → phone: text routee is speaking (also shown as a caption). `id` counts up within
-    /// a call; the phone reports it back in [`Msg::Spoken`]. With `audio`, routee streams the
-    /// voice as audio frames right after this message, ending with [`Msg::SpeakEnd`]; without
-    /// it, the phone says `text` with its own voice.
-    Speak { call_id: String, id: u64, text: String, audio: bool },
-    /// routee → phone: the audio for `Speak` `id` is complete.
-    SpeakEnd { call_id: String, id: u64 },
-    /// phone → routee: `Speak` `id` finished playing, or was cut off. An answer to an approval
-    /// only counts if it starts after its prompt finished, so routee's own voice (which can
-    /// contain "yes") is never taken as the answer.
-    Spoken { call_id: String, id: u64 },
-    /// routee → phone: stop speaking now (barge-in).
-    StopSpeaking { call_id: String },
-    /// routee → phone: an approval is waiting. `spoken` is said aloud. `detail` is the exact raw
-    /// input shown on screen. If `flags` isn't empty, the user must look at the screen.
-    Approval { call_id: String, request_id: String, tool_name: String, spoken: String, detail: String, flags: Vec<Flag> },
     /// phone → routee: the user tapped "I've looked" on the screen for this approval. routee
-    /// won't accept a spoken yes to a flagged approval until this arrives, and the phone must
-    /// be unlocked.
+    /// won't accept a yes to a flagged approval until this arrives, and the phone must be
+    /// unlocked.
     Seen { request_id: String },
-    /// routee → phone: an approval was answered (by voice, at the PC, or it timed out); clear it
-    /// from the screen.
+    /// routee → phone: an approval was answered (on the phone, at the PC, or it timed out); clear
+    /// it from the screen.
     ApprovalResolved { request_id: String },
-    /// routee → phone: something to show (full reply, a diff, the session list…).
-    Show { call_id: String, kind: ShowKind, title: String, body: String },
 
-    // ---- remote control, outside calls (docs/phone.md, "Remote control") ----
+    // ---- remote control ----
     /// phone → routee: what the app understands. routee sends the messages added after the
     /// first release (`Catalog` on) only to an app that says 2 or more.
     Hello { app: u32 },
@@ -279,7 +232,7 @@ pub enum Msg {
     /// conversation, its files, or both. Needs the phone unlocked.
     Rewind { req: u64, session_id: String, entry: u64, ts: i64, conversation: bool, code: bool },
     /// phone → routee: a file to send with a prompt is coming: its name (only its last part is
-    /// used) and size in bytes. Needs the phone unlocked and no call. Answered by
+    /// used) and size in bytes. Needs the phone unlocked. Answered by
     /// [`Msg::UploadReady`], or `Done` when refused.
     UploadStart { req: u64, name: String, size: u64 },
     /// routee → phone: send the file's bytes in [`Msg::UploadChunk`]s under this id.
@@ -297,7 +250,7 @@ pub enum Msg {
     /// back, each clipped. `running`: no result yet.
     StepDetail { session_id: String, n: u64, input: String, diff: String, output: String, error: bool, running: bool },
     /// routee → phone: something to put in a notification. Never rings and never answers.
-    Notify { reason: RingReason, session_id: String, title: String },
+    Notify { reason: NotifyReason, session_id: String, title: String },
     /// routee → phone: that session's notification is out of date.
     Clear { session_id: String },
     /// phone → routee: start a turn. `mode` is plan, default, accept-edits or auto. Needs the
@@ -328,10 +281,6 @@ pub enum Msg {
     /// [`Msg::Seen`] first for a flagged one), is only ever once, and is refused for untrusted
     /// folders. Denying always works.
     Decide { req: u64, request_id: String, allow: bool },
-    /// phone → routee: a typed message for the assistant.
-    Chat { req: u64, text: String },
-    /// routee → phone: what the assistant says in the text chat.
-    ChatReply { text: String },
     /// routee → phone: how request `req` went. `session_id` is the session it made or used.
     Done { req: u64, ok: bool, message: String, session_id: Option<String> },
     /// routee → phone: the desktop's theme, so the phone looks the same. Colours only, as

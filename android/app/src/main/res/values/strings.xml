@@ -2,6 +2,5 @@
 <resources>
     <string name="app_name">routee</string>
     <string name="channel_link">Connection to routee</string>
-    <string name="channel_calls">Calls from routee</string>
     <string name="channel_chats">Chats</string>
 </resources>

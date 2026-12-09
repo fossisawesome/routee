@@ -113,7 +113,7 @@ fun ColumnScope.ChatScreen(state: UiState, host: Host, menu: () -> Unit) {
     val parent = Nav.side
     // A side chat isn't in the list; it only reads, so its mode and trust don't matter here.
     val session = state.sessions.firstOrNull { it.id == id }
-        ?: if (parent != null && id != null) SessionInfo(id, "Side chat", "", "", false, true, 0L, false, "", "") else null
+        ?: if (parent != null && id != null) SessionInfo(id, "Side chat", "", "", false, true, 0L, "", "") else null
 
     if (parent != null) {
         TopBar(
@@ -546,11 +546,11 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
     FileChips(files)
     AttachSheet(attaching, { attaching = false }, host)
     InputBox(text, { Composer.drafts[key] = it }) {
-        // Photos and files need a routee that takes them, an unlocked phone and no call.
+        // Photos and files need a routee that takes them and an unlocked phone.
         if (state.files) {
             IconTap(
                 Icons.clip, "Attach a photo or file",
-                enabled = state.connected && state.unlocked && !state.inCall && !busy && files.size < MAX_FILES,
+                enabled = state.connected && state.unlocked && !busy && files.size < MAX_FILES,
             ) { attaching = true }
         }
         val chips = rememberScrollState()
@@ -591,7 +591,6 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
                 }
             }
         }
-        IconTap(Icons.mic, if (state.inCall) "Return to call" else "Call routee", enabled = state.connected || state.inCall) { host.call() }
         val stop = busy && id != null && !(queueing && text.isNotBlank())
         SendButton(stop, if (stop) state.connected else ready) {
             val prompt = text.trim()
@@ -602,52 +601,6 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
             } else if (folder != null) {
                 Composer.sending = Sending(key, Phone.newSession(folder), creating = true, text = prompt)
             }
-        }
-    }
-}
-
-// ---------- the assistant ----------
-
-/** Typing to the same assistant as on a call. A job or prompt it writes is read back first. */
-@Composable
-fun ColumnScope.AssistantScreen(state: UiState, host: Host, menu: () -> Unit) {
-    val c = LocalColors.current
-    val key = "assistant"
-    val text = Composer.drafts[key] ?: ""
-    val list = remember { LazyListState() }
-    val messages = state.chat.asReversed()
-    // Messages numbered below this have been shown already: only later ones rise in.
-    val shown = remember { intArrayOf(state.chat.size) }
-    LaunchedEffect(messages.size, state.pending.size) { list.scrollToItem(0) }
-
-    TopBar("Assistant", left = { IconTap(Icons.menu, "Chats", onClick = menu) })
-    LazyColumn(
-        Modifier.weight(1f).fillMaxSize(),
-        state = list,
-        reverseLayout = true,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
-    ) {
-        // A job started from here may ask for approval: every one waiting shows here too.
-        items(state.pending, key = { "a-${it.requestId}" }) { ApprovalCard(it, state, named = true) }
-        items(messages.size, key = { messages.size - 1 - it }) { i ->
-            val n = messages.size - 1 - i
-            val fresh = remember { (n >= shown[0]).also { if (it) shown[0] = n + 1 } }
-            val (you, message) = messages[i]
-            Box(Modifier.riseIn(fresh)) { if (you) Yours(message) else Reply(message) }
-        }
-        if (messages.isEmpty()) {
-            item {
-                Text("Ask a question, start work in a chat, or give routee a job to run on the PC.", color = c.dim, fontSize = 14.sp)
-            }
-        }
-    }
-    InputBox(text, { Composer.drafts[key] = it }) {
-        Spacer(Modifier.weight(1f))
-        IconTap(Icons.mic, if (state.inCall) "Return to call" else "Call routee", enabled = state.connected || state.inCall) { host.call() }
-        SendButton(false, state.connected && text.isNotBlank()) {
-            Phone.sendChat(text.trim())
-            Composer.drafts.remove(key)
         }
     }
 }

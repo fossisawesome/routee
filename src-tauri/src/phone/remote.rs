@@ -1,4 +1,4 @@
-//! Remote control from the phone app, outside calls (docs/phone.md, "Remote control").
+//! Remote control from the phone app.
 //!
 //! The app lists sessions and approvals, shows a session's transcript, and sends prompts,
 //! stops, new sessions and approval taps. Every rule is checked here, in routee, whatever the
@@ -6,23 +6,41 @@
 //! - Sending a prompt, starting, renaming or deleting a session and approving need the phone
 //!   unlocked. Stopping and denying always work. A running session can't be deleted.
 //! - A prompt goes only to a session routee listed, in a known mode, and isn't too long. The
-//!   mode is mapped as on a call ("default" asks for every change), and untrusted folders still
-//!   run read-only in plan mode (the engine sees to that).
+//!   mode is mapped to the engine's ("default" asks for every change), and untrusted folders
+//!   still run read-only in plan mode (the engine sees to that).
 //! - A new session starts only in a folder routee offered.
 //! - An approval is answered only while it's waiting, only once (never "always allow"), never
 //!   approved for an untrusted folder, and a flagged one only after the app showed its full
 //!   detail (`Seen`). One tap is enough while unlocked: the user chose that over a fingerprint.
 //!
-//! Like [`super::call`], this module never touches the engine itself: [`Desk`] does, so every
-//! rule is tested directly.
+//! This module never touches the engine itself: [`Desk`] does, so every rule is tested directly.
 
-use super::call::Resolved;
-use super::talk;
 use crate::router::Effort;
 use crate::store::{clip, Entry};
 use routee_phone_core::proto::{EntryItem, ModelItem, Msg, PendingItem, SessionItem};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+
+/// What came of asking the engine to answer an approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolved {
+    Done,
+    /// It wasn't waiting any more (answered at the PC, or timed out).
+    Gone,
+    /// routee won't take this answer from a phone; the reason is shown to the user.
+    Refused(&'static str),
+}
+
+/// The engine's name for a mode from the app. "default" is "manual" there: every change and
+/// command asks first.
+pub fn engine_mode(mode: &str) -> &str {
+    if mode == "default" { "manual" } else { mode }
+}
+
+/// The last part of a folder path, for showing.
+pub fn folder_of(cwd: &str) -> String {
+    std::path::Path::new(cwd.trim_end_matches(['/', '\\'])).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
 
 /// Longest name the app may give a session, in characters.
 const MAX_TITLE: usize = 120;
@@ -332,12 +350,12 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
                 None => None,
             };
             if s.busy {
-                return Some(match desk.queue(&s.id, text, talk::engine_mode(mode), model.as_deref(), effort) {
+                return Some(match desk.queue(&s.id, text, engine_mode(mode), model.as_deref(), effort) {
                     Ok(()) => done(req, true, "Queued. It runs when this turn is done.", Some(s.id)),
                     Err(e) => done(req, false, &e, Some(s.id)),
                 });
             }
-            match desk.send(&s.id, text, talk::engine_mode(mode), model.as_deref(), effort, &files) {
+            match desk.send(&s.id, text, engine_mode(mode), model.as_deref(), effort, &files) {
                 Ok(()) => done(req, true, if s.trusted { "Sent." } else { "Sent. This folder isn't trusted, so it runs read-only in plan mode." }, Some(s.id)),
                 Err(e) => done(req, false, &e, Some(s.id)),
             }
@@ -709,7 +727,6 @@ mod tests {
                 busy: self.busy,
                 trusted: !self.untrusted,
                 updated: 0,
-                job: false,
                 project: String::new(),
                 status: String::new(),
                 pinned: false,

@@ -6,7 +6,7 @@ import uniffi.routee_phone.SessionInfo
 
 class DrivingTest {
     private fun chat(id: String, title: String, project: String = "p", pinned: Boolean = false, archived: Boolean = false) =
-        SessionInfo(id, title, project, "C:/$project", false, true, 0L, false, project, "", pinned, archived)
+        SessionInfo(id, title, project, "C:/$project", false, true, 0L, project, "", pinned, archived)
 
     @Test
     fun commandsShowWhileOnlyACommandIsTyped() {

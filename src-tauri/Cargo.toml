@@ -32,18 +32,12 @@ uuid = { version = "1", features = ["v4"] }
 which = "6"
 regex = "1"
 jiff = "0.2"
-# Phone companion (docs/phone.md): shared link core, keychain for secrets, interface list, QR codes.
+# Phone companion: shared link core, keychain for secrets, interface list, QR codes.
 routee-phone-core = { path = "../phone-core" }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 if-addrs = "0.13"
 qrcode = { version = "0.14", default-features = false }
-# Phone speech (docs/phone.md): Whisper, Piper voices and voice detection through sherpa-onnx
-# (its build fetches prebuilt libraries from the k2-fsa GitHub releases), plus the model
-# downloader's checksum and archive handling.
-sherpa-onnx = "2.0.3"
 aws-lc-rs = "1"
-tar = "0.4"
-bzip2 = "0.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

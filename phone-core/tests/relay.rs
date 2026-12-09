@@ -58,15 +58,15 @@ async fn pair_and_talk_through_the_relay() {
     let io = relay::connect_phone(&relay_url, &offer.server_fp).await.unwrap();
     let (pairing, mut link) = client::pair(io, &phone, &offer, "Pixel 9").await.unwrap();
     assert_eq!(pairing.server_fp, server.fingerprint());
-    send_msg(&mut link, &Msg::Dial { call_id: "c0".into() }).await.unwrap();
-    assert_eq!(recv_msg::<_, Msg>(&mut link).await.unwrap(), Msg::Dial { call_id: "c0".into() });
+    send_msg(&mut link, &Msg::Ping { n: 0 }).await.unwrap();
+    assert_eq!(recv_msg::<_, Msg>(&mut link).await.unwrap(), Msg::Ping { n: 0 });
     drop(link);
 
     // Later: reconnect through the relay and talk.
     let io = relay::connect_phone(&relay_url, &pairing.server_fp).await.unwrap();
     let mut link = client::connect(io, &phone, &pairing).await.unwrap();
-    send_msg(&mut link, &Msg::Dial { call_id: "c1".into() }).await.unwrap();
-    assert_eq!(recv_msg::<_, Msg>(&mut link).await.unwrap(), Msg::Dial { call_id: "c1".into() });
+    send_msg(&mut link, &Msg::Ping { n: 1 }).await.unwrap();
+    assert_eq!(recv_msg::<_, Msg>(&mut link).await.unwrap(), Msg::Ping { n: 1 });
 
     // A stranger who knows routee's fingerprint gets through the relay but not past the link.
     let stranger = Identity::generate("stranger").unwrap();

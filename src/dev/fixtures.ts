@@ -105,8 +105,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     show_thinking: true,
     notifications: true,
     phone: {
-      enabled: true, port: 7480, bind_addrs: ["100.101.102.103"], away_idle_mins: 10, unanswered_mins: 5, retry_mins: 15,
-      quiet_start: "22:00", quiet_end: "07:30", stt_model: "auto", tts: "piper", assistant: "auto", relay_url: "",
+      enabled: true, port: 7480, bind_addrs: ["100.101.102.103"], relay_url: "",
     },
   };
 }
@@ -167,17 +166,8 @@ function decision(over: Partial<import("../api").Decision> = {}): import("../api
 function phone(over: Partial<PhoneStatus> = {}): PhoneStatus {
   return {
     enabled: true, port: 7480, listening: ["100.101.102.103:7480"], errors: [], fingerprint: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f",
-    pairing_open: false, idle_secs: 120, waiting: 0, relay: null,
-    assistant: { active: "haiku", auto: "haiku", options: [["haiku", "haiku · claude"], ["sonnet", "sonnet · claude"], ["opencode/big-pickle", "pickle · opencode · free"]] },
+    pairing_open: false, relay: null,
     devices: [{ id: "d1", name: "Pixel 9", paired_at: now() - 20 * DAY, last_seen: now() - 300, connected: true, unlocked: false }],
-    speech: {
-      state: "ready", problem: null, auto_stt: "parakeet", downloading: false, download_error: null,
-      models: [
-        { id: "parakeet-tdt-0.6b-ultra-int8", label: "Parakeet TDT 0.6B Ultra (int8)", bytes: 670_576_835, installed: true, needed: true, done: null },
-        { id: "piper-lessac-medium-int8", label: "Piper Lessac", bytes: 63_500_000, installed: true, needed: true, done: null },
-      ],
-    },
-    call: null,
     ...over,
   };
 }
@@ -255,18 +245,7 @@ function demo(): Fixture {
       skill("release", "Cut a release: bump the version, tag, and write the changelog."),
       skill("docs", "Keep README and docs in step with the code.", "~/.claude/skills"),
     ],
-    phone: phone({
-      call: {
-        id: "call-demo",
-        active: true,
-        lines: [
-          { speaker: "routee", text: "routee here. 1 action is waiting for your approval.", n: 1 },
-          { speaker: "routee", text: "Run tests in the project. Say yes or no.", n: 2 },
-          { speaker: "you", text: "yes", n: 3 },
-          { speaker: "routee", text: "Approved.", n: 4 },
-        ],
-      },
-    }),
+    phone: phone(),
     ifaces: [
       { name: "Tailscale", addr: "100.101.102.103", kind: "tailscale" },
       { name: "Wi-Fi", addr: "192.168.1.50", kind: "lan" },
@@ -426,27 +405,12 @@ function worst(): Fixture {
     phone: phone({
       listening: ["[fd7a:115c:a1e0:ab12:4843:cd96:6258:b240]:7480", "10.147.17.201:7480"],
       errors: ["couldn't listen on 192.168.1.50:7480: An attempt was made to access a socket in a way forbidden by its access permissions. (os error 10013)"],
-      waiting: 1,
-      idle_secs: 0,
-      assistant: {
-        active: null, auto: null,
-        options: [["openrouter-eu-west-self-hosted/qwen3-coder-480b-a35b-instruct-turbo-preview-2026-11", "qwen3-coder-480b-a35b-instruct-turbo-preview · openrouter-eu-west-self-hosted"]],
-      },
       relay: { url: cfg.phone.relay_url, state: "connected", detail: null, name: "Łukasz's desktop (northwind-industries-holdings, 3rd floor)" },
       devices: [
         { id: "d1", name: "Aleksandra's Samsung Galaxy Z Fold7 (work profile)", paired_at: t - 30 * DAY, last_seen: t, connected: false, unlocked: false },
         { id: "d2", name: "J", paired_at: t - DAY, last_seen: null, connected: false, unlocked: false },
         { id: "d3", name: "Pixel 9 Pro XL", paired_at: t - 3 * DAY, last_seen: t - 60, connected: true, unlocked: true },
       ],
-      speech: {
-        state: "failed", problem: "onnxruntime: LoadLibraryExW failed for C:/Users/Łukasz Żółkiewski-Brzęczyszczykiewicz/.routee/phone/models/kokoro-int8-en/model.onnx (error 126: The specified module could not be found.)",
-        auto_stt: "parakeet", downloading: true, download_error: null,
-        models: [
-          { id: "parakeet-tdt-0.6b-ultra-int8", label: "Parakeet TDT 0.6B Ultra (int8)", bytes: 670_576_835, installed: false, needed: true, done: 1_284_000 },
-          { id: "kokoro-int8-en", label: "Kokoro int8 (en)", bytes: 99_999, installed: true, needed: true, done: null },
-          { id: "whisper-base.en", label: "Whisper base.en", bytes: 148_000_000, installed: true, needed: false, done: null },
-        ],
-      },
     }),
     ifaces: [
       { name: "Tailscale Tunnel #2 (Wintun Userspace Tunnel)", addr: "fd7a:115c:a1e0:ab12:4843:cd96:6258:b240", kind: "tailscale" },
@@ -502,7 +466,7 @@ function empty(): Fixture {
     providerStatus: [],
     ocModels: [],
     skills: [],
-    phone: phone({ enabled: false, listening: [], devices: [], fingerprint: null, idle_secs: null }),
+    phone: phone({ enabled: false, listening: [], devices: [], fingerprint: null }),
     ifaces: [],
     design: { dir: "", stamp: 1, canvas: { artboards: [], comments: [] } },
     routes: [],
@@ -531,7 +495,7 @@ function one(): Fixture {
   ], { tasks: [{ content: "one task", status: "pending" }], context_tokens: 1 })];
   d.skills = [d.skills[0]];
   d.codex = [d.codex[0]];
-  d.phone = phone({ waiting: 1, idle_secs: 60, devices: [{ id: "d1", name: "Pixel 9", paired_at: t - DAY, last_seen: t - 60, connected: false, unlocked: false }] });
+  d.phone = phone({ devices: [{ id: "d1", name: "Pixel 9", paired_at: t - DAY, last_seen: t - 60, connected: false, unlocked: false }] });
   d.ifaces = [d.ifaces[0]];
   d.design.canvas = { artboards: [board("one", "one", 0, 600, 400)], comments: [comment("c1", "one", "one comment")] };
   d.routes = [route(1, "mid", "medium", "sonnet", false, "one")];

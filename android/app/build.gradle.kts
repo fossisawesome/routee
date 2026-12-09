@@ -1,7 +1,7 @@
-// The routee phone app (docs/phone.md). The Rust core in ../phone-android is built by the
+// The routee phone app. The Rust core in ../phone-android is built by the
 // tasks below: `cargo ndk` makes libroutee_phone.so for the APK, and UniFFI generates the Kotlin
 // bindings from a host build of the same crate. Needs cargo, cargo-ndk, the aarch64-linux-android
-// Rust target, the NDK (ANDROID_NDK_HOME) and CMake on PATH (for Opus).
+// Rust target, the NDK (ANDROID_NDK_HOME).
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")

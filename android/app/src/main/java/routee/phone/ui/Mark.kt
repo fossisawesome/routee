@@ -1,4 +1,4 @@
-// routee's moving pieces: how things arrive, the working dots, the mark and the call orb.
+// routee's moving pieces: how things arrive, the working dots, and the mark.
 package routee.phone.ui
 
 import android.animation.ValueAnimator
@@ -108,33 +108,4 @@ fun Mark(size: Dp) {
         Modifier.size(size).graphicsLayer { translationY = t * 4.dp.toPx() },
         colorFilter = ColorFilter.tint(LocalColors.current.accent),
     )
-}
-
-/** The mark in rings that swell with the voices on the call. [level] is read every frame. */
-@Composable
-fun Orb(live: Boolean, level: () -> Float, size: Dp) {
-    val colour = LocalColors.current.accent
-    var heard by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(live) {
-        heard = 0f
-        // A loop of our own: "remove animations" has to be asked about.
-        if (!live || !ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
-        while (true) {
-            withFrameNanos {
-                val now = level()
-                heard += (now - heard) * (if (now > heard) 0.4f else 0.1f)
-            }
-        }
-    }
-    val breath by rememberInfiniteTransition(label = "orb")
-        .animateFloat(0f, 1f, infiniteRepeatable(tween(2200), RepeatMode.Reverse), label = "breath")
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val half = this.size.minDimension / 2
-            for (ring in 3 downTo 1) {
-                drawCircle(colour, radius = half * (0.5f + 0.07f * ring + 0.09f * ring * heard + 0.02f * breath), alpha = 0.05f + 0.03f * (3 - ring))
-            }
-        }
-        Mark(size * 0.62f)
-    }
 }

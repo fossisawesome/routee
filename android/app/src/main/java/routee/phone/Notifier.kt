@@ -30,8 +30,6 @@ object Notifier {
         when (m) {
             is Message.Notify -> post(context, m)
             is Message.Clear -> cancel(context, m.sessionId)
-            // routee is ringing about these: the call replaces their notifications.
-            is Message.Ring -> m.items.forEach { cancel(context, it.sessionId) }
             else -> {}
         }
     }

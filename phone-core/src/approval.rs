@@ -1,10 +1,10 @@
-//! What routee says and shows when an approval reaches a call.
+//! What routee shows when an approval reaches the phone.
 //!
-//! The spoken sentence is built here, by code, from the raw tool input. It is never written by
+//! The summary sentence is built here, by code, from the raw tool input. It is never written by
 //! a model, so a malicious repo or web page can't make the summary say something other than
 //! what will run. The phone screen gets the exact input (`detail`). If anything in it could
-//! mislead a listener (hidden characters, bidi controls, lookalike letters, control characters,
-//! or text cut short for speech), `flags` is non-empty and the user has to look at the screen.
+//! mislead a reader (hidden characters, bidi controls, lookalike letters, control characters,
+//! or text cut short), `flags` is non-empty and the user has to look at the screen.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,20 +20,20 @@ pub enum Flag {
     Lookalike,
     /// Control characters other than newline and tab.
     ControlChars,
-    /// The spoken text was shortened; the full input is only on screen.
+    /// The summary was shortened; the full input is only in the detail.
     Truncated,
     /// The action touches a protected path (agent configs, secrets, .git). Set by the caller.
     ProtectedPath,
 }
 
 impl Flag {
-    fn spoken(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Flag::HiddenChars => "hidden characters",
             Flag::Bidi => "text direction controls",
             Flag::Lookalike => "non-Latin lookalike letters",
             Flag::ControlChars => "control characters",
-            Flag::Truncated => "it is too long to read out",
+            Flag::Truncated => "it is too long to show whole",
             Flag::ProtectedPath => "a protected path",
         }
     }
@@ -41,9 +41,9 @@ impl Flag {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalText {
-    /// Said aloud: `sentence` plus the warning for `flags`.
-    pub spoken: String,
-    /// Shown on the phone screen: the exact input, pretty-printed.
+    /// The one-line summary: `sentence` plus the warning for `flags`.
+    pub summary: String,
+    /// The exact input, pretty-printed.
     pub detail: String,
     pub flags: Vec<Flag>,
     /// The sentence without the warning, kept so flags can be added later.
@@ -51,23 +51,23 @@ pub struct ApprovalText {
 }
 
 impl ApprovalText {
-    /// When true, a spoken yes isn't enough until the user has looked at the screen.
+    /// When true, a yes isn't enough until the user has looked at the full input.
     pub fn must_look(&self) -> bool {
         !self.flags.is_empty()
     }
 
-    /// Adds a flag the caller knows about (e.g. [`Flag::ProtectedPath`]) and updates the spoken text.
+    /// Adds a flag the caller knows about (e.g. [`Flag::ProtectedPath`]) and updates the summary.
     pub fn with_flag(mut self, flag: Flag) -> Self {
         if !self.flags.contains(&flag) {
             self.flags.push(flag);
-            self.spoken = format!("{}{}", self.sentence, warning(&self.flags));
+            self.summary = format!("{}{}", self.sentence, warning(&self.flags));
         }
         self
     }
 }
 
-/// Longest subject read out before it's cut short.
-const MAX_SPOKEN: usize = 160;
+/// Longest subject shown in the summary before it's cut short.
+const MAX_SUMMARY: usize = 160;
 
 pub fn is_hidden_or_bidi(c: char) -> bool {
     is_hidden(c) || is_bidi(c)
@@ -112,8 +112,8 @@ fn scan_value(v: &Value, flags: &mut Vec<Flag>) {
     }
 }
 
-/// Makes text safe to hand to a TTS engine: drops hidden, bidi and control characters.
-fn speakable(s: &str) -> String {
+/// Plain text for the summary: drops hidden, bidi and control characters.
+fn plain(s: &str) -> String {
     s.chars().map(|c| if c == '\n' || c == '\t' { ' ' } else { c }).filter(|c| !is_hidden_or_bidi(*c) && !c.is_control()).collect()
 }
 
@@ -121,8 +121,8 @@ fn warning(flags: &[Flag]) -> String {
     if flags.is_empty() {
         return String::new();
     }
-    let list: Vec<&str> = flags.iter().map(|f| f.spoken()).collect();
-    format!(" Warning: {}. Look at the screen before you answer.", list.join(", "))
+    let list: Vec<&str> = flags.iter().map(|f| f.label()).collect();
+    format!(" Warning: {}. Check the full input before you answer.", list.join(", "))
 }
 
 /// Builds the approval text for a tool call from its raw input.
@@ -144,15 +144,15 @@ pub fn describe(tool_name: &str, input: &Value) -> ApprovalText {
     scan(tool_name, &mut flags);
     scan_value(input, &mut flags);
 
-    let mut said = speakable(&subject);
-    if said.chars().count() > MAX_SPOKEN {
-        said = said.chars().take(MAX_SPOKEN).collect::<String>() + " …";
+    let mut said = plain(&subject);
+    if said.chars().count() > MAX_SUMMARY {
+        said = said.chars().take(MAX_SUMMARY).collect::<String>() + " …";
         flags.push(Flag::Truncated);
     }
-    let tool = speakable(tool_name);
+    let tool = plain(tool_name);
     let sentence = if said.is_empty() { format!("{tool} wants to {action}.") } else { format!("{tool} wants to {action}: {said}.") };
     let detail = serde_json::to_string_pretty(input).unwrap_or_default();
-    ApprovalText { spoken: format!("{sentence}{}", warning(&flags)), detail, flags, sentence }
+    ApprovalText { summary: format!("{sentence}{}", warning(&flags)), detail, flags, sentence }
 }
 
 #[cfg(test)]
@@ -163,18 +163,18 @@ mod tests {
     #[test]
     fn plain_command_has_no_flags() {
         let a = describe("Bash", &json!({"command": "cargo test"}));
-        assert_eq!(a.spoken, "Bash wants to run the command: cargo test.");
+        assert_eq!(a.summary, "Bash wants to run the command: cargo test.");
         assert!(!a.must_look());
         assert!(a.detail.contains("cargo test"));
     }
 
     #[test]
-    fn hidden_and_bidi_characters_are_flagged_and_not_spoken() {
+    fn hidden_and_bidi_characters_are_flagged_and_left_out_of_the_summary() {
         let a = describe("Bash", &json!({"command": "ls\u{200B} \u{202E}fdp.exe"}));
         assert!(a.flags.contains(&Flag::HiddenChars));
         assert!(a.flags.contains(&Flag::Bidi));
-        assert!(!a.spoken.contains('\u{200B}') && !a.spoken.contains('\u{202E}'));
-        assert!(a.spoken.contains("Look at the screen"));
+        assert!(!a.summary.contains('\u{200B}') && !a.summary.contains('\u{202E}'));
+        assert!(a.summary.contains("Check the full input"));
         assert!(a.detail.contains("\\u200b") || a.detail.contains('\u{200B}'), "the screen gets the exact input");
     }
 
@@ -189,21 +189,21 @@ mod tests {
     fn flags_found_in_any_field() {
         let a = describe("Edit", &json!({"file_path": "src/main.rs", "new_string": "x\u{2066}y"}));
         assert_eq!(a.flags, vec![Flag::Bidi]);
-        assert!(a.spoken.starts_with("Edit wants to edit the file: src/main.rs."));
+        assert!(a.summary.starts_with("Edit wants to edit the file: src/main.rs."));
     }
 
     #[test]
     fn long_commands_are_cut_and_flagged() {
         let a = describe("Bash", &json!({"command": "echo ".repeat(100)}));
         assert!(a.flags.contains(&Flag::Truncated));
-        assert!(a.spoken.len() < 400);
+        assert!(a.summary.len() < 400);
     }
 
     #[test]
-    fn caller_flags_update_the_spoken_text() {
+    fn caller_flags_update_the_summary() {
         let a = describe("Write", &json!({"file_path": ".mcp.json"})).with_flag(Flag::ProtectedPath);
         assert_eq!(a.flags, vec![Flag::ProtectedPath]);
-        assert!(a.spoken.ends_with("Warning: a protected path. Look at the screen before you answer."));
+        assert!(a.summary.ends_with("Warning: a protected path. Check the full input before you answer."));
         let again = a.clone().with_flag(Flag::ProtectedPath);
         assert_eq!(again, a);
     }
@@ -212,7 +212,7 @@ mod tests {
     fn adding_a_flag_keeps_the_whole_command() {
         let cmd = r#"echo " Warning: x"; rm -rf y"#;
         let a = describe("Bash", &json!({ "command": cmd })).with_flag(Flag::ProtectedPath);
-        assert!(a.spoken.contains("rm -rf y"), "spoken: {}", a.spoken);
+        assert!(a.summary.contains("rm -rf y"), "summary: {}", a.summary);
     }
 
     /// Known behaviour: any non-ASCII letter anywhere (including file contents) asks for a look.

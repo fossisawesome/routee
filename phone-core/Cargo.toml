@@ -2,14 +2,13 @@
 name = "routee-phone-core"
 version = "0.1.0"
 edition = "2021"
-description = "Shared core for routee's phone companion: pairing, the post-quantum TLS link and the call protocol"
+description = "Shared core for routee's phone companion: pairing, the post-quantum TLS link and the phone protocol"
 license = "Apache-2.0"
 
 [lib]
 name = "routee_phone_core"
 
 [dependencies]
-opus = "0.4"
 # aws-lc-rs provides the hybrid X25519MLKEM768 group. TLS 1.3-only is enforced in code
 # (`with_protocol_versions` in src/tls.rs), because a crate linking this one may turn on `tls12`.
 rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
@@ -31,8 +30,5 @@ webpki-roots = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "time", "macros", "rt-multi-thread", "test-util", "net"] }
-# Only for examples/fake_phone.rs: reads the pairing QR code from a screenshot.
-rqrr = "0.11"
-image = { version = "0.25", default-features = false, features = ["png"] }
 # tests/relay.rs runs the real relay in-process.
 routee-relay = { path = "../relay", features = ["testing"] }

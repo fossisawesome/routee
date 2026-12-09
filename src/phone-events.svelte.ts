@@ -13,9 +13,6 @@ class Phone {
   joining = $state(false);
   /** Saves that failed: the switches are built again to show what is really saved. */
   failed = $state(0);
-  /** Where the transcript was left. */
-  stick = true;
-  scrollTop = 0;
   /** Set by the page while it exists: whether it is on screen. */
   shown: (() => boolean) | null = null;
 
@@ -57,17 +54,4 @@ export const phone = new Phone();
 /** The backend's "phone" event. */
 export function phoneEvent() {
   if (phone.shown?.()) phone.refresh();
-}
-
-/** A transcript line arrived live. */
-export function phoneLine(e: { call_id: string; speaker: string; text: string; n: number }) {
-  if (!phone.shown?.()) return;
-  const call = phone.status?.call;
-  // Missed the start; refresh to get the full call.
-  if (!call || call.id !== e.call_id) {
-    phone.refresh();
-    return;
-  }
-  if (call.lines.some((l) => l.n >= e.n)) return;
-  call.lines.push({ speaker: e.speaker, text: e.text, n: e.n });
 }

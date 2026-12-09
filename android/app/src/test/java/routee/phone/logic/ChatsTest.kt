@@ -17,7 +17,7 @@ class ChatsTest {
         Step(n.toULong(), text, 0, 0, false, state, false)
 
     private fun chat(id: String, title: String, project: String, status: String = "") =
-        SessionInfo(id, title, project, "C:/$project", false, true, 0L, false, project, status)
+        SessionInfo(id, title, project, "C:/$project", false, true, 0L, project, status)
 
     private fun asks(session: String) = PendingInfo("r-$session", session, "t", "Bash", "run", "{}", emptyList())
 

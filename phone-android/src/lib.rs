@@ -1,27 +1,24 @@
-//! routee's phone core for the Android app, through UniFFI (docs/phone.md, "App stack").
+//! routee's phone core for the Android app, through UniFFI.
 //!
 //! The Kotlin side stays thin: it scans the QR code, keeps the secrets in Keystore-backed
-//! storage, runs the call screen and moves audio between the microphone, the speaker and this
-//! library. Everything that matters for security or the protocol happens here, in the same code
-//! routee itself uses:
+//! storage and draws the screens. Everything that matters for security or the protocol happens
+//! here, in the same code routee itself uses:
 //!
 //! - [`pair`] and [`Link::connect`]: the post-quantum TLS link, the pinned fingerprint and the
 //!   channel-bound proof of the pairing secret.
-//! - [`Link`]: frames, Opus in both directions (20 ms frames, sequence numbers), answering
-//!   routee's pings and pinging it, and trying each of routee's addresses in turn, or going
-//!   through routee's relay when it uses one (docs/relay.md).
-//! - [`Message`]: the call protocol as a typed enum, converted to and from the core's
+//! - [`Link`]: frames, answering routee's pings and pinging it, and trying each of routee's
+//!   addresses in turn, or going through routee's relay when it uses one.
+//! - [`Message`]: the protocol as a typed enum, converted to and from the core's
 //!   `proto::Msg` by exhaustive matches, so a protocol change breaks this build rather than
 //!   drifting.
 //! - [`visible_text`]: an approval's exact input with invisible and bidi characters written out,
 //!   since a text view would hide or reorder them.
 
 use routee_phone_core::approval::{is_hidden_or_bidi, Flag};
-use routee_phone_core::audio::{Decoder, Encoder};
 use routee_phone_core::client::{self, Pairing};
 use routee_phone_core::frame::{read_frame, write_frame, Frame};
 use routee_phone_core::relay::{self, BoxIo};
-use routee_phone_core::proto::{self, Msg, RingItem, RingReason, ShowKind};
+use routee_phone_core::proto::{self, Msg, NotifyReason};
 use routee_phone_core::{Identity, PairingOffer, Secret};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -187,15 +184,7 @@ pub fn visible_text(text: String, mark_non_ascii: bool) -> String {
     out
 }
 
-// ---------- the call protocol ----------
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct RingInfo {
-    /// "approval", "turn_finished", "turn_failed" or "clarify".
-    pub reason: String,
-    pub session_id: String,
-    pub title: String,
-}
+// ---------- the protocol ----------
 
 /// `proto::SessionItem`: one session in the app's list.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -207,8 +196,6 @@ pub struct SessionInfo {
     pub busy: bool,
     pub trusted: bool,
     pub updated: i64,
-    /// The assistant's own workspace, where jobs run.
-    pub job: bool,
     pub project: String,
     pub status: String,
     #[uniffi(default = false)]
@@ -236,7 +223,8 @@ pub struct ModelInfo {
     pub efforts: Vec<String>,
 }
 
-/// `proto::PendingItem`: one approval waiting. `flags` as in [`Message::Approval`].
+/// `proto::PendingItem`: one approval waiting. `flags`: "hidden_chars", "bidi", "lookalike",
+/// "control_chars", "truncated" or "protected_path".
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PendingInfo {
     pub request_id: String,
@@ -285,22 +273,9 @@ impl From<EntryInfo> for proto::EntryItem {
 pub enum Message {
     Ping { n: u64 },
     Pong { n: u64 },
-    Ring { call_id: String, items: Vec<RingInfo> },
-    Dial { call_id: String },
-    Answer { call_id: String },
-    Hangup { call_id: String, reason: String },
     LockState { unlocked: bool },
-    Heard { call_id: String, text: String, confidence: f32 },
-    Speak { call_id: String, id: u64, text: String, audio: bool },
-    SpeakEnd { call_id: String, id: u64 },
-    Spoken { call_id: String, id: u64 },
-    StopSpeaking { call_id: String },
-    /// `flags`: "hidden_chars", "bidi", "lookalike", "control_chars", "truncated", "protected_path".
-    Approval { call_id: String, request_id: String, tool_name: String, spoken: String, detail: String, flags: Vec<String> },
     Seen { request_id: String },
     ApprovalResolved { request_id: String },
-    /// `kind`: "reply", "diff", "sessions" or "notice".
-    Show { call_id: String, kind: String, title: String, body: String },
     Hello { app: u32 },
     Catalog { models: Vec<ModelInfo>, commands: Vec<String>, pc: u32 },
     Subscribe { on: bool },
@@ -328,7 +303,7 @@ pub enum Message {
     Rewind { req: u64, session_id: String, entry: u64, ts: i64, conversation: bool, code: bool },
     Step { session_id: String, n: u64 },
     StepDetail { session_id: String, n: u64, input: String, diff: String, output: String, error: bool, running: bool },
-    /// `reason` as in [`RingInfo`].
+    /// `reason`: "approval", "turn_finished", "turn_failed" or "clarify".
     Notify { reason: String, session_id: String, title: String },
     Clear { session_id: String },
     /// `mode`: "plan", "default", "accept-edits" or "auto".
@@ -338,8 +313,6 @@ pub enum Message {
     Rename { req: u64, session_id: String, title: String },
     Delete { req: u64, session_id: String },
     Decide { req: u64, request_id: String, allow: bool },
-    Chat { req: u64, text: String },
-    ChatReply { text: String },
     Done { req: u64, ok: bool, message: String, session_id: Option<String> },
     /// The desktop's theme colours, each `#rrggbb`.
     Theme {
@@ -370,25 +343,9 @@ impl From<Msg> for Message {
         match m {
             Msg::Ping { n } => Message::Ping { n },
             Msg::Pong { n } => Message::Pong { n },
-            Msg::Ring { call_id, items } => Message::Ring {
-                call_id,
-                items: items.into_iter().map(|i| RingInfo { reason: name_of(&i.reason), session_id: i.session_id, title: i.title }).collect(),
-            },
-            Msg::Dial { call_id } => Message::Dial { call_id },
-            Msg::Answer { call_id } => Message::Answer { call_id },
-            Msg::Hangup { call_id, reason } => Message::Hangup { call_id, reason },
             Msg::LockState { unlocked } => Message::LockState { unlocked },
-            Msg::Heard { call_id, text, confidence } => Message::Heard { call_id, text, confidence },
-            Msg::Speak { call_id, id, text, audio } => Message::Speak { call_id, id, text, audio },
-            Msg::SpeakEnd { call_id, id } => Message::SpeakEnd { call_id, id },
-            Msg::Spoken { call_id, id } => Message::Spoken { call_id, id },
-            Msg::StopSpeaking { call_id } => Message::StopSpeaking { call_id },
-            Msg::Approval { call_id, request_id, tool_name, spoken, detail, flags } => {
-                Message::Approval { call_id, request_id, tool_name, spoken, detail, flags: flags.iter().map(name_of).collect() }
-            }
             Msg::Seen { request_id } => Message::Seen { request_id },
             Msg::ApprovalResolved { request_id } => Message::ApprovalResolved { request_id },
-            Msg::Show { call_id, kind, title, body } => Message::Show { call_id, kind: name_of(&kind), title, body },
             Msg::Hello { app } => Message::Hello { app },
             Msg::Catalog { models, commands, pc } => Message::Catalog {
                 commands,
@@ -399,7 +356,7 @@ impl From<Msg> for Message {
             Msg::Sessions { items, folders } => Message::Sessions {
                 items: items
                     .into_iter()
-                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status, pinned: i.pinned, archived: i.archived })
+                    .map(|i| SessionInfo { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, project: i.project, status: i.status, pinned: i.pinned, archived: i.archived })
                     .collect(),
                 folders,
             },
@@ -464,8 +421,6 @@ impl From<Msg> for Message {
             Msg::Rename { req, session_id, title } => Message::Rename { req, session_id, title },
             Msg::Delete { req, session_id } => Message::Delete { req, session_id },
             Msg::Decide { req, request_id, allow } => Message::Decide { req, request_id, allow },
-            Msg::Chat { req, text } => Message::Chat { req, text },
-            Msg::ChatReply { text } => Message::ChatReply { text },
             Msg::Done { req, ok, message, session_id } => Message::Done { req, ok, message, session_id },
             Msg::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err } => {
                 Message::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err }
@@ -481,33 +436,9 @@ impl TryFrom<Message> for Msg {
         Ok(match m {
             Message::Ping { n } => Msg::Ping { n },
             Message::Pong { n } => Msg::Pong { n },
-            Message::Ring { call_id, items } => Msg::Ring {
-                call_id,
-                items: items
-                    .into_iter()
-                    .map(|i| Ok(RingItem { reason: parse_name::<RingReason>(&i.reason, "ring reason")?, session_id: i.session_id, title: i.title }))
-                    .collect::<Result<_, PhoneError>>()?,
-            },
-            Message::Dial { call_id } => Msg::Dial { call_id },
-            Message::Answer { call_id } => Msg::Answer { call_id },
-            Message::Hangup { call_id, reason } => Msg::Hangup { call_id, reason },
             Message::LockState { unlocked } => Msg::LockState { unlocked },
-            Message::Heard { call_id, text, confidence } => Msg::Heard { call_id, text, confidence },
-            Message::Speak { call_id, id, text, audio } => Msg::Speak { call_id, id, text, audio },
-            Message::SpeakEnd { call_id, id } => Msg::SpeakEnd { call_id, id },
-            Message::Spoken { call_id, id } => Msg::Spoken { call_id, id },
-            Message::StopSpeaking { call_id } => Msg::StopSpeaking { call_id },
-            Message::Approval { call_id, request_id, tool_name, spoken, detail, flags } => Msg::Approval {
-                call_id,
-                request_id,
-                tool_name,
-                spoken,
-                detail,
-                flags: flags.iter().map(|f| parse_name::<Flag>(f, "flag")).collect::<Result<_, _>>()?,
-            },
             Message::Seen { request_id } => Msg::Seen { request_id },
             Message::ApprovalResolved { request_id } => Msg::ApprovalResolved { request_id },
-            Message::Show { call_id, kind, title, body } => Msg::Show { call_id, kind: parse_name::<ShowKind>(&kind, "show kind")?, title, body },
             Message::Hello { app } => Msg::Hello { app },
             Message::Catalog { models, commands, pc } => Msg::Catalog {
                 commands,
@@ -518,7 +449,7 @@ impl TryFrom<Message> for Msg {
             Message::Sessions { items, folders } => Msg::Sessions {
                 items: items
                     .into_iter()
-                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, job: i.job, project: i.project, status: i.status, pinned: i.pinned, archived: i.archived })
+                    .map(|i| proto::SessionItem { id: i.id, title: i.title, folder: i.folder, cwd: i.cwd, busy: i.busy, trusted: i.trusted, updated: i.updated, project: i.project, status: i.status, pinned: i.pinned, archived: i.archived })
                     .collect(),
                 folders,
             },
@@ -577,7 +508,7 @@ impl TryFrom<Message> for Msg {
             Message::StepDetail { session_id, n, input, diff, output, error, running } => {
                 Msg::StepDetail { session_id, n, input, diff, output, error, running }
             }
-            Message::Notify { reason, session_id, title } => Msg::Notify { reason: parse_name::<RingReason>(&reason, "ring reason")?, session_id, title },
+            Message::Notify { reason, session_id, title } => Msg::Notify { reason: parse_name::<NotifyReason>(&reason, "notification reason")?, session_id, title },
             Message::Clear { session_id } => Msg::Clear { session_id },
             Message::SendPrompt { req, session_id, text, mode, model, effort, attachments } => Msg::SendPrompt { req, session_id, text, mode, model, effort, attachments },
             Message::StopTurn { req, session_id } => Msg::StopTurn { req, session_id },
@@ -585,8 +516,6 @@ impl TryFrom<Message> for Msg {
             Message::Rename { req, session_id, title } => Msg::Rename { req, session_id, title },
             Message::Delete { req, session_id } => Msg::Delete { req, session_id },
             Message::Decide { req, request_id, allow } => Msg::Decide { req, request_id, allow },
-            Message::Chat { req, text } => Msg::Chat { req, text },
-            Message::ChatReply { text } => Msg::ChatReply { text },
             Message::Done { req, ok, message, session_id } => Msg::Done { req, ok, message, session_id },
             Message::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err } => {
                 Msg::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err }
@@ -601,24 +530,15 @@ impl TryFrom<Message> for Msg {
 #[uniffi::export(with_foreign)]
 pub trait LinkListener: Send + Sync {
     fn on_message(&self, message: Message);
-    /// routee's voice: 16 kHz mono 16-bit little-endian PCM (what `AudioTrack` takes), in
-    /// order, as it arrives.
-    fn on_audio(&self, pcm: Vec<u8>);
     /// The link ended (routee closed it, the network dropped, or routee went quiet). Not called
     /// after [`Link::disconnect`].
     fn on_closed(&self, reason: String);
-}
-
-struct Mic {
-    enc: Encoder,
-    seq: u32,
 }
 
 /// An authenticated link to routee.
 #[derive(uniffi::Object)]
 pub struct Link {
     tx: mpsc::UnboundedSender<Frame>,
-    mic: Mutex<Mic>,
     closed: Arc<AtomicBool>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -680,61 +600,35 @@ impl Link {
             let tx = tx.clone();
             let ended = ended.clone();
             tokio::spawn(async move {
-                let mut dec = match Decoder::new() {
-                    Ok(d) => d,
-                    Err(e) => return ended(e.to_string()),
-                };
                 loop {
                     let frame = match tokio::time::timeout(SILENT_FOR, read_frame(&mut rd)).await {
                         Ok(Ok(f)) => f,
                         Ok(Err(e)) => return ended(format!("routee closed the link ({e})")),
                         Err(_) => return ended("routee stopped answering".into()),
                     };
-                    match frame {
-                        Frame::Control(json) => {
-                            let Ok(m) = serde_json::from_slice::<Msg>(&json) else {
-                                continue; // a newer routee's message this app doesn't know
-                            };
-                            match m {
-                                Msg::Ping { n } => {
-                                    if let Ok(j) = serde_json::to_vec(&Msg::Pong { n }) {
-                                        let _ = tx.send(Frame::Control(j));
-                                    }
-                                }
-                                Msg::Pong { .. } => {}
-                                other => listener.on_message(other.into()),
+                    let Frame::Control(json) = frame;
+                    let Ok(m) = serde_json::from_slice::<Msg>(&json) else {
+                        continue; // a newer routee's message this app doesn't know
+                    };
+                    match m {
+                        Msg::Ping { n } => {
+                            if let Ok(j) = serde_json::to_vec(&Msg::Pong { n }) {
+                                let _ = tx.send(Frame::Control(j));
                             }
                         }
-                        Frame::Audio { seq, opus } => match dec.decode(seq, &opus) {
-                            Ok(pcm) if !pcm.is_empty() => listener.on_audio(pcm.iter().flat_map(|v| v.to_le_bytes()).collect()),
-                            Ok(_) => {}
-                            Err(e) => return ended(format!("bad audio from routee: {e}")),
-                        },
+                        Msg::Pong { .. } => {}
+                        other => listener.on_message(other.into()),
                     }
                 }
             })
         };
-        let enc = Encoder::new().map_err(|e| PhoneError::Failed(e.to_string()))?;
-        Ok(Arc::new(Link { tx, mic: Mutex::new(Mic { enc, seq: 0 }), closed, tasks: Mutex::new(vec![writer, pinger, reader]) }))
+        Ok(Arc::new(Link { tx, closed, tasks: Mutex::new(vec![writer, pinger, reader]) }))
     }
 
     pub fn send(&self, message: Message) -> Result<(), PhoneError> {
         let m = Msg::try_from(message)?;
         let json = serde_json::to_vec(&m).map_err(|e| PhoneError::Failed(e.to_string()))?;
         self.tx.send(Frame::Control(json)).map_err(|_| PhoneError::Failed("the link is closed".into()))
-    }
-
-    /// Microphone audio, 16 kHz mono 16-bit little-endian PCM (what `AudioRecord` gives), any
-    /// length. Sent as 20 ms Opus frames; a partial frame waits for the next call.
-    pub fn send_mic(&self, pcm: Vec<u8>) -> Result<(), PhoneError> {
-        let pcm: Vec<i16> = pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-        let mut mic = self.mic.lock().unwrap();
-        let packets = mic.enc.push(&pcm).map_err(|e| PhoneError::Failed(e.to_string()))?;
-        for opus in packets {
-            mic.seq = mic.seq.wrapping_add(1);
-            self.tx.send(Frame::Audio { seq: mic.seq, opus }).map_err(|_| PhoneError::Failed("the link is closed".into()))?;
-        }
-        Ok(())
     }
 
     pub fn is_open(&self) -> bool {

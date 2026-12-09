@@ -24,11 +24,7 @@ import uniffi.routee_phone.relayHost
 
 /** What only the activity can do, and what it knows about this phone. */
 interface Host {
-    val microphone: Boolean
     val notifications: Boolean
-    val contactAdded: Boolean
-    /** The contacts permission was refused for good: only Android's settings can grant it. */
-    val contactDenied: Boolean
     fun scan()
     /** Android's photo picker, then the photos go to the open chat's box. */
     fun pickPhoto()
@@ -36,10 +32,7 @@ interface Host {
     fun takePhoto()
     /** Android's file picker. */
     fun pickFile()
-    /** Calls routee, or goes back to the call in progress. */
-    fun call()
     fun allow()
-    fun addContact()
     fun appSettings()
     fun forget()
 }
@@ -81,34 +74,18 @@ fun ColumnScope.SettingsScreen(saved: SecureStore.Saved, state: UiState, host: H
             Fact("Key", saved.credentials.serverFingerprint.take(16).chunked(4).joinToString(" ") + " …")
             if (lost) Pill("Pair again", Modifier.fillMaxWidth(), Kind.SOLID) { host.scan() }
         }
-        Section("Notifications and microphone") {
-            Fact("Notifications", if (host.notifications) "Allowed" else "Off: nothing can ring or notify")
-            Fact("Microphone", if (host.microphone) "Allowed" else "Off: routee can't hear you")
-            if (!host.notifications || !host.microphone) Pill("Allow", Modifier.fillMaxWidth(), Kind.SOLID) { host.allow() }
+        Section("Notifications") {
+            Fact("Notifications", if (host.notifications) "Allowed" else "Off: routee can't tell you when a chat needs you")
+            if (!host.notifications) Pill("Allow", Modifier.fillMaxWidth(), Kind.SOLID) { host.allow() }
             Pill("Android settings for routee", Modifier.fillMaxWidth()) { host.appSettings() }
-        }
-        Section("Contact") {
-            if (host.contactAdded) {
-                Text("routee is in your contacts. Call it from your phone app like anyone else.", fontSize = 14.sp)
-            } else {
-                Text("Add routee to your contacts, so you can call it from your phone app.", fontSize = 14.sp)
-                if (host.contactDenied) {
-                    Text("The contacts permission is off.", color = c.warn, fontSize = 14.sp)
-                    Pill("Open settings", Modifier.fillMaxWidth()) { host.appSettings() }
-                } else {
-                    Pill("Add to contacts", Modifier.fillMaxWidth()) { host.addContact() }
-                }
-            }
         }
         Section("This phone") {
             Fact("Name", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim())
         }
-        Section("How calls work") {
+        Section("How approvals work") {
             for (line in listOf(
-                "routee rings this phone when a chat needs you and you're away from the PC.",
-                "A spoken yes to an approval only counts while this phone is unlocked.",
-                "Standing rules (always allow) are only made at the PC, never from a call.",
-                "Outside a call, one tap approves while this phone is unlocked, and only once.",
+                "One tap approves while this phone is unlocked, and only once.",
+                "Standing rules (always allow) are only made at the PC.",
             )) {
                 Text(line, color = c.dim, fontSize = 14.sp)
             }

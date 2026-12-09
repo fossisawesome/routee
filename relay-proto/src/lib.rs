@@ -1,6 +1,6 @@
 //! What routee, the phone app and routee-relay say to each other (spec: `docs/relay.md`).
 //!
-//! The relay only joins byte streams. Calls are protected end to end by routee's own link
+//! The relay only joins byte streams. The link is protected end to end by routee's own link
 //! (phone-core), which runs inside those streams unchanged. What's here only decides who may use
 //! the relay:
 //!

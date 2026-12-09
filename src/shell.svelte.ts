@@ -3,7 +3,7 @@
 import { flushSync, mount } from "svelte";
 import { api, type UiEvent } from "./api";
 import { clear, h } from "./dom";
-import { phoneEvent, phoneLine } from "./phone-events.svelte";
+import { phoneEvent } from "./phone-events.svelte";
 import { SETTINGS_PAGES, type SettingsPage } from "./projects";
 import { rebuild } from "./rebuild";
 import { logRoute } from "./routes";
@@ -195,9 +195,6 @@ export function onEvent(e: UiEvent) {
       return;
     case "phone":
       phoneEvent();
-      return;
-    case "phone_line":
-      phoneLine(e);
       return;
     case "config":
       api.getConfig().then((c) => {

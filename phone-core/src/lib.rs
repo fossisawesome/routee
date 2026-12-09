@@ -1,4 +1,4 @@
-//! Shared core for routee's phone companion (spec: `docs/phone.md`).
+//! Shared core for routee's phone companion.
 //!
 //! The desktop app and the Android app both use this crate, so the security-critical parts
 //! exist once:
@@ -11,13 +11,11 @@
 //!   one-time pairing token from the QR code or the long-term pairing secret. Symmetric secrets
 //!   are safe against quantum attacks, so authentication holds even though the certificates use
 //!   classical Ed25519 signatures.
-//! - [`frame`] / [`proto`]: the length-prefixed frames and JSON messages of a call, including
-//!   Opus audio frames.
-//! - [`approval`]: the spoken text of an approval, built from the raw tool input by code (never by
+//! - [`frame`] / [`proto`]: the length-prefixed frames and JSON messages of the link.
+//! - [`approval`]: the summary of an approval, built from the raw tool input by code (never by
 //!   a model), with warnings for hidden characters, bidi controls and lookalike letters.
 
 pub mod approval;
-pub mod audio;
 pub mod client;
 pub mod crypto;
 pub mod frame;

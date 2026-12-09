@@ -219,7 +219,7 @@ export interface Config {
   /** Show the models' thinking in sessions, where the runner gives it out. */
   show_thinking: boolean;
   notifications: boolean;
-  /** Phone calls. Changed only through `api.phone.save`. */
+  /** The phone link. Changed only through `api.phone.save`. */
   phone: PhoneConfig;
 }
 
@@ -227,18 +227,6 @@ export interface PhoneConfig {
   enabled: boolean;
   port: number;
   bind_addrs: string[];
-  away_idle_mins: number;
-  unanswered_mins: number;
-  retry_mins: number;
-  /** "HH:MM"; both empty means no quiet hours. */
-  quiet_start: string;
-  quiet_end: string;
-  /** "auto", "parakeet", "base.en" or "small.en". */
-  stt_model: string;
-  /** "piper", "kokoro" or "phone" (the phone's own voice). */
-  tts: string;
-  /** The voice assistant's model: "auto", "off" (code rules only) or a catalog model id. */
-  assistant: string;
   /** The relay (`wss://host`), or "" for none. Changed only by `api.phone.relayJoin/relayLeave`. */
   relay_url: string;
 }
@@ -267,18 +255,6 @@ export interface PhoneDevice {
   unlocked: boolean;
 }
 
-export interface PhoneCallLine {
-  speaker: "you" | "routee" | string;
-  text: string;
-  n: number;
-}
-
-export interface PhoneCall {
-  id: string;
-  active: boolean;
-  lines: PhoneCallLine[];
-}
-
 export interface PhoneStatus {
   enabled: boolean;
   port: number;
@@ -287,44 +263,7 @@ export interface PhoneStatus {
   fingerprint: string | null;
   pairing_open: boolean;
   devices: PhoneDevice[];
-  idle_secs: number | null;
-  waiting: number;
-  speech: PhoneSpeech;
   relay: PhoneRelay | null;
-  assistant: PhoneAssistant;
-  /** The current or last phone call transcript. */
-  call: PhoneCall | null;
-}
-
-/** The voice assistant's model (docs/phone.md, "Voice assistant"). */
-export interface PhoneAssistant {
-  /** The model the next call would use, or null for code rules only. */
-  active: string | null;
-  /** What "auto" picks on this PC right now. */
-  auto: string | null;
-  /** [model id, label] pairs to choose from. */
-  options: [string, string][];
-}
-
-export interface PhoneModel {
-  id: string;
-  label: string;
-  bytes: number;
-  installed: boolean;
-  /** The current settings use it. */
-  needed: boolean;
-  /** Bytes so far, while downloading. */
-  done: number | null;
-}
-
-export interface PhoneSpeech {
-  state: "ready" | "loading" | "failed" | "unloaded";
-  problem: string | null;
-  /** The Whisper model "auto" picks on this PC. */
-  auto_stt: string;
-  models: PhoneModel[];
-  downloading: boolean;
-  download_error: string | null;
 }
 
 export interface PhonePairing {
@@ -444,8 +383,7 @@ export type UiEvent =
   | { type: "design"; cwd: string }
   | { type: "config"; summary: string }
   | { type: "trust" }
-  | { type: "phone" }
-  | { type: "phone_line"; call_id: string; speaker: string; text: string; n: number };
+  | { type: "phone" };
 
 export interface FolderTrust {
   trusted: boolean;
@@ -547,8 +485,6 @@ export const api = {
     revoke: (id: string) => invoke<boolean>("phone_revoke", { id }),
     relayJoin: (url: string, invite: string) => invoke<void>("phone_relay_join", { url, invite }),
     relayLeave: () => invoke<void>("phone_relay_leave"),
-    downloadModels: () => invoke<void>("phone_download_models"),
-    removeModel: (id: string) => invoke<void>("phone_remove_model", { id }),
   },
   design: {
     load: (cwd: string) => invoke<DesignState>("design_load", { cwd }),

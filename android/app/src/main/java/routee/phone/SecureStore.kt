@@ -17,7 +17,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * The phone's key and the pairing with routee, in one file encrypted with an AES-256-GCM key
- * that lives in Android Keystore and never leaves it (docs/phone.md, "At rest").
+ * that lives in Android Keystore and never leaves it.
  *
  * The Keystore key doesn't require the user to authenticate: the link to routee has to keep
  * working while the phone is locked, so routee can ring. Approving is still gated on an

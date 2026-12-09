@@ -82,7 +82,6 @@ data class UiState(
     val status: String,
     val unlocked: Boolean,
     val pcNew: Boolean,
-    val inCall: Boolean,
     val listed: Boolean,
     val sessions: List<SessionInfo>,
     val folders: List<String>,
@@ -106,16 +105,15 @@ data class UiState(
     val attachments: List<Attachment>,
     val checkpoints: Set<ULong>,
     val changes: ChangesView?,
-    val chat: List<Pair<Boolean, String>>,
     val done: Message.Done?,
 )
 
 private fun snapshot() = UiState(
-    Phone.link != null, Phone.status, Phone.isUnlocked(), Phone.pcNew, Phone.callState != Phone.CallState.NONE, Phone.listed,
+    Phone.link != null, Phone.status, Phone.isUnlocked(), Phone.pcNew, Phone.listed,
     Phone.sessions, Phone.folders, Phone.pending, Phone.pendingSeen.toSet(), Phone.models, Phone.watching,
     Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.step,
     Phone.drives, Phone.commands, Phone.queue, Phone.returned, Phone.found, Phone.foundFor,
-    Phone.files, Phone.attachments, Phone.checkpoints, Phone.changes, Phone.chat.toList(), Phone.lastDone,
+    Phone.files, Phone.attachments, Phone.checkpoints, Phone.changes, Phone.lastDone,
 )
 
 @Composable
@@ -130,7 +128,7 @@ private fun phoneState(): UiState {
     return state
 }
 
-enum class Route { CHAT, ASSISTANT, SETTINGS }
+enum class Route { CHAT, SETTINGS }
 
 /** Where the app is. Outlives the activity, so a recreation comes back to the same place. */
 object Nav {
@@ -308,7 +306,6 @@ private fun Paired(saved: SecureStore.Saved, host: Host) {
                 Column(Modifier.fillMaxSize()) {
                     when (route) {
                         Route.CHAT -> ChatScreen(state, host, menu)
-                        Route.ASSISTANT -> AssistantScreen(state, host, menu)
                         Route.SETTINGS -> SettingsScreen(saved, state, host, menu)
                     }
                 }
@@ -436,10 +433,6 @@ private fun Drawer(state: UiState, list: LazyListState, close: () -> Unit) {
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.border))
         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            DrawerRow(Icons.chat, "Assistant", Modifier.weight(1f)) {
-                Nav.route = Route.ASSISTANT
-                close()
-            }
             DrawerRow(Icons.settings, "Settings", Modifier.weight(1f)) {
                 Nav.route = Route.SETTINGS
                 close()

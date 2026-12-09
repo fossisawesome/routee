@@ -58,7 +58,7 @@ fn save_config(e: Eng, cfg: Config) -> Res<()> {
     e.update_cfg(|c| {
         let trusted = std::mem::take(&mut c.trusted_folders);
         // Phone settings change only through the phone commands, for the same reason: a stale
-        // copy must not turn calls back on or change where routee listens.
+        // copy must not turn the phone link back on or change where routee listens.
         let phone = std::mem::take(&mut c.phone);
         *c = cfg;
         c.trusted_folders = trusted;
@@ -858,44 +858,15 @@ fn phone_save(e: Eng, p: Ph, settings: config::PhoneConfig) -> Res<()> {
     if settings.port < 1024 {
         return Err("pick a port from 1024 up".into());
     }
-    if !["auto", "parakeet", "base.en", "small.en"].contains(&settings.stt_model.as_str()) {
-        return Err(format!("unknown speech-to-text model \"{}\"", settings.stt_model));
-    }
-    if !["piper", "kokoro", "phone"].contains(&settings.tts.as_str()) {
-        return Err(format!("unknown voice \"{}\"", settings.tts));
-    }
-    let assistant = settings.assistant.trim();
-    if !["auto", "off"].contains(&assistant) && !e.cfg().router.catalog.iter().any(|m| m.id == assistant) {
-        return Err(format!("unknown assistant model \"{assistant}\""));
-    }
-    for t in [&settings.quiet_start, &settings.quiet_end] {
-        if !t.trim().is_empty() && phone::ring::parse_hhmm(t).is_none() {
-            return Err(format!("quiet hours need HH:MM, got \"{t}\""));
-        }
-    }
     let old = e.cfg().phone;
     // Only joining and leaving change the relay.
     let mut settings = settings;
     settings.relay_url = old.relay_url.clone();
-    let speech_changed = old.stt_model != settings.stt_model || old.tts != settings.tts;
     e.update_cfg(|c| c.phone = settings).map_err(err)?;
     p.apply();
-    if speech_changed {
-        p.speech_settings_changed();
-    }
     // So other windows show the new settings too.
     e.emit(UiEvent::Config { summary: String::new() });
     Ok(())
-}
-
-#[tauri::command]
-fn phone_download_models(p: Ph) -> Res<()> {
-    p.download_models()
-}
-
-#[tauri::command]
-fn phone_remove_model(p: Ph, id: String) -> Res<()> {
-    p.remove_model(&id)
 }
 
 #[tauri::command]
@@ -1020,8 +991,6 @@ pub fn run() {
             phone_revoke,
             phone_relay_join,
             phone_relay_leave,
-            phone_download_models,
-            phone_remove_model,
             rewind_session,
             get_config,
             save_config,

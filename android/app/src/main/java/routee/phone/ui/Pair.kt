@@ -78,11 +78,10 @@ interface PairActions {
     fun noMatch(step: PairStep.Confirm)
     fun matches(step: PairStep.Confirm)
     fun scanAgain()
-    fun addContact()
 }
 
 @Composable
-fun PairScreen(step: PairStep, camera: Boolean, contactAdded: Boolean, act: PairActions) {
+fun PairScreen(step: PairStep, camera: Boolean, act: PairActions) {
     val c = LocalColors.current
     val dotted = remember { FontFamily(Font(R.font.doto)) }
     val count = when (step) {
@@ -116,7 +115,7 @@ fun PairScreen(step: PairStep, camera: Boolean, contactAdded: Boolean, act: Pair
                     is PairStep.Confirm -> Confirm(s, dotted, act)
                     is PairStep.Pairing -> Connecting(s)
                     is PairStep.Failed -> Failed(s, act)
-                    is PairStep.Done -> Paired(contactAdded, act)
+                    is PairStep.Done -> Paired()
                 }
             }
         }
@@ -260,23 +259,14 @@ private fun Failed(s: PairStep.Failed, act: PairActions) {
 }
 
 @Composable
-private fun Paired(contactAdded: Boolean, act: PairActions) {
+private fun Paired() {
     val c = LocalColors.current
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(Modifier.popIn()) { Mark(120.dp) }
     }
     Panel(Modifier.riseIn(wait = 80), edge = c.ok) {
         Text("Paired with routee", fontSize = 16.sp)
-        Text("This phone keeps a light link to routee, so routee can ring you while you're away from the PC.", color = c.dim, fontSize = 13.sp)
-    }
-    Panel(Modifier.riseIn(wait = 160)) {
-        if (contactAdded) {
-            Text("routee is in your contacts", fontSize = 15.sp)
-            Text("Call it from your phone app like anyone else.", color = c.dim, fontSize = 13.sp)
-        } else {
-            Text("Add routee to your contacts, so you can call it from your phone app.", fontSize = 13.sp)
-            Pill("Add to contacts", Modifier.fillMaxWidth(), Kind.SOLID) { act.addContact() }
-        }
+        Text("This phone keeps a light link to routee, so routee can tell you when a chat needs you while you're away from the PC.", color = c.dim, fontSize = 13.sp)
     }
 }
 

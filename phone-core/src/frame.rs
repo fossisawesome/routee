@@ -1,7 +1,7 @@
 //! Length-prefixed frames on the TLS stream.
 //!
 //! `u32 length (big-endian) | u8 kind | payload`, where `length` counts kind + payload.
-//! Control frames carry one JSON message; audio frames carry `u32 seq | Opus packet`.
+//! Control frames carry one JSON message.
 
 use crate::{Error, Result};
 use serde::de::DeserializeOwned;
@@ -12,29 +12,21 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const MAX_FRAME: usize = 256 * 1024;
 
 const KIND_CONTROL: u8 = 1;
-const KIND_AUDIO: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
     Control(Vec<u8>),
-    Audio { seq: u32, opus: Vec<u8> },
 }
 
 pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> Result<()> {
-    let (kind, head, body): (u8, Option<[u8; 4]>, &[u8]) = match frame {
-        Frame::Control(b) => (KIND_CONTROL, None, b),
-        Frame::Audio { seq, opus } => (KIND_AUDIO, Some(seq.to_be_bytes()), opus),
-    };
-    let len = 1 + head.map_or(0, |h| h.len()) + body.len();
+    let Frame::Control(body) = frame;
+    let len = 1 + body.len();
     if len > MAX_FRAME {
         return Err(Error::Protocol(format!("frame of {len} bytes is over the {MAX_FRAME} byte limit")));
     }
     let mut buf = Vec::with_capacity(4 + len);
     buf.extend_from_slice(&(len as u32).to_be_bytes());
-    buf.push(kind);
-    if let Some(h) = head {
-        buf.extend_from_slice(&h);
-    }
+    buf.push(KIND_CONTROL);
     buf.extend_from_slice(body);
     w.write_all(&buf).await?;
     w.flush().await?;
@@ -51,10 +43,6 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Frame> {
     let body = buf.split_off(1);
     match buf[0] {
         KIND_CONTROL => Ok(Frame::Control(body)),
-        KIND_AUDIO if body.len() >= 4 => {
-            let seq = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
-            Ok(Frame::Audio { seq, opus: body[4..].to_vec() })
-        }
         k => Err(Error::Protocol(format!("unknown frame kind {k}"))),
     }
 }
@@ -66,10 +54,8 @@ pub async fn send_msg<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T) -
 
 /// Reads the next frame, which must be a control message of type `T`.
 pub async fn recv_msg<R: AsyncRead + Unpin, T: DeserializeOwned>(r: &mut R) -> Result<T> {
-    match read_frame(r).await? {
-        Frame::Control(b) => serde_json::from_slice(&b).map_err(|e| Error::Protocol(format!("bad message: {e}"))),
-        Frame::Audio { .. } => Err(Error::Protocol("expected a control message, got audio".into())),
-    }
+    let Frame::Control(b) = read_frame(r).await?;
+    serde_json::from_slice(&b).map_err(|e| Error::Protocol(format!("bad message: {e}")))
 }
 
 #[cfg(test)]
@@ -79,7 +65,7 @@ mod tests {
     #[tokio::test]
     async fn frames_round_trip() {
         let (mut a, mut b) = tokio::io::duplex(1 << 20);
-        let frames = [Frame::Control(b"{\"t\":\"ping\",\"n\":1}".to_vec()), Frame::Audio { seq: 42, opus: vec![1, 2, 3] }, Frame::Audio { seq: 0, opus: vec![] }];
+        let frames = [Frame::Control(b"{\"t\":\"ping\",\"n\":1}".to_vec()), Frame::Control(vec![])];
         for f in &frames {
             write_frame(&mut a, f).await.unwrap();
         }
@@ -96,7 +82,7 @@ mod tests {
         assert!(read_frame(&mut b).await.is_err(), "length over the limit");
 
         let (mut a, mut b) = tokio::io::duplex(1024);
-        a.write_all(&[0, 0, 0, 2, KIND_AUDIO, 9]).await.unwrap();
-        assert!(read_frame(&mut b).await.is_err(), "audio frame too short for its sequence number");
+        a.write_all(&[0, 0, 0, 2, 2, 9]).await.unwrap();
+        assert!(read_frame(&mut b).await.is_err(), "a frame kind that isn't known");
     }
 }

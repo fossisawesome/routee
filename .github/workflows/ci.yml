@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   desktop:
-    # The desktop app, its phone server and speech. Windows, like the machines it runs on.
+    # The desktop app and its phone server. Windows, like the machines it runs on.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,16 +30,10 @@ jobs:
           workspaces: |
             src-tauri
             phone-core
-      # sherpa-onnx skips its download when target/sherpa-onnx-prebuilt/*/lib exists, and the restored
-      # cache can hold that folder without the libraries in it ("could not find native static library
-      # sherpa-onnx-c-api"). Clear it so the build always fetches a complete copy.
-      - run: rm -rf src-tauri/target/sherpa-onnx-prebuilt
-        shell: bash
       - run: npm ci
       - run: npm run typecheck
       # The Rust crate embeds ../dist at compile time, tests included.
       - run: npm run build
-      # CMake (preinstalled on the runner) builds Opus for the phone's audio.
       - run: cargo test --manifest-path phone-core/Cargo.toml
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: npm run tauri build -- --no-bundle

@@ -287,7 +287,6 @@ function toggle(mode: Mode, f: Fixture) {
   bar.appendChild(sep);
   bar.appendChild(btn("approval", false, () => approvals(f, mode)));
   bar.appendChild(btn("3 toasts", false, () => toasts(mode)));
-  bar.appendChild(btn("call line", false, () => callLine(f)));
   document.body.appendChild(bar);
 }
 
@@ -311,15 +310,3 @@ function toasts(mode: Mode) {
   for (const summary of summaries) emit(EVENT, { type: "config", summary });
 }
 
-/** A live transcript line, as if the phone just spoke. */
-function callLine(f: Fixture) {
-  if (!f.phone.call) {
-    f.phone.call = { id: "call-demo", active: true, lines: [] };
-    emit(EVENT, { type: "phone" });
-  }
-  const n = f.phone.call.lines.reduce((m, l) => Math.max(m, l.n), 0) + 1;
-  const speaker = n % 2 ? "you" : "routee";
-  const text = speaker === "you" ? `heard line ${n}` : `reply line ${n}`;
-  f.phone.call.lines.push({ speaker, text, n });
-  emit(EVENT, { type: "phone_line", call_id: f.phone.call.id, speaker, text, n });
-}

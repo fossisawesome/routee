@@ -1,10 +1,8 @@
 //! The Android surface against a real routee-side server on loopback TCP: pairing, reconnecting,
-//! routee's voice arriving as PCM, and the phone's microphone and messages reaching routee.
-//! This is the part of the Android app that runs without a phone.
+//! and messages both ways. This is the part of the Android app that runs without a phone.
 
 use routee_phone::{new_identity, pair, read_offer, visible_text, Link, LinkListener, Message, PhoneError};
-use routee_phone_core::audio::{Encoder, FRAME};
-use routee_phone_core::frame::{read_frame, send_msg, write_frame, Frame};
+use routee_phone_core::frame::{read_frame, send_msg, Frame};
 use routee_phone_core::proto::Msg;
 use routee_phone_core::server::PhoneServer;
 use routee_phone_core::{DeviceStore, Identity, MemoryStore};
@@ -15,16 +13,12 @@ use std::time::Duration;
 #[derive(Default)]
 struct Heard {
     messages: Mutex<Vec<Message>>,
-    samples: Mutex<usize>,
     closed: Mutex<Option<String>>,
 }
 
 impl LinkListener for Heard {
     fn on_message(&self, message: Message) {
         self.messages.lock().unwrap().push(message);
-    }
-    fn on_audio(&self, pcm: Vec<u8>) {
-        *self.samples.lock().unwrap() += pcm.len() / 2;
     }
     fn on_closed(&self, reason: String) {
         *self.closed.lock().unwrap() = Some(reason);
@@ -44,7 +38,7 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
 #[test]
 fn pair_connect_hear_routee_and_talk_back() {
     let (qr_tx, qr_rx) = mpsc::channel::<String>();
-    let (got_tx, got_rx) = mpsc::channel::<(usize, Vec<Msg>)>();
+    let (got_tx, got_rx) = mpsc::channel::<Vec<Msg>>();
     let store = Arc::new(MemoryStore::default());
     let store2 = store.clone();
     // routee's side, on its own runtime.
@@ -62,26 +56,17 @@ fn pair_connect_hear_routee_and_talk_back() {
             let (sock, _) = listener.accept().await.unwrap();
             let mut a = server.accept(sock).await.expect("reconnect");
             assert!(!a.newly_paired);
-            // routee speaks: 0.5 s of tone as Opus.
-            send_msg(&mut a.stream, &Msg::Speak { call_id: "c".into(), id: 1, text: "hello".into(), audio: true }).await.unwrap();
-            let tone: Vec<i16> = (0..FRAME * 25).map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16).collect();
-            let mut enc = Encoder::new().unwrap();
-            for (i, opus) in enc.push(&tone).unwrap().into_iter().enumerate() {
-                write_frame(&mut a.stream, &Frame::Audio { seq: i as u32 + 1, opus }).await.unwrap();
-            }
-            send_msg(&mut a.stream, &Msg::SpeakEnd { call_id: "c".into(), id: 1 }).await.unwrap();
+            // routee tells the phone something.
+            send_msg(&mut a.stream, &Msg::Clear { session_id: "s1".into() }).await.unwrap();
             // A ping from routee is answered by the library, not the app.
             send_msg(&mut a.stream, &Msg::Ping { n: 7 }).await.unwrap();
             // The phone talks back.
-            let mut frames = 0;
             let mut msgs = vec![];
-            while msgs.len() < 3 || frames < 10 {
-                match tokio::time::timeout(Duration::from_secs(5), read_frame(&mut a.stream)).await.unwrap().unwrap() {
-                    Frame::Audio { .. } => frames += 1,
-                    Frame::Control(j) => msgs.push(serde_json::from_slice::<Msg>(&j).unwrap()),
-                }
+            while msgs.len() < 3 {
+                let Frame::Control(j) = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut a.stream)).await.unwrap().unwrap();
+                msgs.push(serde_json::from_slice::<Msg>(&j).unwrap());
             }
-            got_tx.send((frames, msgs)).unwrap();
+            got_tx.send(msgs).unwrap();
             tokio::time::sleep(Duration::from_millis(200)).await;
         });
     });
@@ -99,17 +84,13 @@ fn pair_connect_hear_routee_and_talk_back() {
 
     let heard = Arc::new(Heard::default());
     let link = Link::connect(me, creds, heard.clone()).expect("connected");
-    wait_for("routee's voice", || heard.messages.lock().unwrap().iter().any(|m| matches!(m, Message::SpeakEnd { .. })));
-    let samples = *heard.samples.lock().unwrap();
-    assert!(samples >= FRAME * 24, "got {samples} samples of routee's voice");
+    wait_for("routee's message", || heard.messages.lock().unwrap().iter().any(|m| matches!(m, Message::Clear { .. })));
     assert!(heard.messages.lock().unwrap().iter().all(|m| !matches!(m, Message::Ping { .. })), "pings stay inside the library");
 
-    link.send(Message::Spoken { call_id: "c".into(), id: 1 }).unwrap();
+    link.send(Message::Hello { app: 3 }).unwrap();
     link.send(Message::LockState { unlocked: true }).unwrap();
-    link.send_mic(vec![0; (FRAME * 10 + 100) * 2]).unwrap();
-    let (frames, msgs) = got_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!(frames, 10, "whole 20 ms frames only");
-    assert!(msgs.contains(&Msg::Spoken { call_id: "c".into(), id: 1 }));
+    let msgs = got_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(msgs.contains(&Msg::Hello { app: 3 }));
     assert!(msgs.contains(&Msg::LockState { unlocked: true }));
     assert!(msgs.contains(&Msg::Pong { n: 7 }));
     wait_for("routee closing", || heard.closed.lock().unwrap().is_some());
@@ -134,27 +115,19 @@ fn a_revoked_or_unknown_phone_is_denied_and_offline_is_offline() {
 #[test]
 fn every_message_survives_the_trip_through_kotlin_types() {
     use routee_phone_core::approval::Flag;
-    use routee_phone_core::proto::{EntryItem, PendingItem, RingItem, RingReason, SessionItem, ShowKind};
+    use routee_phone_core::proto::{EntryItem, NotifyReason, PendingItem, SessionItem};
     let all = vec![
         Msg::Ping { n: 1 },
         Msg::Pong { n: 2 },
-        Msg::Ring { call_id: "c".into(), items: vec![RingItem { reason: RingReason::TurnFailed, session_id: "s".into(), title: "t".into() }] },
-        Msg::Dial { call_id: "c".into() },
-        Msg::Answer { call_id: "c".into() },
-        Msg::Hangup { call_id: "c".into(), reason: "r".into() },
         Msg::LockState { unlocked: false },
-        Msg::Heard { call_id: "c".into(), text: "yes".into(), confidence: 0.85 },
-        Msg::Speak { call_id: "c".into(), id: 3, text: "hi".into(), audio: true },
-        Msg::SpeakEnd { call_id: "c".into(), id: 3 },
-        Msg::Spoken { call_id: "c".into(), id: 3 },
-        Msg::StopSpeaking { call_id: "c".into() },
-        Msg::Approval { call_id: "c".into(), request_id: "r".into(), tool_name: "Bash".into(), spoken: "s".into(), detail: "d".into(), flags: vec![Flag::Bidi, Flag::ProtectedPath] },
+        Msg::Hello { app: 3 },
+        Msg::Notify { reason: NotifyReason::TurnFailed, session_id: "s".into(), title: "t".into() },
+        Msg::Clear { session_id: "s".into() },
         Msg::Seen { request_id: "r".into() },
         Msg::ApprovalResolved { request_id: "r".into() },
-        Msg::Show { call_id: "c".into(), kind: ShowKind::Diff, title: "t".into(), body: "b".into() },
         Msg::Subscribe { on: true },
         Msg::Sessions {
-            items: vec![SessionItem { id: "s".into(), title: "t".into(), folder: "f".into(), cwd: "C:/f".into(), busy: true, trusted: false, updated: 9, job: true, project: "f".into(), status: "waiting".into(), pinned: true, archived: true }],
+            items: vec![SessionItem { id: "s".into(), title: "t".into(), folder: "f".into(), cwd: "C:/f".into(), busy: true, trusted: false, updated: 9, project: "f".into(), status: "waiting".into(), pinned: true, archived: true }],
             folders: vec!["C:/f".into()],
         },
         Msg::Pending {
@@ -193,15 +166,13 @@ fn every_message_survives_the_trip_through_kotlin_types() {
         Msg::StopTurn { req: 2, session_id: "s".into() },
         Msg::NewSession { req: 3, folder: "C:/f".into() },
         Msg::Decide { req: 4, request_id: "r".into(), allow: false },
-        Msg::Chat { req: 5, text: "hi".into() },
-        Msg::ChatReply { text: "hello".into() },
         Msg::Done { req: 5, ok: true, message: "Sent.".into(), session_id: None },
     ];
     for m in all {
         let k = Message::from(m.clone());
         assert_eq!(Msg::try_from(k).unwrap(), m);
     }
-    assert!(Msg::try_from(Message::Show { call_id: "c".into(), kind: "popup".into(), title: "".into(), body: "".into() }).is_err());
+    assert!(Msg::try_from(Message::Notify { reason: "popup".into(), session_id: "s".into(), title: "t".into() }).is_err());
 }
 
 #[test]

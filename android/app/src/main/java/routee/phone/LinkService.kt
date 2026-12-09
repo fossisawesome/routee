@@ -19,7 +19,7 @@ import uniffi.routee_phone.Link
 import uniffi.routee_phone.PhoneException
 
 /**
- * Keeps the link to routee up while the phone is paired, so routee can ring it (docs/phone.md,
+ * Keeps the link to routee up while the phone is paired, so routee can notify it (
  * "Connection"). A foreground service: Android would otherwise close the socket once the app is
  * in the background.
  *
@@ -52,7 +52,7 @@ class LinkService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        goForeground(inCall = Phone.callState == Phone.CallState.ACTIVE)
+        goForeground()
         if (!running) {
             running = true
             thread = Thread(::connectLoop, "routee-link").also { it.start() }
@@ -71,28 +71,18 @@ class LinkService : Service() {
         super.onDestroy()
     }
 
-    private fun goForeground(inCall: Boolean) {
+    private fun goForeground() {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         val n = Notification.Builder(this, CHANNEL_LINK)
             .setSmallIcon(R.drawable.ic_routee)
-            .setContentTitle(if (inCall) "On a call with routee" else "Connected to routee")
+            .setContentTitle("Connected to routee")
             .setContentIntent(open)
             .setColor(Palette.accent)
             .setOngoing(true)
             .build()
-        // During a call the service also holds the microphone and the call types, so recording
-        // keeps going with the screen off. Android refuses those types if the permission or
-        // the call isn't there: fall back to the link alone rather than crash.
-        val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-            if (inCall) ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        try {
-            ServiceCompat.startForeground(this, NOTIFICATION, n, types)
-        } catch (e: Exception) {
-            Log.w(TAG, "foreground types refused ($e), keeping the link only")
-            ServiceCompat.startForeground(this, NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        }
+        ServiceCompat.startForeground(this, NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
     }
 
     private fun poke() = synchronized(wake) { wake.notifyAll() }
@@ -158,14 +148,6 @@ class LinkService : Service() {
         /** The link closed: reconnect now rather than at the next timeout. */
         fun linkEnded() {
             instance?.poke()
-        }
-
-        fun callStarted(ctx: Context) {
-            instance?.goForeground(inCall = true)
-        }
-
-        fun callEnded(ctx: Context) {
-            instance?.goForeground(inCall = false)
         }
     }
 }
