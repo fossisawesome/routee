@@ -65,7 +65,8 @@ pub trait Desk {
     /// Starts a session; returns its id.
     fn new_session(&mut self, cwd: &str) -> Result<String, String>;
     /// `mode` is the engine's name for it.
-    fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String>;
+    /// `files`: paths of uploads to send with it, which the turn removes when it is over.
+    fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>, files: &[String]) -> Result<(), String>;
     fn stop(&mut self, session_id: &str);
     fn rename(&mut self, session_id: &str, title: &str) -> Result<(), String>;
     fn delete(&mut self, session_id: &str) -> Result<(), String>;
@@ -266,6 +267,8 @@ pub fn should_notify(from_phone: bool, idle: Option<Duration>) -> bool {
 pub struct Phone<'a> {
     /// What the app said it understands (`Hello`).
     pub app: u32,
+    /// The finished uploads of this phone: id to where routee keeps the file.
+    pub files: &'a HashMap<String, String>,
     pub unlocked: bool,
     pub seen: &'a HashSet<String>,
 }
@@ -279,7 +282,7 @@ fn done(req: u64, ok: bool, message: &str, session_id: Option<String>) -> Msg {
 /// Acts on a request from the app. None for messages that aren't requests.
 pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
     Some(match m {
-        Msg::SendPrompt { req, session_id, text, mode, model, effort } => {
+        Msg::SendPrompt { req, session_id, text, mode, model, effort, attachments } => {
             let req = *req;
             let text = text.trim();
             if !phone.unlocked {
@@ -303,6 +306,16 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
             if s.busy && phone.app < 3 {
                 return Some(done(req, false, "That chat is still working. Stop it first.", Some(s.id)));
             }
+            let mut files = vec![];
+            for id in attachments {
+                match phone.files.get(id) {
+                    Some(path) => files.push(path.clone()),
+                    None => return Some(done(req, false, "A file you attached isn't ready. Attach it again.", Some(s.id))),
+                }
+            }
+            if !files.is_empty() && s.busy {
+                return Some(done(req, false, "Files go with a prompt that runs now. Wait for this turn to finish.", Some(s.id)));
+            }
             // The engine would quietly route around a model it can't find, so say so instead.
             let picked = match model {
                 Some(id) => match desk.models().into_iter().find(|m| &m.id == id) {
@@ -324,7 +337,7 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
                     Err(e) => done(req, false, &e, Some(s.id)),
                 });
             }
-            match desk.send(&s.id, text, talk::engine_mode(mode), model.as_deref(), effort) {
+            match desk.send(&s.id, text, talk::engine_mode(mode), model.as_deref(), effort, &files) {
                 Ok(()) => done(req, true, if s.trusted { "Sent." } else { "Sent. This folder isn't trusted, so it runs read-only in plan mode." }, Some(s.id)),
                 Err(e) => done(req, false, &e, Some(s.id)),
             }
@@ -683,6 +696,7 @@ mod tests {
         marked: Vec<(String, bool, bool)>,
         found: Vec<String>,
         sides: Vec<(String, bool)>,
+        files_sent: Vec<String>,
     }
 
     impl Desk for FakeDesk {
@@ -724,7 +738,8 @@ mod tests {
             self.made.push(cwd.into());
             Ok("new".into())
         }
-        fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String> {
+        fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>, files: &[String]) -> Result<(), String> {
+            self.files_sent.extend(files.iter().cloned());
             self.sent.push((session_id.into(), text.into(), mode.into()));
             self.picked.push((model.map(String::from), effort));
             Ok(())
@@ -782,9 +797,13 @@ mod tests {
         }
     }
 
+    fn files() -> HashMap<String, String> {
+        HashMap::from([("f1".to_string(), "C:\\up\\f1-a.png".to_string())])
+    }
+
     fn answer(app: u32, m: Msg, unlocked: bool, seen: &[&str], d: &mut FakeDesk) -> Option<Msg> {
         let seen: HashSet<String> = seen.iter().map(|s| s.to_string()).collect();
-        handle(&m, &Phone { app, unlocked, seen: &seen }, d)
+        handle(&m, &Phone { app, files: &files(), unlocked, seen: &seen }, d)
     }
 
     #[test]
@@ -801,6 +820,34 @@ mod tests {
         d.busy = false;
         assert!(run_app(3, prompt("go", "plan", "s1"), true, &[], &mut d).0);
         assert_eq!(d.sent.len(), 1);
+    }
+
+    #[test]
+    fn files_go_with_a_prompt_by_id_and_only_to_a_chat_that_is_not_running() {
+        let mut d = FakeDesk::default();
+        let with = |ids: &[&str]| Msg::SendPrompt {
+            req: 1,
+            session_id: "s1".into(),
+            text: "see this".into(),
+            mode: "plan".into(),
+            model: None,
+            effort: None,
+            attachments: ids.iter().map(|s| s.to_string()).collect(),
+        };
+        assert!(run_app(3, with(&["f1"]), true, &[], &mut d).0);
+        assert_eq!(d.files_sent, ["C:\\up\\f1-a.png"]);
+        // An id the phone never finished uploading, or made up, or a path: nothing runs.
+        for bad in ["f2", "C:\\secret.txt", "../../x"] {
+            assert_eq!(run_app(3, with(&[bad]), true, &[], &mut d), (false, "A file you attached isn't ready. Attach it again.".into()));
+        }
+        assert_eq!(d.sent.len(), 1);
+        assert_eq!(run_app(3, with(&["f1"]), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        // A running chat queues text, not files.
+        d.busy = true;
+        assert_eq!(run_app(3, with(&["f1"]), true, &[], &mut d), (false, "Files go with a prompt that runs now. Wait for this turn to finish.".into()));
+        assert!(d.queued.is_empty());
+        assert!(run_app(3, with(&[]), true, &[], &mut d).0);
+        assert_eq!(d.queued.len(), 1);
     }
 
     #[test]
@@ -852,7 +899,7 @@ mod tests {
         let mut d = FakeDesk::default();
         let ask = |conversation, code| Msg::Rewind { req: 1, session_id: "s1".into(), entry: 4, ts: 99, conversation, code };
         let seen = HashSet::new();
-        let check = |m: &Msg, unlocked, d: &FakeDesk| rewind_check(m, &Phone { app: 3, unlocked, seen: &seen }, d).unwrap();
+        let check = |m: &Msg, unlocked, d: &FakeDesk| rewind_check(m, &Phone { app: 3, files: &HashMap::new(), unlocked, seen: &seen }, d).unwrap();
         let why = |r: Result<Rewind, Msg>| match r {
             Err(Msg::Done { ok: false, message, .. }) => message,
             other => panic!("{other:?}"),
@@ -867,7 +914,7 @@ mod tests {
         assert_eq!(why(check(&ask(true, false), true, &d)), "That chat is still working. Stop it first.");
         let gone = Msg::Rewind { req: 1, session_id: "x".into(), entry: 0, ts: 0, conversation: true, code: false };
         assert_eq!(why(check(&gone, true, &d)), "That chat is gone.");
-        assert!(rewind_check(&Msg::Ping { n: 1 }, &Phone { app: 3, unlocked: true, seen: &seen }, &d).is_none());
+        assert!(rewind_check(&Msg::Ping { n: 1 }, &Phone { app: 3, files: &HashMap::new(), unlocked: true, seen: &seen }, &d).is_none());
     }
 
     fn file(path: &str, lines: usize, width: usize, note: Option<&'static str>) -> crate::gitview::File {
@@ -933,7 +980,7 @@ mod tests {
     }
 
     fn prompt(text: &str, mode: &str, session: &str) -> Msg {
-        Msg::SendPrompt { req: 1, session_id: session.into(), text: text.into(), mode: mode.into(), model: None, effort: None }
+        Msg::SendPrompt { req: 1, session_id: session.into(), text: text.into(), mode: mode.into(), model: None, effort: None, attachments: vec![] }
     }
 
     #[test]
@@ -946,6 +993,7 @@ mod tests {
             mode: "default".into(),
             model: model.map(String::from),
             effort: effort.map(String::from),
+            attachments: vec![],
         };
         assert_eq!(run(pick(Some("opus"), None), true, &[], &mut d), (false, "That model isn't available any more.".into()));
         assert_eq!(run(pick(Some("sonnet"), Some("max")), true, &[], &mut d), (false, "That model has no such effort.".into()));

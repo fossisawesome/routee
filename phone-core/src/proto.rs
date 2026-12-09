@@ -122,6 +122,23 @@ pub struct PendingItem {
     pub flags: Vec<Flag>,
 }
 
+/// Most bytes of a file in one [`Msg::UploadChunk`]: about 64 KiB as base64, well under a frame.
+pub const UPLOAD_CHUNK: usize = 48 * 1024;
+
+pub fn b64_encode(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// The bytes of a chunk, or None for text that isn't base64 or holds more than a chunk.
+pub fn b64_decode(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    if text.len() > UPLOAD_CHUNK / 3 * 4 + 4 {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD.decode(text).ok().filter(|b| b.len() <= UPLOAD_CHUNK)
+}
+
 /// One entry of a session's transcript, made for a small screen.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryItem {
@@ -261,6 +278,19 @@ pub enum Msg {
     /// phone → routee: rewind a chat to before the prompt at `entry`, sent at `ts`: its
     /// conversation, its files, or both. Needs the phone unlocked.
     Rewind { req: u64, session_id: String, entry: u64, ts: i64, conversation: bool, code: bool },
+    /// phone → routee: a file to send with a prompt is coming: its name (only its last part is
+    /// used) and size in bytes. Needs the phone unlocked and no call. Answered by
+    /// [`Msg::UploadReady`], or `Done` when refused.
+    UploadStart { req: u64, name: String, size: u64 },
+    /// routee → phone: send the file's bytes in [`Msg::UploadChunk`]s under this id.
+    UploadReady { req: u64, id: String },
+    /// phone → routee: the next bytes (at most [`UPLOAD_CHUNK`]), base64. A failure is answered
+    /// by `Done` with the request of `UploadStart`.
+    UploadChunk { req: u64, id: String, data: String },
+    /// phone → routee: that was all of it. Answered by `Done`; the id then goes in `SendPrompt`.
+    UploadEnd { req: u64, id: String },
+    /// phone → routee: forget an upload (and delete it).
+    UploadDrop { id: String },
     /// phone → routee: the tool step at entry `n` of the watched session.
     Step { session_id: String, n: u64 },
     /// routee → phone: its input, the change it makes (lines starting `-` or `+`) and what came
@@ -282,6 +312,9 @@ pub enum Msg {
         model: Option<String>,
         #[serde(default)]
         effort: Option<String>,
+        /// Ids of finished uploads to send with it ([`Msg::UploadStart`]).
+        #[serde(default)]
+        attachments: Vec<String>,
     },
     /// phone → routee: stop a session's running turn.
     StopTurn { req: u64, session_id: String },
@@ -364,6 +397,11 @@ mod tests {
         for m in [
             Msg::Step { session_id: "s".into(), n: 3 },
             Msg::Checkpoints { session_id: "s".into(), entries: vec![2, 5] },
+            Msg::UploadStart { req: 1, name: "a.png".into(), size: 9 },
+            Msg::UploadReady { req: 1, id: "ab".into() },
+            Msg::UploadChunk { req: 1, id: "ab".into(), data: b64_encode(b"hi") },
+            Msg::UploadEnd { req: 1, id: "ab".into() },
+            Msg::UploadDrop { id: "ab".into() },
             Msg::Changes { req: 2, session_id: "s".into() },
             Msg::ChangesResult { req: 2, session_id: "s".into(), state: "ok".into(), message: String::new(), base: "origin/main".into(), files: vec![ChangeItem { path: "a".into(), kind: "new".into(), add: 1, del: 0, note: String::new(), diff: "+ x".into() }], more: 0 },
             Msg::Rewind { req: 1, session_id: "s".into(), entry: 2, ts: 99, conversation: true, code: false },
@@ -379,6 +417,16 @@ mod tests {
             fg: "#ffffff".into(), dim: "#8a8a8a".into(), accent: "#d71921".into(), accent2: "#ffffff".into(),
             ok: "#4caf50".into(), warn: "#f5a623".into(), err: "#d71921".into(),
         }
+    }
+
+    #[test]
+    fn upload_chunks_decode_only_when_whole_and_small() {
+        let bytes = vec![7u8; UPLOAD_CHUNK];
+        assert_eq!(b64_decode(&b64_encode(&bytes)), Some(bytes));
+        assert_eq!(b64_decode(&b64_encode(&vec![7u8; UPLOAD_CHUNK + 1])), None);
+        assert_eq!(b64_decode("not base64!"), None);
+        assert_eq!(b64_decode(&"A".repeat(1_000_000)), None);
+        assert_eq!(b64_decode(""), Some(vec![]));
     }
 
     #[test]

@@ -29,6 +29,12 @@ pub mod talk;
 pub mod voice;
 pub mod store;
 pub mod theme;
+pub mod upload;
+
+/// Where uploaded files wait for a prompt. Wiped when routee starts.
+fn upload_root() -> std::path::PathBuf {
+    crate::config::routee_home().join("phone-uploads")
+}
 
 use crate::engine::{Engine, UiEvent};
 use crate::guard::{command_concern, Guard};
@@ -88,6 +94,8 @@ struct Conn {
     watching: Option<(String, usize)>,
     /// The unfinished reply last sent for it, so it's only resent when it changes.
     live_sent: String,
+    /// What this phone uploaded to send with a prompt.
+    uploads: upload::Uploads,
     /// The text chat with the assistant: a call without audio ([`Lane::Text`]).
     chat: Option<Call>,
     /// When the chat was last used; an idle one is closed (and its warm Claude with it).
@@ -108,6 +116,11 @@ const CHAT_IDLE: Duration = Duration::from_secs(10 * 60);
 const CHAT_CHARS: usize = 4_000;
 
 impl Conn {
+    /// Where the finished uploads among `ids` are kept, by id.
+    fn files_of(&self, ids: &[String]) -> HashMap<String, String> {
+        ids.iter().filter_map(|id| self.uploads.path(id).map(|p| (id.clone(), p.to_string_lossy().into_owned()))).collect()
+    }
+
     /// Sends a message. Speech goes through routee's voice when it has one; stopping cuts it.
     fn post(&mut self, m: Msg) {
         match m {
@@ -288,6 +301,8 @@ pub struct PairingView {
 impl Phone {
     /// Creates the service, hooks it to the engine's events and applies the saved settings.
     pub fn start(engine: Arc<Engine>) -> Arc<Phone> {
+        // Files left from a run that ended with uploads still held.
+        upload::wipe(&upload_root());
         let phone = Arc::new(Phone {
             engine: engine.clone(),
             core: Mutex::new(None),
@@ -556,7 +571,7 @@ impl Phone {
             let mut rt = self.rt.lock().unwrap();
             rt.next_gen += 1;
             let gen = rt.next_gen;
-            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, app: 1, subscribed: false, watching: None, live_sent: String::new(), chat: None, chat_used: Instant::now() };
+            let conn = Conn { gen, tx, mouth, speaking: HashSet::new(), kill: kill.clone(), unlocked: false, seen: HashSet::new(), call: None, app: 1, subscribed: false, watching: None, live_sent: String::new(), uploads: upload::Uploads::new(&upload_root()), chat: None, chat_used: Instant::now() };
             // The same phone reconnecting replaces its old link.
             if let Some(old) = rt.conns.insert(device_id.clone(), conn) {
                 old.kill.notify_one();
@@ -621,7 +636,9 @@ impl Phone {
             let mut rt = self.rt.lock().unwrap();
             if rt.conns.get(&device_id).is_some_and(|c| c.gen == gen) {
                 let had = rt.conns.get(&device_id).and_then(|c| c.call.as_ref().map(|k| k.id.clone()));
-                rt.conns.remove(&device_id);
+                if let Some(mut gone) = rt.conns.remove(&device_id) {
+                    gone.uploads.clear();
+                }
                 had
             } else {
                 None
@@ -829,6 +846,30 @@ impl Phone {
                 let (me, device) = (self.clone(), device_id.to_string());
                 tauri::async_runtime::spawn_blocking(move || me.on_request(&device, m));
             }
+            Msg::UploadStart { req, name, size } => {
+                let reply = self.with_upload(device_id, req, |u| u.start(&name, size).map(|id| Msg::UploadReady { req, id }));
+                self.send(device_id, reply);
+            }
+            Msg::UploadChunk { req, id, data } => {
+                let chunk = routee_phone_core::proto::b64_decode(&data);
+                let reply = self.with_upload(device_id, req, |u| match chunk {
+                    Some(bytes) => u.chunk(&id, &bytes).map(|()| Msg::Pong { n: 0 }),
+                    None => Err("That part of the file was malformed.".into()),
+                });
+                // A part that went in needs no answer.
+                if !matches!(reply, Msg::Pong { .. }) {
+                    self.send(device_id, reply);
+                }
+            }
+            Msg::UploadEnd { req, id } => {
+                let reply = self.with_upload(device_id, req, |u| u.finish(&id).map(|()| Msg::Done { req, ok: true, message: "Ready.".into(), session_id: None }));
+                self.send(device_id, reply);
+            }
+            Msg::UploadDrop { id } => {
+                if let Some(c) = self.rt.lock().unwrap().conns.get_mut(device_id) {
+                    c.uploads.drop_one(&id);
+                }
+            }
             Msg::Changes { req, session_id } => {
                 let desk = RemoteDesk { engine: &self.engine, phone: self };
                 match remote::changes_check(&Msg::Changes { req, session_id: session_id.clone() }, &desk) {
@@ -851,7 +892,7 @@ impl Phone {
                     (c.app, c.unlocked, c.seen.clone())
                 };
                 let desk = RemoteDesk { engine: &self.engine, phone: self };
-                match remote::rewind_check(&m, &remote::Phone { app, unlocked, seen: &seen }, &desk) {
+                match remote::rewind_check(&m, &remote::Phone { app, files: &HashMap::new(), unlocked, seen: &seen }, &desk) {
                     Some(Err(no)) => self.send(device_id, no),
                     Some(Ok(r)) => {
                         let (me, device) = (self.clone(), device_id.to_string());
@@ -876,6 +917,21 @@ impl Phone {
         }
     }
 
+    /// Runs `f` on this phone's uploads, which need it unlocked and not on a call. A refusal
+    /// becomes the `Done` for `req`.
+    fn with_upload(&self, device_id: &str, req: u64, f: impl FnOnce(&mut upload::Uploads) -> Result<Msg, String>) -> Msg {
+        let no = |why: &str| Msg::Done { req, ok: false, message: why.into(), session_id: None };
+        let mut rt = self.rt.lock().unwrap();
+        let Some(c) = rt.conns.get_mut(device_id) else { return no("Not connected.") };
+        if !c.unlocked {
+            return no("Unlock your phone first.");
+        }
+        if c.call.is_some() {
+            return no("Files wait until the call is over.");
+        }
+        f(&mut c.uploads).unwrap_or_else(|why| no(&why))
+    }
+
     /// Acts on one request of the app's and answers it.
     fn on_request(&self, device_id: &str, m: Msg) {
         {
@@ -884,10 +940,17 @@ impl Phone {
                     let rt = self.rt.lock().unwrap();
                     let Some(c) = rt.conns.get(device_id) else { return };
                     let (app, unlocked, seen) = (c.app, c.unlocked, c.seen.clone());
+                    let files = if let Msg::SendPrompt { attachments, .. } = &m { c.files_of(attachments) } else { HashMap::new() };
                     drop(rt);
                     let mut desk = RemoteDesk { engine: &self.engine, phone: self };
-                    remote::handle(&m, &remote::Phone { app, unlocked, seen: &seen }, &mut desk)
+                    remote::handle(&m, &remote::Phone { app, files: &files, unlocked, seen: &seen }, &mut desk)
                 };
+                // The turn deletes what it was sent; the phone forgets it.
+                if let (Msg::SendPrompt { attachments, .. }, Some(Msg::Done { ok: true, .. })) = (&m, &reply) {
+                    if let Some(c) = self.rt.lock().unwrap().conns.get_mut(device_id) {
+                        c.uploads.release(attachments);
+                    }
+                }
                 if let (Msg::SendPrompt { session_id, .. }, Some(Msg::Done { ok: true, .. })) = (&m, &reply) {
                     self.from_phone.lock().unwrap().insert(session_id.clone());
                 }
@@ -2037,7 +2100,8 @@ impl Phone {
     /// Forgets a phone: deletes its secret and closes its open link at once.
     pub fn revoke(&self, id: &str) -> Result<bool, String> {
         let existed = self.core()?.store.revoke(id);
-        if let Some(c) = self.rt.lock().unwrap().conns.remove(id) {
+        if let Some(mut c) = self.rt.lock().unwrap().conns.remove(id) {
+            c.uploads.clear();
             c.kill.notify_one();
         }
         self.emit();
@@ -2193,9 +2257,9 @@ impl remote::Desk for RemoteDesk<'_> {
         self.engine.new_session(cwd.to_string()).map(|s| s.id).map_err(|e| e.to_string())
     }
 
-    fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<crate::router::Effort>) -> Result<(), String> {
+    fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<crate::router::Effort>, files: &[String]) -> Result<(), String> {
         // The mode is already the engine's; EngineTalk maps only "default".
-        let opts = crate::engine::SendOpts { pin: model.map(String::from), effort, ..Default::default() };
+        let opts = crate::engine::SendOpts { pin: model.map(String::from), effort, attachments: files.to_vec() };
         EngineTalk(self.engine).start_turn(session_id, text, mode, opts)
     }
 
@@ -2272,12 +2336,17 @@ impl EngineTalk<'_> {
             return Err("that chat is already running".into());
         }
         let engine = self.0.clone();
+        let files = opts.attachments.clone();
         let (sid, prompt, mode) = (session_id.to_string(), prompt.to_string(), mode.to_string());
         // As the session view sends it: a failure that stops the turn starting is reported as
         // an error notice, which the call then says.
         spawn(async move {
             if let Err(er) = engine.clone().send(sid.clone(), prompt, talk::engine_mode(&mode).to_string(), opts).await {
                 engine.emit(UiEvent::Entry { session_id: sid, entry: Entry::Notice { level: "err".into(), text: er.to_string() } });
+            }
+            // Uploaded files are for this turn only.
+            for f in files {
+                let _ = std::fs::remove_file(f);
             }
         });
         Ok(())
