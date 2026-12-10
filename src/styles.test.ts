@@ -35,7 +35,8 @@ test("no raw close-red or scrim colours outside :root", () => {
 });
 
 test("transition durations come from tokens", () => {
-  const bad = [...rest.matchAll(/transition:\s*([^;}]+)/g)].map((m) => m[1]).filter((v) => /\b\d+ms\b/.test(v));
+  // The reduced-motion override (`!important`) is the one place a literal is wanted.
+  const bad = [...rest.matchAll(/transition(?:-duration)?:\s*([^;}]+)/g)].map((m) => m[1]).filter((v) => /\b\d+ms\b/.test(v) && !v.includes("!important"));
   assert.deepEqual(bad, []);
 });
 

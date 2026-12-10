@@ -241,7 +241,7 @@ dialog {
   transition: opacity var(--dur-long) var(--ease-out), transform var(--dur-long) var(--ease-out);
 }
 .toast.entering { opacity: 0; transform: translateY(8px); }
-.toast.leaving { opacity: 0; transform: translateY(8px); transition-duration: 200ms; }
+.toast.leaving { opacity: 0; transform: translateY(8px); transition-duration: var(--dur-med); }
 
 
 /* ---------- shell ---------- */
