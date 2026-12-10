@@ -5,7 +5,6 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.roundToInt
-import routee.phone.logic.inkOn
 import routee.phone.logic.luminance
 import uniffi.routee_phone.Message
 
@@ -40,10 +39,6 @@ object Palette {
 
     /** Quiet fills (secondary buttons, fields): the foreground at 10% over the background. */
     val fill: Int get() = blend(bg, fg, 0.10f)
-    /** Text on an accent-coloured surface: black or white, whichever has more contrast (as on the desktop). */
-    val onAccent: Int get() = on(accent)
-    /** Black or white, whichever reads better on [fill]. */
-    fun on(fill: Int): Int = inkOn(fill)
     /** True for light themes such as paper, where off switches get an outline to stay visible. */
     val light: Boolean get() = luminance(bg) > 0.4
 

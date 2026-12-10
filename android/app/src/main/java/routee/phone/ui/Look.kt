@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 import routee.phone.Palette
+import routee.phone.logic.Inks
+import routee.phone.logic.inks
 
 /** The desktop's colours ([Palette]), for Compose. */
 data class Colors(
@@ -42,10 +44,10 @@ data class Colors(
     val onErr: Color,
 )
 
-private fun colors() = Colors(
+private fun colors(ink: Inks = inks(Palette.accent, Palette.ok, Palette.err)) = Colors(
     Color(Palette.bg), Color(Palette.surface), Color(Palette.border), Color(Palette.fg), Color(Palette.dim),
-    Color(Palette.accent), Color(Palette.onAccent), Color(Palette.ok), Color(Palette.warn), Color(Palette.err), Color(Palette.fill),
-    Color(Palette.on(Palette.ok)), Color(Palette.on(Palette.err)),
+    Color(Palette.accent), Color(ink.accent), Color(Palette.ok), Color(Palette.warn), Color(Palette.err), Color(Palette.fill),
+    Color(ink.ok), Color(ink.err),
 )
 
 val LocalColors = staticCompositionLocalOf { colors() }

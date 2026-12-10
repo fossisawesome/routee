@@ -3,6 +3,11 @@ package routee.phone.logic
 /** Black or white, whichever reads better on [fill]. */
 fun inkOn(fill: Int): Int = if (luminance(fill) > 0.179) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
 
+/** The text colour on each kind of filled button. */
+data class Inks(val accent: Int, val ok: Int, val err: Int)
+
+fun inks(accent: Int, ok: Int, err: Int) = Inks(inkOn(accent), inkOn(ok), inkOn(err))
+
 /** WCAG relative luminance. */
 fun luminance(c: Int): Double {
     fun ch(shift: Int): Double {
