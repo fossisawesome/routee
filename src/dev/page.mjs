@@ -1,5 +1,5 @@
-// Draws a real component into a plain tree, for tests. Components that use `bind:` (other than
-// `bind:this`), transitions or `{@html}` can't be drawn this way.
+// Draws a real component into a plain tree, for tests. `bind:value` only goes one way, `{@html}` is
+// text, and moves aren't animated. Transitions and other `bind:`s can't be drawn.
 const { createRenderer } = await import("svelte/renderer");
 import "./runes.mjs";
 
@@ -19,6 +19,16 @@ class Node extends EventTarget {
   }
   focus() { document.activeElement = this; }
   click() { this.dispatchEvent(new Event("click")); }
+  querySelector() { return null; }
+  contains(n) { return n === this || this.children.some((c) => c.contains(n)); }
+  /** Sends an event up from here, as the browser does. True when nothing stopped it. */
+  fire(type, props = {}) {
+    const e = Object.assign(new Event(type, { cancelable: true }), props);
+    let up = true;
+    e.stopPropagation = () => { up = false; };
+    for (let n = this; n && up; n = n.parent) n.dispatchEvent(e);
+    return up;
+  }
   /** The elements with this name, at any depth. */
   all(name) {
     return this.children.flatMap((c) => [...(c.type === "element" && c.text === name ? [c] : []), ...c.all(name)]);

@@ -39,7 +39,9 @@ registerHooks({
     }
     if (url.endsWith(".svelte?real")) {
       const file = fileURLToPath(url.split("?")[0]);
-      const { js } = compile(readFileSync(file, "utf8"), { filename: file, generate: "client", css: "external", experimental: { customRenderer: new URL("page.mjs", import.meta.url).href } });
+      // The few things a tree without a browser can't do, left out.
+      const source = readFileSync(file, "utf8").replaceAll("{@html ", "{").replaceAll(" bind:value=", " value=").replace(/ animate:\w+=\{[^}]*\}/g, "");
+      const { js } = compile(source, { filename: file, generate: "client", css: "external", experimental: { customRenderer: new URL("page.mjs", import.meta.url).href } });
       return { format: "module", source: js.code, shortCircuit: true };
     }
     if (url.endsWith(".svelte")) {
