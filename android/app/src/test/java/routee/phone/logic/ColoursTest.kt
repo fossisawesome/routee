@@ -14,4 +14,12 @@ class ColoursTest {
         // paper
         assertEquals(white, inkOn(0xFF9A5200.toInt()))
     }
+
+    @Test
+    fun textOnAGreenOrRedButtonIsReadable() {
+        // ember's and mono's
+        for (fill in listOf(0xFF7EC27E, 0xFFE06C6C, 0xFFE6E6E6, 0xFFFFFFFF)) assertEquals(black, inkOn(fill.toInt()))
+        // paper's
+        for (fill in listOf(0xFF2F7A35, 0xFFB3261E)) assertEquals(white, inkOn(fill.toInt()))
+    }
 }
