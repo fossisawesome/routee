@@ -139,3 +139,12 @@ test("no new folder is made while a turn runs, since the chat couldn't move to i
   await settle();
   assert.deepEqual(called("new_scratch_folder"), []);
 });
+
+test("leaving a chat doesn't write its draft again, since another window may have changed it", async () => {
+  await view.open("a");
+  type("typed here");
+  localStorage.setItem("routee.draft.a", JSON.stringify({ text: "typed in the other window", attachments: [] }));
+  await view.open("b");
+  assert.equal(draft("a"), "typed in the other window");
+  assert.equal(view.input.value, "");
+});
