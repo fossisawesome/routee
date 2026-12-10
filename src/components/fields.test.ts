@@ -45,6 +45,22 @@ function type(input: any, text: string) {
   input.dispatchEvent(new Event("input"));
 }
 
+test("a field shows a change made elsewhere", async () => {
+  const { root, flush } = await draw("components/Field.svelte", cooldown);
+  const [input] = root.all("input");
+  assert.equal(input.value, "10");
+  changedElsewhere({ ...saved, failover: { cooldown_minutes: 30 } }, flush);
+  assert.equal(input.value, "30");
+});
+
+test("a change made elsewhere doesn't replace what is being typed", async () => {
+  const { root, flush } = await draw("components/Field.svelte", cooldown);
+  const [input] = root.all("input");
+  type(input, "45");
+  changedElsewhere({ ...saved, failover: { cooldown_minutes: 30 } }, flush);
+  assert.equal(input.value, "45");
+});
+
 test("a number whose save failed stays as it was typed", async () => {
   backend({ save_config: () => { throw "disk full"; } });
   const { root } = await draw("components/Field.svelte", cooldown);
