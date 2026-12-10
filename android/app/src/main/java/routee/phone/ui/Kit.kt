@@ -206,7 +206,10 @@ fun Pill(label: String, modifier: Modifier = Modifier, kind: Kind = Kind.QUIET, 
         modifier
             .press(source)
             .clip(CircleShape)
-            .background(background)
+            .then(
+                if (LocalGlass.current != null && (kind == Kind.QUIET || kind == Kind.DANGER)) Modifier.surface(100.dp, c.surface, null)
+                else Modifier.background(background),
+            )
             .clickable(source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
             .heightIn(min = 48.dp)
             .padding(horizontal = 18.dp, vertical = Space.s3),
@@ -221,9 +224,13 @@ fun Pill(label: String, modifier: Modifier = Modifier, kind: Kind = Kind.QUIET, 
 /** A quiet box with a hairline border. */
 @Composable
 fun Panel(modifier: Modifier = Modifier, edge: Color = LocalColors.current.border, content: @Composable () -> Unit) {
+    val c = LocalColors.current
     val shape = RoundedCornerShape(18.dp)
     Column(
-        modifier.fillMaxWidth().clip(shape).background(LocalColors.current.surface).border(1.dp, edge, shape).padding(14.dp),
+        modifier.fillMaxWidth().surface(18.dp, c.surface, edge)
+            // Glass has no hairline, but a warning edge must still show.
+            .then(if (LocalGlass.current != null && edge != c.border) Modifier.border(1.dp, edge, shape) else Modifier)
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(Space.s2),
     ) { content() }
 }

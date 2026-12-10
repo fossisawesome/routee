@@ -64,7 +64,7 @@ fun RouteeTheme(content: @Composable () -> Unit) {
         LocalIndication provides PressShade(c.fg.copy(alpha = 0.08f)),
         LocalTextSelectionColors provides TextSelectionColors(c.accent, c.accent.copy(alpha = 0.35f)),
     ) {
-        Box(Modifier.fillMaxSize().background(c.bg)) { content() }
+        Box(Modifier.fillMaxSize().background(c.bg)) { GlassRoot(content) }
     }
 }
 

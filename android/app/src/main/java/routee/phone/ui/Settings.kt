@@ -1,5 +1,8 @@
 package routee.phone.ui
 
+import routee.phone.UiStyle
+import routee.phone.logic.Look
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -78,6 +81,15 @@ fun ColumnScope.SettingsScreen(saved: SecureStore.Saved, state: UiState, host: H
             Fact("Notifications", if (host.notifications) "Allowed" else "Off: routee can't tell you when a chat needs you")
             if (!host.notifications) Pill("Allow", Modifier.fillMaxWidth(), Kind.SOLID) { host.allow() }
             Pill("Android settings for routee", Modifier.fillMaxWidth()) { host.appSettings() }
+        }
+        Section("Interface") {
+            val look = UiStyle.look
+            val context = LocalContext.current
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.s2)) {
+                Pill("Routee", Modifier.weight(1f), if (look == Look.ROUTEE) Kind.SOLID else Kind.QUIET) { UiStyle.set(context, Look.ROUTEE) }
+                Pill("Glass", Modifier.weight(1f), if (look == Look.GLASS) Kind.SOLID else Kind.QUIET) { UiStyle.set(context, Look.GLASS) }
+            }
+            Text("Glass bends and blurs what is behind it. Needs Android 13 for the full effect.", color = c.dim, fontSize = 14.sp)
         }
         Section("This phone") {
             Fact("Name", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim())

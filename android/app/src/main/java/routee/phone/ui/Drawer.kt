@@ -85,7 +85,7 @@ fun PushDrawer(state: DrawerHandle, drawer: @Composable () -> Unit, content: @Co
     }
 
     Box(
-        Modifier.fillMaxSize().background(c.surface).draggable(
+        Modifier.fillMaxSize().then(if (LocalGlass.current == null) Modifier.background(c.surface) else Modifier).draggable(
             drag,
             Orientation.Horizontal,
             onDragStarted = { focus.clearFocus() },
@@ -113,7 +113,7 @@ fun PushDrawer(state: DrawerHandle, drawer: @Composable () -> Unit, content: @Co
                 shape = RoundedCornerShape(28.dp.toPx() * p.coerceIn(0f, 1f))
                 clip = p > 0f
                 shadowElevation = 24.dp.toPx() * p.coerceIn(0f, 1f)
-            }.background(c.bg),
+            }.then(if (LocalGlass.current == null) Modifier.background(c.bg) else Modifier),
         ) {
             // Behind an open drawer, the screen reader has nothing to find here.
             Box(Modifier.fillMaxSize().then(if (state.isOpen) Modifier.clearAndSetSemantics {} else Modifier)) { content() }
