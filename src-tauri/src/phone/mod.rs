@@ -11,6 +11,7 @@
 //! - **Notifications.** The service watches the engine's events (approvals, turns ending, clarify
 //!   questions) and sends the app a notification when you're away.
 
+pub mod artifact;
 pub mod idle;
 pub mod net;
 pub mod remote;
@@ -575,6 +576,25 @@ impl Phone {
             Msg::UploadDrop { id } => {
                 if let Some(c) = self.rt.lock().unwrap().conns.get_mut(device_id) {
                     c.uploads.drop_one(&id);
+                }
+            }
+            Msg::Artifacts { req, session_id } => {
+                let reply = match self.engine.session(&session_id) {
+                    Ok(s) if !s.chat => artifact::list_msg(req, &session_id, &s.entries),
+                    _ => artifact::gone_list(req, &session_id),
+                };
+                self.send(device_id, reply);
+            }
+            Msg::ArtifactGet { req, session_id, id } => {
+                let msgs = match self.engine.session(&session_id) {
+                    Ok(s) if !s.chat => {
+                        let trusted = self.engine.session_trusted(&session_id);
+                        artifact::get_msgs(req, &s.entries, &id, trusted, |p| crate::artifacts::read_file(&s.cwd, p))
+                    }
+                    _ => artifact::gone_head(req),
+                };
+                for m in msgs {
+                    self.send(device_id, m);
                 }
             }
             Msg::Changes { req, session_id } => {

@@ -17,6 +17,9 @@ import routee.phone.logic.dropsWhenRemoved
 import routee.phone.logic.newlyReturned
 import routee.phone.logic.parts
 import routee.phone.logic.reasks
+import routee.phone.logic.ARTIFACT_MAX_PARTS
+import routee.phone.logic.ArtifactParts
+import routee.phone.logic.artifactTrouble
 import routee.phone.logic.refusal
 import uniffi.routee_phone.visibleText
 import java.util.concurrent.ConcurrentHashMap
@@ -30,6 +33,12 @@ data class OpenStep(val n: ULong, val id: String, val title: String, val detail:
 
 /** The folder's changes being looked at; [result] is null until routee answers. */
 data class ChangesView(val sessionId: String, val result: Message.ChangesResult?)
+
+/** The pages and documents of a chat being looked at: the list, and the one opened from it. */
+data class ArtifactsView(val sessionId: String, val list: Message.ArtifactList?, val open: OpenArtifact?)
+
+/** An artifact on screen. [text] is null while it arrives; [trouble] says why it can't be shown. */
+data class OpenArtifact(val name: String, val kind: String, val trusted: Boolean, val trouble: String?, val text: String?)
 
 enum class FileState { READING, SENDING, READY, FAILED }
 
@@ -124,6 +133,12 @@ object Phone : LinkListener {
     var changes: ChangesView? = null
         private set
     private var changesReq = 0UL
+    /** The watched chat's pages and documents, while their sheet is on screen. */
+    var artifacts: ArtifactsView? = null
+        private set
+    private var artifactsReq = 0UL
+    private var artifactReq = 0UL
+    private var arriving: ArtifactParts? = null
     /** Files waiting for a prompt. Changed on the main thread only. */
     @Volatile var attachments: List<Attachment> = emptyList()
         private set
@@ -284,6 +299,9 @@ object Phone : LinkListener {
             is Message.Found -> if (m.req == searchReq) found = m.ids
             is Message.Checkpoints -> if (m.sessionId == watching) checkpoints = m.entries.toSet()
             is Message.ChangesResult -> if (m.req == changesReq) changes = changes?.copy(result = m)
+            is Message.ArtifactList -> if (m.req == artifactsReq) artifacts = artifacts?.copy(list = m)
+            is Message.ArtifactHead -> if (m.req == artifactReq) onArtifactHead(m)
+            is Message.ArtifactPart -> if (m.req == artifactReq) onArtifactPart(m)
             is Message.UploadReady -> replies[m.req]?.offer(m)
             is Message.StepDetail -> step?.takeIf { m.sessionId == watching && m.n == it.n }?.let {
                 val detail = m.copy(input = visibleText(m.input, false), diff = visibleText(m.diff, false), output = visibleText(m.output, false))
@@ -304,7 +322,7 @@ object Phone : LinkListener {
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
             is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Hello,
             is Message.Older, is Message.Rename, is Message.Delete, is Message.Step, is Message.Mark, is Message.Search,
-            is Message.Unqueue, is Message.Side, is Message.Changes, is Message.Rewind, is Message.UploadStart,
+            is Message.Unqueue, is Message.Side, is Message.Changes, is Message.Artifacts, is Message.ArtifactGet, is Message.Rewind, is Message.UploadStart,
             is Message.UploadChunk, is Message.UploadEnd, is Message.UploadDrop -> {}
         }
         changed()
@@ -326,6 +344,7 @@ object Phone : LinkListener {
         step = null
         checkpoints = emptySet()
         changes = null
+        dropArtifacts()
         resetQueue()
         transcript.clear()
         live = ""
@@ -410,6 +429,7 @@ object Phone : LinkListener {
         step = null
         checkpoints = emptySet()
         changes = null
+        dropArtifacts()
         attachments = emptyList()
         resetQueue()
         pc = 0
@@ -454,6 +474,76 @@ object Phone : LinkListener {
         changes = ChangesView(sessionId, null)
         send(Message.Changes(changesReq, sessionId))
         changed()
+    }
+
+    // ---------- artifacts (routee level 5) ----------
+
+    /** Whether routee shows a chat's pages and documents. */
+    val artifactsOk get() = pc >= 5
+
+    fun openArtifacts(sessionId: String) {
+        if (link == null || !artifactsOk) return
+        artifactsReq = nextReq++
+        artifactReq = 0UL
+        arriving = null
+        artifacts = ArtifactsView(sessionId, null, null)
+        send(Message.Artifacts(artifactsReq, sessionId))
+        changed()
+    }
+
+    fun closeArtifacts() {
+        dropArtifacts()
+        changed()
+    }
+
+    /** Asks for the artifact [id] of the list on screen. */
+    fun openArtifact(id: String, name: String, kind: String) {
+        val view = artifacts ?: return
+        artifactReq = nextReq++
+        arriving = null
+        artifacts = view.copy(open = OpenArtifact(name, kind, false, null, null))
+        send(Message.ArtifactGet(artifactReq, view.sessionId, id))
+        changed()
+    }
+
+    /** Back from one artifact to the list. */
+    fun closeArtifact() {
+        artifactReq = 0UL
+        arriving = null
+        artifacts = artifacts?.copy(open = null)
+        changed()
+    }
+
+    private fun dropArtifacts() {
+        artifacts = null
+        artifactsReq = 0UL
+        artifactReq = 0UL
+        arriving = null
+    }
+
+    private fun onArtifactHead(m: Message.ArtifactHead) {
+        val open = artifacts?.open ?: return
+        arriving = null
+        val trouble = when {
+            m.state != "ok" -> artifactTrouble(m.state, m.message)
+            m.parts.toInt() > ARTIFACT_MAX_PARTS -> artifactTrouble("too_big", "")
+            else -> null
+        }
+        val shown = open.copy(name = m.name.ifBlank { open.name }, kind = m.kind.ifBlank { open.kind }, trusted = m.trusted, trouble = trouble)
+        if (trouble == null && m.parts > 0u) arriving = ArtifactParts(m.parts.toInt())
+        artifacts = artifacts?.copy(open = if (trouble == null && m.parts == 0u) shown.copy(text = "") else shown)
+    }
+
+    private fun onArtifactPart(m: Message.ArtifactPart) {
+        val parts = arriving ?: return
+        val open = artifacts?.open ?: return
+        if (!parts.add(m.part.toInt(), m.data)) {
+            arriving = null
+            artifacts = artifacts?.copy(open = open.copy(trouble = "routee sent this in a way the app couldn't read."))
+        } else if (parts.complete) {
+            arriving = null
+            artifacts = artifacts?.copy(open = open.copy(text = parts.text()))
+        }
     }
 
     fun closeChanges() {

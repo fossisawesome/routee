@@ -215,6 +215,14 @@ pub struct ChangeInfo {
     pub diff: String,
 }
 
+/// `proto::ArtifactItem`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ArtifactInfo {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+}
+
 /// `proto::ModelItem`.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ModelInfo {
@@ -292,6 +300,11 @@ pub enum Message {
     Queue { session_id: String, items: Vec<String>, returned: Vec<String> },
     Unqueue { req: u64, session_id: String, index: u32 },
     Side { req: u64, session_id: String, open: bool },
+    Artifacts { req: u64, session_id: String },
+    ArtifactList { req: u64, session_id: String, state: String, items: Vec<ArtifactInfo> },
+    ArtifactGet { req: u64, session_id: String, id: String },
+    ArtifactHead { req: u64, state: String, message: String, kind: String, name: String, parts: u32, trusted: bool },
+    ArtifactPart { req: u64, part: u32, data: String },
     Changes { req: u64, session_id: String },
     ChangesResult { req: u64, session_id: String, state: String, message: String, base: String, files: Vec<ChangeInfo>, more: u32 },
     UploadStart { req: u64, name: String, size: u64 },
@@ -392,6 +405,16 @@ impl From<Msg> for Message {
             Msg::Queue { session_id, items, returned } => Message::Queue { session_id, items, returned },
             Msg::Unqueue { req, session_id, index } => Message::Unqueue { req, session_id, index },
             Msg::Side { req, session_id, open } => Message::Side { req, session_id, open },
+            Msg::Artifacts { req, session_id } => Message::Artifacts { req, session_id },
+            Msg::ArtifactList { req, session_id, state, items } => Message::ArtifactList {
+                req,
+                session_id,
+                state,
+                items: items.into_iter().map(|i| ArtifactInfo { id: i.id, kind: i.kind, name: i.name }).collect(),
+            },
+            Msg::ArtifactGet { req, session_id, id } => Message::ArtifactGet { req, session_id, id },
+            Msg::ArtifactHead { req, state, message, kind, name, parts, trusted } => Message::ArtifactHead { req, state, message, kind, name, parts, trusted },
+            Msg::ArtifactPart { req, part, data } => Message::ArtifactPart { req, part, data },
             Msg::Changes { req, session_id } => Message::Changes { req, session_id },
             Msg::ChangesResult { req, session_id, state, message, base, files, more } => Message::ChangesResult {
                 req,
@@ -487,6 +510,16 @@ impl TryFrom<Message> for Msg {
             Message::Queue { session_id, items, returned } => Msg::Queue { session_id, items, returned },
             Message::Unqueue { req, session_id, index } => Msg::Unqueue { req, session_id, index },
             Message::Side { req, session_id, open } => Msg::Side { req, session_id, open },
+            Message::Artifacts { req, session_id } => Msg::Artifacts { req, session_id },
+            Message::ArtifactList { req, session_id, state, items } => Msg::ArtifactList {
+                req,
+                session_id,
+                state,
+                items: items.into_iter().map(|i| proto::ArtifactItem { id: i.id, kind: i.kind, name: i.name }).collect(),
+            },
+            Message::ArtifactGet { req, session_id, id } => Msg::ArtifactGet { req, session_id, id },
+            Message::ArtifactHead { req, state, message, kind, name, parts, trusted } => Msg::ArtifactHead { req, state, message, kind, name, parts, trusted },
+            Message::ArtifactPart { req, part, data } => Msg::ArtifactPart { req, part, data },
             Message::Changes { req, session_id } => Msg::Changes { req, session_id },
             Message::ChangesResult { req, session_id, state, message, base, files, more } => Msg::ChangesResult {
                 req,

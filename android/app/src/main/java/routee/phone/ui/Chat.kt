@@ -132,6 +132,9 @@ fun ColumnScope.ChatScreen(state: UiState, host: Host, menu: () -> Unit) {
             left = { IconTap(Icons.menu, "Chats", onClick = menu) },
             right = {
                 Row {
+                    if (id != null && state.artifactsOk && session != null) {
+                        IconTap(Icons.file, "Pages and documents") { Phone.openArtifacts(id) }
+                    }
                     if (id != null && state.files && session != null) {
                         IconTap(Icons.changes, "What changed in the folder") { Phone.openChanges(id) }
                     }
@@ -251,6 +254,7 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
         }
         StepSheet(state.step, busy)
         ChangesSheet(state.changes)
+        ArtifactsSheet(state.artifacts)
         RewindSheet(
             held != null, shown?.text ?: "", shown?.n?.let { it in state.checkpoints } == true,
             rewindBlock(state.connected, state.unlocked, busy),

@@ -103,6 +103,20 @@ pub struct PendingItem {
     pub flags: Vec<Flag>,
 }
 
+/// A page or document of a chat the app can open: a long HTML or SVG block of a reply, or an
+/// `.html`, `.svg` or `.md` file the agent wrote.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactItem {
+    /// What to ask for it with in [`Msg::ArtifactGet`]. Not a path: routee works the file out.
+    pub id: String,
+    /// "html", "svg" or "md".
+    pub kind: String,
+    pub name: String,
+}
+
+/// Most artifacts one [`Msg::ArtifactList`] names, newest first.
+pub const ARTIFACT_LIST: usize = 50;
+
 /// Most bytes of a file in one [`Msg::UploadChunk`]: about 64 KiB as base64, well under a frame.
 pub const UPLOAD_CHUNK: usize = 48 * 1024;
 
@@ -219,6 +233,18 @@ pub enum Msg {
     /// phone → routee: open the read-only side chat of a chat (the answer names it), or clear it.
     /// Needs the phone unlocked.
     Side { req: u64, session_id: String, open: bool },
+    /// phone → routee: the pages and documents of a chat. Read only; needs an app that says 5.
+    Artifacts { req: u64, session_id: String },
+    /// routee → phone: the answer, newest first. `state`: "ok" or "gone".
+    ArtifactList { req: u64, session_id: String, state: String, items: Vec<ArtifactItem> },
+    /// phone → routee: one of them, by the id [`Msg::ArtifactList`] gave.
+    ArtifactGet { req: u64, session_id: String, id: String },
+    /// routee → phone: what comes next. `state`: "ok", "gone", "outside", "too_big" or "error"
+    /// (then `message` says why). On "ok", `parts` [`Msg::ArtifactPart`]s of the same `req` follow in
+    /// order. `trusted`: false when the chat's folder isn't trusted, so the app shows the code only.
+    ArtifactHead { req: u64, state: String, message: String, kind: String, name: String, parts: u32, trusted: bool },
+    /// routee → phone: the next bytes of the artifact (at most [`UPLOAD_CHUNK`]), base64.
+    ArtifactPart { req: u64, part: u32, data: String },
     /// phone → routee: what differs from the remote in a chat's folder. Read only, and only
     /// where the desktop would look (a trusted folder).
     Changes { req: u64, session_id: String },
@@ -351,6 +377,11 @@ mod tests {
             Msg::UploadChunk { req: 1, id: "ab".into(), data: b64_encode(b"hi") },
             Msg::UploadEnd { req: 1, id: "ab".into() },
             Msg::UploadDrop { id: "ab".into() },
+            Msg::Artifacts { req: 3, session_id: "s".into() },
+            Msg::ArtifactList { req: 3, session_id: "s".into(), state: "ok".into(), items: vec![ArtifactItem { id: "4:0".into(), kind: "html".into(), name: "Page".into() }] },
+            Msg::ArtifactGet { req: 4, session_id: "s".into(), id: "4:0".into() },
+            Msg::ArtifactHead { req: 4, state: "ok".into(), message: String::new(), kind: "html".into(), name: "Page".into(), parts: 2, trusted: true },
+            Msg::ArtifactPart { req: 4, part: 1, data: b64_encode(b"<p>") },
             Msg::Changes { req: 2, session_id: "s".into() },
             Msg::ChangesResult { req: 2, session_id: "s".into(), state: "ok".into(), message: String::new(), base: "origin/main".into(), files: vec![ChangeItem { path: "a".into(), kind: "new".into(), add: 1, del: 0, note: String::new(), diff: "+ x".into() }], more: 0 },
             Msg::Rewind { req: 1, session_id: "s".into(), entry: 2, ts: 99, conversation: true, code: false },

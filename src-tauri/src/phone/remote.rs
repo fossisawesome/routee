@@ -103,8 +103,8 @@ pub trait Desk {
 }
 
 /// What this routee understands of the app's messages, told to it in `Catalog`: 3 adds
-/// queueing, pinning, searching and side chats; 4 adds rewind, changes and attachments.
-pub const PC_LEVEL: u32 = 4;
+/// queueing, pinning, searching and side chats; 4 adds rewind, changes and attachments; 5 adds artifacts.
+pub const PC_LEVEL: u32 = 5;
 
 /// A rewind the phone may ask the engine for.
 #[derive(Debug, PartialEq, Eq)]

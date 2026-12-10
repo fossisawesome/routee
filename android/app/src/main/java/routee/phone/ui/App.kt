@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import routee.phone.Notifier
 import routee.phone.OpenStep
 import routee.phone.Attachment
+import routee.phone.ArtifactsView
 import routee.phone.ChangesView
 import routee.phone.Phone
 import routee.phone.SecureStore
@@ -105,6 +106,9 @@ data class UiState(
     val attachments: List<Attachment>,
     val checkpoints: Set<ULong>,
     val changes: ChangesView?,
+    /** routee shows a chat's pages and documents. */
+    val artifactsOk: Boolean,
+    val artifacts: ArtifactsView?,
     val done: Message.Done?,
 )
 
@@ -113,7 +117,7 @@ private fun snapshot() = UiState(
     Phone.sessions, Phone.folders, Phone.pending, Phone.pendingSeen.toSet(), Phone.models, Phone.watching,
     Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.step,
     Phone.drives, Phone.commands, Phone.queue, Phone.returned, Phone.found, Phone.foundFor,
-    Phone.files, Phone.attachments, Phone.checkpoints, Phone.changes, Phone.lastDone,
+    Phone.files, Phone.attachments, Phone.checkpoints, Phone.changes, Phone.artifactsOk, Phone.artifacts, Phone.lastDone,
 )
 
 @Composable
