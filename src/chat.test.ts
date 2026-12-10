@@ -131,3 +131,11 @@ test("a new folder goes to the chat it was asked for in, not the one open when i
   assert.deepEqual(called("set_session_cwd"), [{ id: "a", cwd: "C:/scratch/1" }]);
   assert.equal(view.current.id, "b");
 });
+
+test("no new folder is made while a turn runs, since the chat couldn't move to it", async () => {
+  backend({ is_busy: () => true, new_scratch_folder: () => "C:/scratch/1" });
+  await view.open("a");
+  view.folderSource.scratch();
+  await settle();
+  assert.deepEqual(called("new_scratch_folder"), []);
+});
