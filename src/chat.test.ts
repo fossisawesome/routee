@@ -162,3 +162,10 @@ test("what was typed with no chat open is still there after a restart", () => {
   const again: any = new SessionView(() => {}, () => {});
   assert.equal(again.input.value, "half typed");
 });
+
+test("deleting a chat that isn't open gives the prompt box the focus back", async () => {
+  await view.open("a");
+  (document as any).activeElement = null;
+  await view.remove("b");
+  assert.equal(document.activeElement, view.input);
+});
