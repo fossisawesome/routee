@@ -1,5 +1,6 @@
 import type { Theme } from "./api";
 import { derived } from "./colour";
+import { setWindowIcon } from "./appicon";
 
 const KEYS: (keyof Theme)[] = ["bg", "panel", "border", "fg", "dim", "accent", "accent2", "ok", "warn", "err", "surface", "font", "mono", "display"];
 
@@ -10,6 +11,7 @@ export function applyTheme(t: Theme | undefined) {
   for (const k of KEYS) root.setProperty(`--${k}`, String(t[k]));
   for (const [k, v] of Object.entries(derived(t))) root.setProperty(k, v);
   document.documentElement.style.colorScheme = isLight(t.bg) ? "light" : "dark";
+  void setWindowIcon(t);
 }
 
 function isLight(hex: string) {

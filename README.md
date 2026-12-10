@@ -178,7 +178,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   the phone when a chat finishes, fails, asks a question or needs approval. It works over your LAN,
   a mesh VPN such as Tailscale, or a relay you host yourself (for 5G, or a PC in a VM), always on an
   end-to-end post-quantum TLS link. The app is in `android/`.
-- **Themes.** Six built in: nothing (the default), ember, glacier, moss, paper and mono. Custom themes
+- **Themes.** Five palettes, each in a dark and a light version: wisteria (the default), caput-mortuum, baker-miller, eigengrau and yinmn. Ember, glacier, moss, paper and mono are built in too. The app icon takes the palette's colours. Custom themes
   go in `~/.routee/themes/<name>.toml` and reload when you save the file. Keys: `bg`, `panel`,
   `surface`, `border`, `fg`, `dim`, `accent`, `accent2`, `ok`, `warn`, `err`, `font`, `mono`,
   `display`; any you leave out come from a default. A paired phone follows the desktop's theme; an

@@ -10,30 +10,30 @@ import uniffi.routee_phone.Message
 /**
  * The app's colours and type. routee sends its desktop theme when the phone connects and
  * whenever it changes ([Message.Theme]); the last one is kept, so the app opens in it. Until a
- * PC has sent one (or when unpaired) it's the "nothing" theme: black, white and one red.
+ * PC has sent one (or when unpaired) it's the "wisteria" theme.
  */
 object Palette {
-    var name = "nothing"
+    var name = "wisteria"
         private set
-    var bg = 0xFF000000.toInt()
+    var bg = 0xFF081A15.toInt()
         private set
-    var surface = 0xFF111111.toInt()
+    var surface = 0xFF102A22.toInt()
         private set
-    var border = 0xFF222222.toInt()
+    var border = 0xFF1F4036.toInt()
         private set
-    var fg = 0xFFF2F2F2.toInt()
+    var fg = 0xFFE6EDE4.toInt()
         private set
-    var dim = 0xFF8C8C8C.toInt()
+    var dim = 0xFF8FA89C.toInt()
         private set
-    var accent = 0xFFD71921.toInt()
+    var accent = 0xFFC9A7F0.toInt()
         private set
-    var accent2 = 0xFFFFFFFF.toInt()
+    var accent2 = 0xFFF3E9FF.toInt()
         private set
-    var ok = 0xFF4CAF50.toInt()
+    var ok = 0xFF6FCB8E.toInt()
         private set
-    var warn = 0xFFE0A100.toInt()
+    var warn = 0xFFE8B84F.toInt()
         private set
-    var err = 0xFFD71921.toInt()
+    var err = 0xFFF27D72.toInt()
         private set
 
     /** Quiet fills (secondary buttons, fields): the foreground at 10% over the background. */
@@ -69,14 +69,15 @@ object Palette {
             .putString("fg", hex(fg)).putString("dim", hex(dim)).putString("accent", hex(accent)).putString("accent2", hex(accent2))
             .putString("ok", hex(ok)).putString("warn", hex(warn)).putString("err", hex(err))
             .apply()
+        AppIcon.sync(ctx, name)
         val tell = Runnable { listeners.forEach { it() } }
         if (Looper.myLooper() == Looper.getMainLooper()) tell.run() else main.post(tell)
     }
 
-    /** Back to "nothing" (the phone was unpaired): forgets the saved theme and tells the screens. */
+    /** Back to "wisteria" (the phone was unpaired): forgets the saved theme and tells the screens. */
     fun reset(ctx: Context) {
-        apply(Message.Theme("nothing", "#000000", "#111111", "#222222", "#f2f2f2", "#8c8c8c", "#d71921", "#ffffff", "#4caf50", "#e0a100", "#d71921"), ctx)
-        // apply() saved it; an empty store means "nothing" too, and reads as unpaired.
+        apply(Message.Theme("wisteria", "#081a15", "#102a22", "#1f4036", "#e6ede4", "#8fa89c", "#c9a7f0", "#f3e9ff", "#6fcb8e", "#e8b84f", "#f27d72"), ctx)
+        // apply() saved it; an empty store means "wisteria" too, and reads as unpaired.
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 

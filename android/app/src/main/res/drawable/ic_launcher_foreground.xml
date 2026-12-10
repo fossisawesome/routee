@@ -1,27 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The launcher icon and contact photo: routee's handset in a box-drawn panel, in the accent
-     colour. Drawn on a 108dp canvas; the panel stays inside the 66dp safe zone. -->
+<!-- The routee mark as one shape: the themed (monochrome) launcher icon, and the in-app logo, which is tinted in the accent colour. The "r" sits inside the 66dp safe zone of the 108dp canvas. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- The panel, with a gap in the top edge where a box label would sit. -->
     <path
-        android:strokeColor="#E5A54B"
-        android:strokeWidth="2.5"
-        android:fillColor="#00000000"
-        android:pathData="M38,27 L81,27 L81,81 L27,81 L27,27 L30,27" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M24.9 25.95H39.3V37.14A40.8 40.8 0 0 1 60.9 27.73V42.29A26.4 26.4 0 0 0 39.3 68.25V82.05H24.9Z" />
     <path
-        android:fillColor="#E5A54B"
-        android:pathData="M32,25.5h4v3h-4z" />
-    <group
-        android:translateX="36"
-        android:translateY="36"
-        android:scaleX="1.5"
-        android:scaleY="1.5">
-        <path
-            android:fillColor="#E5A54B"
-            android:pathData="M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1 -9.39,0 -17,-7.61 -17,-17 0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z" />
-    </group>
+        android:fillColor="#FFFFFF"
+        android:pathData="M65.1,34.95a9,9 0 1,0 18,0a9,9 0 1,0 -18,0Z" />
 </vector>

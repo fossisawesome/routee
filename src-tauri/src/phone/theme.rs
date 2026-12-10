@@ -1,6 +1,6 @@
 //! The desktop theme as the phone gets it: colours only, each `#rrggbb`, so the Android app
 //! can parse them without a CSS parser. A colour the phone can't use falls back to the
-//! "nothing" theme's, which is also what an unpaired phone shows.
+//! default theme's (wisteria), which is also what an unpaired phone shows.
 
 use crate::themes::{self, Theme};
 use routee_phone_core::proto::Msg;
@@ -19,18 +19,18 @@ fn hex6(c: &str) -> Option<String> {
     }
 }
 
-fn nothing() -> Theme {
-    themes::builtin().into_iter().find(|t| t.name == "nothing").unwrap_or_default()
+fn fallback() -> Theme {
+    themes::builtin().into_iter().next().unwrap_or_default()
 }
 
-/// The theme named `name` from the built-in and custom themes, or "nothing" if it's gone.
+/// The theme named `name` from the built-in and custom themes, or the default if it's gone.
 pub fn resolve(name: &str) -> Theme {
-    themes::list().into_iter().find(|t| t.name == name).unwrap_or_else(nothing)
+    themes::list().into_iter().find(|t| t.name == name).unwrap_or_else(fallback)
 }
 
 /// The message that carries `t` to a phone.
 pub fn message(t: &Theme) -> Msg {
-    let n = nothing();
+    let n = fallback();
     let c = |mine: &str, base: &str| hex6(mine).or_else(|| hex6(base)).unwrap_or_else(|| "#000000".into());
     Msg::Theme {
         name: t.name.clone(),
@@ -61,17 +61,17 @@ mod tests {
     }
 
     #[test]
-    fn a_colour_the_phone_cant_parse_falls_back_to_nothing() {
+    fn a_colour_the_phone_cant_parse_falls_back_to_the_default() {
         let mut t = resolve("paper");
         t.accent = "rgb(200, 10, 10)".into();
         let Msg::Theme { name, accent, bg, .. } = message(&t) else { panic!("not a theme message") };
         assert_eq!(name, "paper");
-        assert_eq!(Some(accent), hex6(&nothing().accent));
+        assert_eq!(Some(accent), hex6(&fallback().accent));
         assert_eq!(Some(bg), hex6(&t.bg));
     }
 
     #[test]
-    fn a_missing_theme_resolves_to_nothing() {
-        assert_eq!(resolve("no-such-theme-anywhere").name, "nothing");
+    fn a_missing_theme_resolves_to_the_default() {
+        assert_eq!(resolve("no-such-theme-anywhere").name, "wisteria");
     }
 }

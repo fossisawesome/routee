@@ -9,18 +9,18 @@
 }
 
 :root {
-  /* Theme (defaults: nothing). applyTheme() overwrites these. */
-  --bg: #000000;
-  --panel: #0a0a0a;
-  --surface: #111111;
-  --border: #222222;
-  --fg: #f2f2f2;
-  --dim: #8c8c8c;
-  --accent: #d71921;
-  --accent2: #ffffff;
-  --ok: #4caf50;
-  --warn: #e0a100;
-  --err: #d71921;
+  /* Theme (defaults: wisteria). applyTheme() overwrites these. */
+  --bg: #081a15;
+  --panel: #0b211a;
+  --surface: #102a22;
+  --border: #1f4036;
+  --fg: #e6ede4;
+  --dim: #8fa89c;
+  --accent: #c9a7f0;
+  --accent2: #f3e9ff;
+  --ok: #6fcb8e;
+  --warn: #e8b84f;
+  --err: #f27d72;
   --font: -apple-system, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
   --display: "Doto", var(--mono);

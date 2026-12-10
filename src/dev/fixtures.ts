@@ -51,6 +51,9 @@ function theme(name: string, c: string[], builtin = true): Theme {
 
 // The built-in themes, as src-tauri/src/themes.rs ships them.
 const BUILTIN: Theme[] = [
+  theme("wisteria", ["#081a15", "#0b211a", "#1f4036", "#e6ede4", "#8fa89c", "#c9a7f0", "#f3e9ff", "#6fcb8e", "#e8b84f", "#f27d72", "#102a22"]),
+  theme("wisteria-light", ["#f3f5ee", "#eaeee3", "#cbd5c8", "#10291f", "#52695d", "#7340b3", "#0f3b2e", "#1c7540", "#875800", "#b5302a", "#ffffff"]),
+  theme("yinmn", ["#0b1124", "#10182f", "#2a3860", "#ebeef8", "#97a2c4", "#f6ee8e", "#a9bcff", "#6fcb9a", "#f0a95b", "#ff7e86", "#16203b"]),
   theme("ember", ["#0d0f12", "#12151a", "#2a2f38", "#d6dae0", "#8b93a1", "#e5a54b", "#c49bff", "#7ec27e", "#e5a54b", "#e06c6c"]),
   theme("glacier", ["#0b1117", "#101a23", "#22313f", "#d3e1ec", "#8aa0b2", "#5fb3c9", "#9db7ff", "#6fcf97", "#f2c46d", "#ef7a7a"]),
   theme("moss", ["#0f120e", "#151a13", "#2b3327", "#dbe3d3", "#94a089", "#a7c957", "#e9c46a", "#a7c957", "#e9c46a", "#e76f51"]),
@@ -79,7 +82,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     opencode_path: "opencode",
     codex: { enabled: true, path: "codex", accounts: [{ id: "default", name: "Codex", home: null, enabled: true }] },
     default_cwd: "C:/Users/sam/projects/shop-api",
-    theme: "nothing",
+    theme: "wisteria",
     accounts: [],
     failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, opencode_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
     router: {
@@ -294,7 +297,7 @@ function worst(): Fixture {
   ];
   const cfg = baseConfig(catalog);
   cfg.router.judge_model = "opencode/qwen3-coder-480b-a35b-instruct-free-preview";
-  cfg.theme = "nothing";
+  cfg.theme = "wisteria";
   cfg.default_cwd = LONG_CWD;
   cfg.codex.accounts = [
     { id: "default", name: "Codex", home: null, enabled: true },
