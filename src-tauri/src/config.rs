@@ -89,7 +89,7 @@ impl Default for Config {
             opencode_path: "opencode".into(),
             codex: CodexConfig::default(),
             default_cwd: None,
-            theme: "nothing".into(),
+            theme: "wisteria".into(),
             accounts: vec![Account::default_account()],
             failover: FailoverPolicy::default(),
             router: RouterConfig::default(),
@@ -719,7 +719,7 @@ mod tests {
 
     #[test]
     fn missing_keys_fall_back_to_defaults() {
-        assert_eq!(Config::default().theme, "nothing");
+        assert_eq!(Config::default().theme, "wisteria");
         let back: Config = toml::from_str("theme = \"moss\"").unwrap();
         assert_eq!(back.theme, "moss");
         assert!(back.failover.auto_switch);

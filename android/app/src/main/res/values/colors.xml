@@ -1,9 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The "nothing" theme: what the window shows before a screen draws, and the launcher icon's
-     background. Screens take their colours from Palette (Palette.kt), which follows the desktop. -->
+<!-- The wisteria theme: what the window shows before a screen draws. Screens take their colours
+     from Palette (Palette.kt), which follows the desktop. -->
 <resources>
-    <color name="routee_bg">#000000</color>
-    <color name="routee_fg">#F2F2F2</color>
-    <color name="routee_dim">#8C8C8C</color>
-    <color name="routee_accent">#D71921</color>
+    <color name="routee_bg">#081A15</color>
+    <color name="routee_fg">#E6EDE4</color>
+    <color name="routee_dim">#8FA89C</color>
+    <color name="routee_accent">#C9A7F0</color>
+
+    <!-- Launcher icon tiles, one per palette (see AppIcon.kt). -->
+    <color name="icon_wisteria_tile">#0F3B2E</color>
+    <color name="icon_caput_mortuum_tile">#431C22</color>
+    <color name="icon_baker_miller_tile">#FF91AF</color>
+    <color name="icon_eigengrau_tile">#16161D</color>
+    <color name="icon_yinmn_tile">#2E4FA0</color>
 </resources>

@@ -9,16 +9,25 @@ type T = { name: string; bg: string; panel: string; fg: string; dim: string; acc
 function builtins(): T[] {
   const src = readFileSync(new URL("../src-tauri/src/themes.rs", import.meta.url), "utf8");
   const out: T[] = [];
-  for (const m of src.matchAll(/t\("(\w+)", "(#\w+)", "(#\w+)", "(#\w+)", "(#\w+)", "(#\w+)", "(#\w+)"/g)) {
-    const [, name, bg, panel, , fg, dim, accent] = m;
-    const own = new RegExp(`surface: "(#\\w+)"[^]*?t\\("${name}"`).exec(src);
-    out.push({ name, bg, panel, fg, dim, accent, surface: own?.[1] ?? panel });
+  // `t("name", bg, panel, border, fg, dim, accent, …)` and, with a surface of its own,
+  // `ts("name", bg, panel, surface, border, fg, dim, accent, …)`.
+  for (const m of src.matchAll(/\b(ts?)\("([\w-]+)", ((?:"#\w+"(?:, )?)+)\)/g)) {
+    const [, fn, name, args] = m;
+    const c = [...args.matchAll(/#\w+/g)].map((x) => x[0]);
+    if (fn === "ts") {
+      const [bg, panel, surface, , fg, dim, accent] = c;
+      out.push({ name, bg, panel, fg, dim, accent, surface });
+    } else {
+      const [bg, panel, , fg, dim, accent] = c;
+      out.push({ name, bg, panel, fg, dim, accent, surface: panel });
+    }
   }
   return out;
 }
 
 test("the built-in themes are found", () => {
-  assert.equal(builtins().length, 6);
+  assert.equal(builtins().length, 15);
+  assert.equal(builtins()[0].name, "wisteria");
 });
 
 test("text on an accent fill is readable in every built-in theme", () => {

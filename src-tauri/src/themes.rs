@@ -1,4 +1,4 @@
-//! Themes: six built in, plus any `~/.routee/themes/<name>.toml` the user writes.
+//! Themes: the built-in ones (wisteria first, the default),  plus any `~/.routee/themes/<name>.toml` the user writes.
 
 use crate::config::routee_home;
 use serde::{Deserialize, Serialize};
@@ -62,17 +62,29 @@ fn t(name: &str, bg: &str, panel: &str, border: &str, fg: &str, dim: &str, accen
     }
 }
 
+/// Like `t`, with a `surface` of its own (cards and grouped lists).
+#[allow(clippy::too_many_arguments)]
+fn ts(name: &str, bg: &str, panel: &str, surface: &str, border: &str, fg: &str, dim: &str, accent: &str, accent2: &str, ok: &str, warn: &str, err: &str) -> Theme {
+    Theme { surface: surface.into(), ..t(name, bg, panel, border, fg, dim, accent, accent2, ok, warn, err) }
+}
+
 pub fn builtin() -> Vec<Theme> {
     vec![
+        ts("wisteria", "#081a15", "#0b211a", "#102a22", "#1f4036", "#e6ede4", "#8fa89c", "#c9a7f0", "#f3e9ff", "#6fcb8e", "#e8b84f", "#f27d72"),
+        ts("wisteria-light", "#f3f5ee", "#eaeee3", "#ffffff", "#cbd5c8", "#10291f", "#52695d", "#7340b3", "#0f3b2e", "#1c7540", "#875800", "#b5302a"),
+        ts("caput-mortuum", "#1a0e11", "#221317", "#2b191d", "#4a2e33", "#f3e7e2", "#b2979a", "#86e3d3", "#f7ece6", "#9ccb6b", "#e9b35c", "#ff7f73"),
+        ts("caput-mortuum-light", "#f7f0ec", "#efe5e0", "#ffffff", "#d9c8c3", "#2b1216", "#74585b", "#0a6f63", "#431c22", "#4a6f14", "#8a5600", "#b92a28"),
+        ts("baker-miller", "#160a0e", "#1d0e13", "#261319", "#45242e", "#f8e9ea", "#b5959c", "#ff91af", "#fff6f4", "#7cc994", "#e5b95a", "#ff5a3d"),
+        ts("baker-miller-light", "#fff4f3", "#fbe8e8", "#ffffff", "#ebcbd0", "#3a0a18", "#7b5560", "#b0245a", "#4a0d1e", "#23733f", "#865700", "#a63a00"),
+        ts("eigengrau", "#16161d", "#1b1b23", "#22222b", "#353541", "#f4f0ec", "#9d9ba6", "#f2a20c", "#f4f0ec", "#74c08a", "#d9d36a", "#f0716b"),
+        ts("eigengrau-light", "#f4f0ec", "#ebe6e1", "#ffffff", "#d3ccc6", "#16161d", "#625f68", "#935400", "#16161d", "#2b7540", "#6e6500", "#b3302c"),
+        ts("yinmn", "#0b1124", "#10182f", "#16203b", "#2a3860", "#ebeef8", "#97a2c4", "#f6ee8e", "#a9bcff", "#6fcb9a", "#f0a95b", "#ff7e86"),
+        ts("yinmn-light", "#f5f6fa", "#ebeef6", "#ffffff", "#cbd3e6", "#141e3f", "#56618a", "#2e4fa0", "#7a6a00", "#1c7350", "#9a4f00", "#b82b3c"),
         t("ember", "#0d0f12", "#12151a", "#2a2f38", "#d6dae0", "#8b93a1", "#e5a54b", "#c49bff", "#7ec27e", "#e5a54b", "#e06c6c"),
         t("glacier", "#0b1117", "#101a23", "#22313f", "#d3e1ec", "#8aa0b2", "#5fb3c9", "#9db7ff", "#6fcf97", "#f2c46d", "#ef7a7a"),
         t("moss", "#0f120e", "#151a13", "#2b3327", "#dbe3d3", "#94a089", "#a7c957", "#e9c46a", "#a7c957", "#e9c46a", "#e76f51"),
         t("paper", "#f4f1ea", "#ebe6dc", "#cfc7b8", "#1d1f23", "#5c6470", "#9a5200", "#5b3fb0", "#2f7a35", "#8a5a00", "#b3261e"),
         t("mono", "#000000", "#0a0a0a", "#333333", "#e6e6e6", "#9a9a9a", "#ffffff", "#bdbdbd", "#e6e6e6", "#ffffff", "#ffffff"),
-        Theme {
-            surface: "#111111".into(),
-            ..t("nothing", "#000000", "#0a0a0a", "#222222", "#f2f2f2", "#8c8c8c", "#d71921", "#ffffff", "#4caf50", "#e0a100", "#d71921")
-        },
     ]
 }
 
@@ -217,7 +229,7 @@ mod tests {
     #[test]
     fn partial_toml_fills_from_defaults() {
         let th: Theme = toml::from_str("name = \"x\"\naccent = \"#ff0000\"").unwrap();
-        assert_eq!(th.bg, "#0d0f12");
+        assert_eq!(th.bg, "#081a15");
         assert_eq!(th.accent, "#ff0000");
     }
 
@@ -247,11 +259,24 @@ mod tests {
     }
 
     #[test]
-    fn nothing_theme_exists_and_is_not_fallback() {
+    fn wisteria_is_the_default_and_each_palette_has_a_light_twin() {
         let b = builtin();
-        assert_eq!(b.last().unwrap().name, "nothing");
-        assert_eq!(b[0].name, "ember");
-        assert_eq!(b.last().unwrap().accent, "#d71921");
+        assert_eq!(b[0].name, "wisteria");
+        assert_eq!(b[0].accent, "#c9a7f0");
+        assert_eq!(Theme::default().name, "wisteria");
+        for id in ["wisteria", "caput-mortuum", "baker-miller", "eigengrau", "yinmn"] {
+            assert!(b.iter().any(|t| t.name == id), "{id}");
+            assert!(b.iter().any(|t| t.name == format!("{id}-light")), "{id}-light");
+        }
+        assert!(b.iter().all(|t| t.name != "nothing"));
+    }
+
+    #[test]
+    fn theme_names_are_unique() {
+        let b = builtin();
+        for (i, t) in b.iter().enumerate() {
+            assert!(b[i + 1..].iter().all(|u| u.name != t.name), "{} twice", t.name);
+        }
     }
 
     #[test]

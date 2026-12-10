@@ -5,7 +5,7 @@ import android.app.Application
 class RouteeApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        // The theme routee sent last; "nothing" until a PC has sent one.
+        // The theme routee sent last; "wisteria" until a PC has sent one.
         Palette.load(this)
         Phone.init(this)
         Phone.notice = { Notifier.handle(this, it) }
