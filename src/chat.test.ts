@@ -119,3 +119,15 @@ test("a chat keeps its own mode", async () => {
   await view.open("a");
   assert.equal(store.mode, "plan");
 });
+
+test("a new folder goes to the chat it was asked for in, not the one open when it's ready", async () => {
+  await view.open("a");
+  const slow = later();
+  backend({ new_scratch_folder: () => slow.promise });
+  view.folderSource.scratch();
+  await view.open("b");
+  slow.resolve("C:/scratch/1");
+  await settle();
+  assert.deepEqual(called("set_session_cwd"), [{ id: "a", cwd: "C:/scratch/1" }]);
+  assert.equal(view.current.id, "b");
+});
