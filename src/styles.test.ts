@@ -78,3 +78,20 @@ test("forced-colors mode keeps the focus ring, switches and borders visible", ()
   assert.match(m[1], /\.switch/);
   assert.match(m[1], /\.btn/);
 });
+
+test("popover and context menu share one menu shell", () => {
+  assert.match(rest, /\.menu-shell,[^{]*\{[^}]*box-shadow:\s*var\(--shadow\)/);
+  const ctx = rest.match(/\n\.ctx\s*\{([^}]*)\}/)?.[1] ?? "";
+  const pop = rest.match(/\n\.popover\s*\{([^}]*)\}/)?.[1] ?? "";
+  for (const own of [ctx, pop]) assert.doesNotMatch(own, /box-shadow|background:/);
+});
+
+test("fields have disabled, read-only and invalid states", () => {
+  assert.match(rest, /\.field:disabled/);
+  assert.match(rest, /\.field:read-only/);
+  assert.match(rest, /\.field\[aria-invalid="true"\][^{]*\{[^}]*var\(--err\)/);
+});
+
+test("buttons have a small size", () => {
+  assert.match(rest, /\.btn\.sm\s*\{[^}]*min-height:/);
+});

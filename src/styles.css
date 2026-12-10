@@ -138,6 +138,8 @@ code, pre, kbd, .mono { font-family: var(--mono); font-size: var(--fs-sm); }
 .btn.danger { background: transparent; color: var(--err); }
 .btn.plain { background: transparent; color: var(--dim); padding: 0 var(--s-2); }
 .btn.icon { padding: 0; width: 32px; }
+.btn.sm { min-height: 26px; padding: 0 var(--s-3); }
+.btn.sm.icon { width: 26px; padding: 0; }
 .btn:disabled { opacity: 0.4; cursor: default; }
 
 .switch {
@@ -169,6 +171,9 @@ code, pre, kbd, .mono { font-family: var(--mono); font-size: var(--fs-sm); }
 .field:focus { border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: transparent; }
 .field:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -1px; }
 .field::placeholder { color: var(--dim); }
+.field:disabled { opacity: 0.5; cursor: not-allowed; }
+.field:read-only:not(:disabled) { background: transparent; border-color: var(--sep); }
+.field[aria-invalid="true"] { border-color: color-mix(in srgb, var(--err) 70%, transparent); }
 textarea.field { resize: vertical; min-height: 120px; line-height: 1.5; }
 .field.mono { font-family: var(--mono); font-size: var(--fs-sm); }
 select.field { appearance: none; padding-right: 28px;
@@ -209,9 +214,12 @@ dialog {
 /* Dialogs are not browser modals (modal.ts): they are placed and shaded here. */
 :where(#layers) dialog { position: fixed; inset: 0; margin: auto; height: fit-content; overflow: auto; }
 .backdrop { position: fixed; inset: var(--titlebar, 0px) 0 0 0; background: var(--scrim); }
+/* Shared by the popover and the right-click menu. */
+.menu-shell, .popover, .ctx {
+  background: var(--surface); border: 1px solid var(--sep); box-shadow: var(--shadow); padding: var(--s-1); display: flex; flex-direction: column;
+}
 .popover {
-  position: absolute; z-index: var(--z-popover); background: var(--surface); border: 1px solid var(--sep); border-radius: var(--r);
-  box-shadow: var(--shadow); padding: var(--s-1); display: flex; flex-direction: column;
+  position: absolute; z-index: var(--z-popover); border-radius: var(--r);
   transform-origin: var(--origin, bottom left);
   transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
 }
@@ -222,8 +230,7 @@ dialog {
 
 /* The right-click menu. Above dialogs and toasts; it appears at once, like a system menu. */
 .ctx {
-  position: fixed; z-index: var(--z-menu); min-width: 160px; padding: var(--s-1); display: flex; flex-direction: column;
-  background: var(--surface); border: 1px solid var(--sep); border-radius: var(--r-sm); box-shadow: var(--shadow);
+  position: fixed; z-index: var(--z-menu); min-width: 160px; border-radius: var(--r-sm);
   user-select: none; -webkit-user-select: none;
 }
 .ctx button { text-align: left; background: none; border: 0; border-radius: 4px; padding: 5px 10px; color: inherit; font: inherit; }

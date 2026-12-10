@@ -3,8 +3,9 @@
   import type { IconName } from "../icons";
   import Icon from "./Icon.svelte";
 
-  let { kind = "secondary", onclick, title, disabled = false, icon, type = "button", class: extra, children }: {
+  let { kind = "secondary", size = "md", onclick, title, disabled = false, icon, type = "button", class: extra, children }: {
     class?: string;
+    size?: "sm" | "md";
     kind?: "primary" | "secondary" | "danger" | "plain";
     onclick?: (e: MouseEvent) => void;
     title?: string;
@@ -16,6 +17,6 @@
   const onlyIcon = $derived(!!icon && !children);
 </script>
 
-<button class={["btn", kind !== "secondary" && kind, onlyIcon && "icon", extra]} {type} {title} aria-label={onlyIcon ? title : undefined} {disabled} {onclick}>
+<button class={["btn", kind !== "secondary" && kind, size === "sm" && "sm", onlyIcon && "icon", extra]} {type} {title} aria-label={onlyIcon ? title : undefined} {disabled} {onclick}>
   {#if icon}<Icon name={icon} />{/if}{@render children?.()}
 </button>
