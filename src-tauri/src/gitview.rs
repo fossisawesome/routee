@@ -148,20 +148,15 @@ fn read(cwd: &str) -> Result<GitView, String> {
         args.extend_from_slice(&[&commit, "--", "."]);
         run(cwd, &args)
     };
-    let listed = diff(&["--name-status", "-z"])?;
+    let names = diff(&["--name-status", "-z"])?;
+    let listed = listed(&names);
     let patch = diff(&["-U0", "--src-prefix=a/", "--dst-prefix=b/"])?;
     let sections = sections(&patch);
-    let mut seen = HashSet::new();
+    let seen: HashSet<&str> = listed.iter().map(|l| l.2).collect();
     let mut view = GitView { base: name, ..GitView::state("ok") };
     let mut budget = MAX_LINES;
 
-    let mut fields = listed.split('\0').filter(|s| !s.is_empty());
-    while let Some(status) = fields.next() {
-        let from = if status.starts_with(['R', 'C']) { fields.next() } else { None };
-        let Some(path) = fields.next() else { break };
-        if !seen.insert(path) {
-            continue;
-        }
+    for (status, from, path) in listed {
         if view.files.len() == MAX_FILES {
             view.more += 1;
             continue;
@@ -199,6 +194,21 @@ fn read(cwd: &str) -> Result<GitView, String> {
     }
     view.files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(view)
+}
+
+/// What `--name-status -z` lists, each path once: its status, the name it had before, and its name.
+fn listed(names: &str) -> Vec<(&str, Option<&str>, &str)> {
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    let mut fields = names.split('\0').filter(|s| !s.is_empty());
+    while let Some(status) = fields.next() {
+        let from = if status.starts_with(['R', 'C']) { fields.next() } else { None };
+        let Some(path) = fields.next() else { break };
+        if seen.insert(path) {
+            out.push((status, from, path));
+        }
+    }
+    out
 }
 
 /// The patch cut up by file: each section's header and the lines under it.
@@ -435,6 +445,12 @@ mod tests {
         assert_eq!(body(&s, "a", "a").unwrap(), ["@@ -1 +1 @@", "-1", "+A"]);
         assert_eq!(body(&s, "b", "b"), None);
         assert_eq!(body(&s, "c", "c").unwrap(), ["@@ -1 +1 @@", "-3", "+C"]);
+    }
+
+    /// As some versions of git list a file in a merge conflict.
+    #[test]
+    fn a_path_git_lists_twice_is_shown_once() {
+        assert_eq!(listed("U\0a.txt\0M\0a.txt\0R100\0b.txt\0c.txt\0"), [("U", None, "a.txt"), ("R100", Some("b.txt"), "c.txt")]);
     }
 
     #[test]
