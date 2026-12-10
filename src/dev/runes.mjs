@@ -3,11 +3,11 @@
 //
 // What is real: the module, Svelte's runes, and everything it imports that isn't a component.
 // What stands in: the backend (`backend`), components (`onMount`), and the few browser globals these
-// modules touch. There is no DOM, so what a component draws can't be tested this way.
+// modules touch. There is no DOM; `page.mjs` draws simple components without one.
 import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
-import { compileModule } from "svelte/compiler";
+import { compile, compileModule } from "svelte/compiler";
 import ts from "typescript";
 
 const SVELTE = "routee-test:svelte";
@@ -16,7 +16,9 @@ registerHooks({
   resolve(spec, ctx, next) {
     // Svelte as the app runs it, but for mounting, which needs a page, and a hook on drawing.
     if (spec === "svelte" && ctx.parentURL !== SVELTE && !ctx.parentURL?.includes("/node_modules/")) return { url: SVELTE, shortCircuit: true };
-    const at = spec.startsWith(".") && ctx.parentURL?.startsWith("file:") ? new URL(`${spec}.ts`, ctx.parentURL) : null;
+    // What a component being drawn (page.mjs) is made of is real too.
+    if (spec.endsWith(".svelte") && ctx.parentURL?.endsWith("?real") && !existsSync(new URL(`${spec}.ts`, ctx.parentURL))) spec += "?real";
+    const at = spec.startsWith(".") && !spec.includes("?") && ctx.parentURL?.startsWith("file:") ? new URL(`${spec}.ts`, ctx.parentURL) : null;
     if (at && existsSync(at)) return next(at.href, ctx);
     const from = ctx.parentURL === SVELTE ? import.meta.url : ctx.parentURL;
     return next(spec, { ...ctx, parentURL: from, conditions: ["browser", ...ctx.conditions] });
@@ -30,9 +32,15 @@ registerHooks({
           globalThis.routeeDrawn?.();
           return out;
         };
+        export { mount as mountReal } from "svelte";
         export const mount = (component, options) => component(options);
         export const unmount = () => {};`;
       return { format: "module", source, shortCircuit: true };
+    }
+    if (url.endsWith(".svelte?real")) {
+      const file = fileURLToPath(url.split("?")[0]);
+      const { js } = compile(readFileSync(file, "utf8"), { filename: file, generate: "client", css: "external", experimental: { customRenderer: new URL("page.mjs", import.meta.url).href } });
+      return { format: "module", source: js.code, shortCircuit: true };
     }
     if (url.endsWith(".svelte")) {
       const name = url.split("/").pop();
