@@ -176,3 +176,16 @@ test("a chat deleted elsewhere is left", async () => {
   await view.refreshSessions();
   assert.equal(view.current.id, "b");
 });
+
+test("searching a long chat keeps your place in it", async () => {
+  chats.set("a", chat("a", Array.from({ length: 650 }, (_, i) => ({ kind: "assistant", text: `${i}`, provider: "claude" }))));
+  // Each message is 10 high, once drawn.
+  onDraw(() => (view.scroller.scrollHeight = view.log.items.length * 10));
+  await view.open("a");
+  view.scroller.scrollTop = 700;
+  const below = view.scroller.scrollHeight - 700;
+  view.find();
+  assert.equal(view.log.items.length, 650);
+  assert.equal(view.scroller.scrollHeight - view.scroller.scrollTop, below);
+  onDraw(undefined);
+});
