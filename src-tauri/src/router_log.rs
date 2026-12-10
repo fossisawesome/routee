@@ -261,4 +261,31 @@ mod tests {
         let merged = merge([d.as_str(), first.as_str(), second.as_str()].into_iter());
         assert_eq!(merged[0].1.as_ref().unwrap()["end"], "error");
     }
+
+    /// The golden set is checked in, so its shape is checked here: ids unique, bands use real level
+    /// and effort names, and no case is empty.
+    #[test]
+    fn the_golden_set_is_well_formed() {
+        let text = include_str!("../../tests/judge/golden.jsonl");
+        let levels = ["light", "mid", "strong", "frontier"];
+        let efforts = ["low", "medium", "high", "xhigh", "max"];
+        let mut ids = std::collections::HashSet::new();
+        let mut n = 0;
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            n += 1;
+            let v: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("bad JSON line {n}: {e}"));
+            let id = v["id"].as_str().unwrap_or_else(|| panic!("case {n} has no id"));
+            assert!(ids.insert(id.to_string()), "duplicate id {id}");
+            assert!(!v["prompt"].as_str().unwrap_or("").trim().is_empty(), "{id} has no prompt");
+            for (key, valid) in [("level", &levels[..]), ("effort", &efforts[..])] {
+                let band = v["expect"][key].as_array().unwrap_or_else(|| panic!("{id} has no expect.{key}"));
+                assert!(!band.is_empty(), "{id} has an empty {key} band");
+                for name in band {
+                    let name = name.as_str().unwrap_or_else(|| panic!("{id}: {key} band entry is not text"));
+                    assert!(valid.contains(&name), "{id}: unknown {key} {name}");
+                }
+            }
+        }
+        assert!(n >= 45, "expected at least 45 cases, found {n}");
+    }
 }

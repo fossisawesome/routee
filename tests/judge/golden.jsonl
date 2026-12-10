@@ -1,0 +1,45 @@
+{"id":"s001","prompt":"add a fallback to a smaller model when the main model hits its usage limit","history":[],"expect":{"level":["light","mid"],"effort":["low","medium","high"]},"notes":"small change to the fallback path","proposed":true}
+{"id":"s002","prompt":"the save button stays disabled after the form is valid; fix it","history":[],"expect":{"level":["light","mid"],"effort":["low","medium"]},"notes":"one UI bug, one component","proposed":true}
+{"id":"s003","prompt":"implement the agreed plan: add an endpoint, a client call and a list in the UI that refreshes after each change","history":[],"expect":{"level":["strong"],"effort":["medium","high"]},"notes":"multi-file feature","proposed":true}
+{"id":"s004","prompt":"make a progress list update as items arrive over the socket instead of after the request finishes","history":[],"expect":{"level":["strong"],"effort":["medium","high"]},"notes":"live UI update across layers","proposed":true}
+{"id":"s005","prompt":"commit all current changes with a short message","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"mechanical git work","proposed":true}
+{"id":"s006","prompt":"list the changed and untracked files in this repository","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"read-only status","proposed":true}
+{"id":"s007","prompt":"switch the provider integration to its SDK, keep session create and continue, and update the tests","history":[],"expect":{"level":["frontier","strong"],"effort":["high"]},"notes":"cross-cutting integration change","proposed":true}
+{"id":"s008","prompt":"how many times does the digit 7 appear in the integers from 1 to 777? answer with the number","history":[],"expect":{"level":["light","mid"],"effort":["low","medium"]},"notes":"counting question, exact answer","proposed":true}
+{"id":"s009","prompt":"the new-item dialog asks for a folder before the name; allow creating without one","history":[],"expect":{"level":["mid"],"effort":["medium"]},"notes":"UI flow bug","proposed":true}
+{"id":"s010","prompt":"show the current git status","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"one command","proposed":true}
+{"id":"s011","prompt":"show the last 5 commits","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"one command","proposed":true}
+{"id":"s012","prompt":"add a notes file that agents can read and write, loaded at session start","history":[],"expect":{"level":["strong","mid"],"effort":["medium","high"]},"notes":"new feature with a storage and load path","proposed":true}
+{"id":"s013","prompt":"is this rounding function accurate for negative numbers?","history":[],"expect":{"level":["light","mid"],"effort":["low","medium"]},"notes":"factual check of one function","proposed":true}
+{"id":"s014","prompt":"remove it","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"ambiguous referent, short","proposed":true}
+{"id":"s015","prompt":"what does this project do?","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"explanation","proposed":true}
+{"id":"s016","prompt":"two app windows show stale data; make changes in one appear in the other without a restart","history":[],"expect":{"level":["strong"],"effort":["high"]},"notes":"sync bug, vague repro","proposed":true}
+{"id":"s017","prompt":"switch the embedding model to a newer variant of the same family","history":[],"expect":{"level":["mid"],"effort":["low","medium"]},"notes":"config swap","proposed":true}
+{"id":"s018","prompt":"what happened?","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"vague, needs context","proposed":true}
+{"id":"s019","prompt":"what are you?","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"identity question","proposed":true}
+{"id":"s020","prompt":"what was the last prompt I sent?","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"recall","proposed":true}
+{"id":"s021","prompt":"count from 1 to 10000","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"trivial count","proposed":true}
+{"id":"s022","prompt":"count to 1000","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"trivial count","proposed":true}
+{"id":"s023","prompt":"what is your context window?","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"factual, short","proposed":true}
+{"id":"s024","prompt":"make a simple web page about a bakery","history":[],"expect":{"level":["mid"],"effort":["medium"]},"notes":"small build task","proposed":true}
+{"id":"s025","prompt":"what is two plus two?","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"trivial arithmetic","proposed":true}
+{"id":"s026","prompt":"what is the sum of two and two?","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"trivial arithmetic","proposed":true}
+{"id":"s027","prompt":"give step-by-step instructions for making a sandwich","history":[],"expect":{"level":["light","mid"],"effort":["low"]},"notes":"explanation","proposed":true}
+{"id":"s028","prompt":"add a --version flag to the command-line entry point","history":[],"expect":{"level":["light","mid"],"effort":["low","medium"]},"notes":"small change, one file","proposed":true}
+{"id":"s029","prompt":"is the routing judge reachable right now?","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"status question","proposed":true}
+{"id":"s030","prompt":"My favourite colour is teal. Reply in one short sentence.","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"instruction following","proposed":true}
+{"id":"s031","prompt":"What is my favourite colour? Answer with the colour only.","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"recall within one message","proposed":true}
+{"id":"s032","prompt":"Write the numbers 1 to 300, one per line, nothing else.","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"mechanical output","proposed":true}
+{"id":"s033","prompt":"Write a 2000-word essay about rivers.","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"long output, no tools","proposed":true}
+{"id":"s034","prompt":"name this session after the task","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"small housekeeping","proposed":true}
+{"id":"s035","prompt":"what was the last message in the conversation?","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"recall","proposed":true}
+{"id":"s036","prompt":"use the result from the previous step","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"ambiguous, needs context","proposed":true}
+{"id":"s037","prompt":"make a simple HTML page about a city","history":[],"expect":{"level":["mid"],"effort":["medium"]},"notes":"small build task","proposed":true}
+{"id":"s038","prompt":"which post-quantum algorithms does this project use, and what are they?","history":[],"expect":{"level":["light","mid"],"effort":["low","medium"]},"notes":"factual question about the codebase","proposed":true}
+{"id":"s039","prompt":"what skills and tools can you use here?","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"capability question","proposed":true}
+{"id":"s040","prompt":"why does the agent read the instructions file at the start?","history":[],"expect":{"level":["mid"],"effort":["medium"]},"notes":"explanation of one behaviour","proposed":true}
+{"id":"s041","prompt":"is our approach to model routing optimal compared with other agent harnesses?","history":[],"expect":{"level":["strong"],"effort":["medium","high"]},"notes":"design judgement","proposed":true}
+{"id":"s042","prompt":"do steps 1-3 from the list, carefully","history":[],"expect":{"level":["mid"],"effort":["medium"]},"notes":"follow a checklist","proposed":true}
+{"id":"s043","prompt":"summarise what this repository contains","history":[],"expect":{"level":["light"],"effort":["low"]},"notes":"explanation","proposed":true}
+{"id":"s044","prompt":"continue","history":[],"expect":{"level":["light","mid"],"effort":["low","medium"]},"notes":"ambiguous; depends on the session","proposed":true}
+{"id":"s045","prompt":"can you make new sessions or not?","history":[],"expect":{"level":["mid"],"effort":["medium"]},"notes":"product question with a code path","proposed":true}
