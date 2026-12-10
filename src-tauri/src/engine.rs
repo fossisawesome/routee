@@ -227,6 +227,18 @@ fn turn_mode(trusted: bool, asked: String) -> String {
     if trusted { asked } else { "plan".into() }
 }
 
+/// The name a chat takes from its first prompt. None for one that was given a name already.
+fn first_title(title: &str, raw_prompt: &str) -> Option<String> {
+    if !matches!(title, "new chat" | "new session") {
+        return None;
+    }
+    let shown = match raw_prompt.split_once("\nRequest:\n") {
+        Some((_, req)) if raw_prompt.starts_with("[routee design]") => format!("design · {req}"),
+        _ => raw_prompt.trim_start_matches('/').to_string(),
+    };
+    Some(clip(shown.lines().next().unwrap_or("session"), 48))
+}
+
 impl Engine {
     pub fn new(app: AppHandle) -> Arc<Engine> {
         store::purge_side_chats();
@@ -1046,12 +1058,7 @@ impl Engine {
         }
 
         let first_turn = !session.entries.iter().any(|e| matches!(e, Entry::User { .. }));
-        if first_turn && matches!(session.title.as_str(), "new chat" | "new session") {
-            let shown = match raw_prompt.split_once("\nRequest:\n") {
-                Some((_, req)) if raw_prompt.starts_with("[routee design]") => format!("design · {req}"),
-                _ => raw_prompt.trim_start_matches('/').to_string(),
-            };
-            let title = clip(shown.lines().next().unwrap_or("session"), 48);
+        if let Some(title) = first_turn.then(|| first_title(&session.title, &raw_prompt)).flatten() {
             self.edit(&session_id, |s| s.title = title);
             self.emit(UiEvent::Sessions);
         }
@@ -3518,6 +3525,22 @@ mod output_file_tests {
         assert_eq!(found.len(), 20);
         assert_eq!(found[0].0, "f00.txt");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_prompt_names_a_new_chat_and_one_from_before_they_were_called_that() {
+        assert_eq!(first_title("new chat", "fix the login\nplease").as_deref(), Some("fix the login"));
+        assert_eq!(first_title("new session", "fix the login").as_deref(), Some("fix the login"));
+    }
+
+    #[test]
+    fn a_chat_renamed_before_its_first_prompt_keeps_its_name() {
+        assert_eq!(first_title("Login work", "fix the login"), None);
     }
 }
 
