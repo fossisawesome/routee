@@ -36,10 +36,10 @@ test("a tokens.css without markers is refused", () => {
 });
 
 // Android screens use the generated scales for padding, gaps, corner radii and text size.
-// App.kt and Chat.kt are still to be migrated.
+// No file is exempt now.
 import { readdirSync } from "node:fs";
 const KT_DIR = new URL("../android/app/src/main/java/routee/phone/ui/", import.meta.url);
-const PENDING = new Set(["App.kt", "Chat.kt"]);
+const PENDING = new Set<string>();
 
 test("Android UI files use Space, Radius and TypeScale for on-scale values", () => {
   const bad: string[] = [];

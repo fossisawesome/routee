@@ -317,14 +317,14 @@ private fun Paired(saved: SecureStore.Saved, host: Host) {
 @Composable
 private fun Offline(status: String) {
     Row(
-        Modifier.fillMaxWidth().background(LocalColors.current.fill).padding(horizontal = 16.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().background(LocalColors.current.fill).padding(horizontal = Space.s4, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Dots(12.dp)
         Spacer(Modifier.width(10.dp))
         Text(
             status.replaceFirstChar { it.uppercase() },
-            fontSize = 13.sp, color = LocalColors.current.dim, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            fontSize = TypeScale.fsMd, color = LocalColors.current.dim, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -370,7 +370,7 @@ private fun Drawer(state: UiState, list: LazyListState, close: () -> Unit) {
         Row(
             modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = Space.s2)
                 .clip(RoundedCornerShape(14.dp))
                 .background(fill)
                 .combinedClickable(
@@ -384,21 +384,21 @@ private fun Drawer(state: UiState, list: LazyListState, close: () -> Unit) {
                     onClick = { open(s.id) },
                 )
                 .heightIn(min = 48.dp)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = Space.s3),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(s.title.ifBlank { "Chat" }, Modifier.weight(1f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(s.title.ifBlank { "Chat" }, Modifier.weight(1f), fontSize = TypeScale.fsLg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.width(8.dp))
             if (s.busy && s.status != "waiting") {
                 Dots(12.dp)
                 Spacer(Modifier.width(6.dp))
             }
-            Text(note.first, fontSize = 12.sp, color = note.second, maxLines = 1)
+            Text(note.first, fontSize = TypeScale.fsSm, color = note.second, maxLines = 1)
         }
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Field(query, { query = it }, "Search chats", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), Icons.search)
+        Field(query, { query = it }, "Search chats", Modifier.fillMaxWidth().padding(horizontal = Space.s3, vertical = Space.s2), Icons.search)
         DrawerRow(Icons.plus, "New chat", Modifier.fillMaxWidth()) { open(null) }
         LazyColumn(Modifier.weight(1f), state = list) {
             if (waiting.isNotEmpty() && query.isBlank()) {
@@ -432,7 +432,7 @@ private fun Drawer(state: UiState, list: LazyListState, close: () -> Unit) {
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.border))
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = Space.s1)) {
             DrawerRow(Icons.settings, "Settings", Modifier.weight(1f)) {
                 Nav.route = Route.SETTINGS
                 close()
@@ -449,16 +449,16 @@ private fun DrawerRow(icon: ImageVector, label: String, modifier: Modifier, onCl
     Row(
         modifier
             .press(source, 0.97f)
-            .padding(horizontal = 8.dp)
+            .padding(horizontal = Space.s2)
             .clip(RoundedCornerShape(14.dp))
             .clickable(source, LocalIndication.current, role = Role.Button, onClick = onClick)
             .heightIn(min = 52.dp)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = Space.s3),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(20.dp))
         Spacer(Modifier.width(14.dp))
-        Text(label, fontSize = 15.sp, maxLines = 1)
+        Text(label, fontSize = TypeScale.fsLg, maxLines = 1)
     }
 }
 
@@ -469,7 +469,7 @@ private fun FoldHeading(text: String, open: Boolean, toggle: () -> Unit) {
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle).heightIn(min = 48.dp).padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, Modifier.weight(1f), fontSize = 12.sp, color = LocalColors.current.dim, maxLines = 1)
+        Text(text, Modifier.weight(1f), fontSize = TypeScale.fsSm, color = LocalColors.current.dim, maxLines = 1)
         Icon(Icons.chevron, null, Modifier.size(16.dp).rotate(turn), tint = LocalColors.current.dim)
     }
 }
@@ -477,8 +477,8 @@ private fun FoldHeading(text: String, open: Boolean, toggle: () -> Unit) {
 @Composable
 private fun Heading(text: String) {
     Text(
-        text, Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp, end = 20.dp),
-        fontSize = 12.sp, color = LocalColors.current.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        text, Modifier.padding(start = 20.dp, top = 14.dp, bottom = Space.s1, end = 20.dp),
+        fontSize = TypeScale.fsSm, color = LocalColors.current.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -500,7 +500,7 @@ private fun ChatMenu(chat: SessionInfo?, visible: Boolean, state: UiState, close
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (deleting) {
-                Text("\"${chat?.title}\" and its transcript are removed from your PC.", fontSize = 15.sp)
+                Text("\"${chat?.title}\" and its transcript are removed from your PC.", fontSize = TypeScale.fsLg)
                 Pill("Delete", Modifier.fillMaxWidth(), Kind.END) {
                     chat?.let { Phone.delete(it.id) }
                     close()
@@ -521,7 +521,7 @@ private fun ChatMenu(chat: SessionInfo?, visible: Boolean, state: UiState, close
                         Phone.mark(chat.id, false, !chat.archived)
                         close()
                     }
-                    if (!state.unlocked) Text("Unlock your phone to pin or put away.", fontSize = 13.sp, color = LocalColors.current.dim)
+                    if (!state.unlocked) Text("Unlock your phone to pin or put away.", fontSize = TypeScale.fsMd, color = LocalColors.current.dim)
                 }
                 Pill("Delete", Modifier.fillMaxWidth(), Kind.DANGER) { deleting = true }
             }
