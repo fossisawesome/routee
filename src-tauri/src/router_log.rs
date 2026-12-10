@@ -286,6 +286,6 @@ mod tests {
                 }
             }
         }
-        assert!(n >= 45, "expected at least 45 cases, found {n}");
+        assert!(n >= 49, "expected at least 49 cases, found {n}");
     }
 }
