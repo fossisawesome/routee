@@ -1,7 +1,9 @@
 <!-- A transcript entry that never changes once shown, so it is read once, not followed. -->
 <script lang="ts">
   import { untrack } from "svelte";
+  import { api } from "../../api";
   import { blocksIn } from "../../artifacts";
+  import { toast } from "../../toasts.svelte";
   import type { SessionView } from "../../chat.svelte";
   import { duration, kfmt } from "../../format";
   import { renderMarkdown } from "../../markdown";
@@ -65,6 +67,12 @@
       <Button kind="primary" onclick={() => view.answer(e.prompt, e.questions)}>Answer in prompt</Button>
       <Button onclick={() => view.runAnyway(e.prompt)}>Run as is</Button>
     </div>
+  </div>
+{:else if e.kind === "file"}
+  <div class="file-card">
+    <div class="file-name" dir="auto">{e.name}</div>
+    <div class="dim t-small">{kfmt(e.bytes)} B</div>
+    <Button onclick={() => api.fileSave(e.path).catch((err) => toast(String(err), "err"))}>Download</Button>
   </div>
 {:else if e.kind === "turn_done"}
   <div class="turn-done">{[e.account, e.input_tokens || e.output_tokens ? `${kfmt(e.input_tokens)} in · ${kfmt(e.output_tokens)} out` : ""].filter(Boolean).join(" · ")}</div>

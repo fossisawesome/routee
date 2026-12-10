@@ -578,6 +578,8 @@ pub fn entry_item(n: usize, e: &Entry, app: u32) -> Option<EntryItem> {
             Some(out)
         }
         Entry::Notice { level, text } => item("notice", clip(text, LINE_CHARS * 2), level == "err"),
+        Entry::File { name, bytes, .. } if new => item("file", format!("{name} · {bytes} bytes"), false),
+        Entry::File { .. } => None,
         Entry::Subagent { model, prompt, ok, elapsed_ms, .. } if new => {
             let first = prompt.lines().next().unwrap_or_default();
             let line = format!("Subagent · {model} · {}s · {first}", elapsed_ms / 1000);
