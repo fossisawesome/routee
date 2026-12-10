@@ -4,12 +4,11 @@
   import { flushSync } from "svelte";
   import type { FolderSource } from "../composer-types";
   import type { IconName } from "../icons";
-  import { folderKey } from "../projects";
+  import { folderKey, foldersFound } from "../projects";
   import Icon from "./Icon.svelte";
 
   let { source }: { source: FolderSource } = $props();
 
-  const SHOWN = 8;
   interface Option { icon: IconName; label: string; title: string; tick: boolean; run: () => void }
 
   /** The chat's folder, once it has been read. */
@@ -30,12 +29,9 @@
   }
 
   function build() {
-    const q = query.toLowerCase().trim();
     const current = source.current();
     const here = current ? folderKey(current) : "";
-    const all = source.recent();
-    // The latest few until a search, which looks through them all.
-    recent = (q ? all.filter((f) => f.cwd.toLowerCase().includes(q)) : all.slice(0, SHOWN)).map((f) => {
+    recent = foldersFound(source.recent(), query).map((f) => {
       const tick = folderKey(f.cwd) === here;
       return { icon: "folder", label: f.name, title: f.cwd, tick, run: () => { if (!tick) source.pick(f.cwd); } };
     });

@@ -1,7 +1,7 @@
 // Run with `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { folderKey, groupByProject, recentFolders, showContext, statusNotices, urgent, visibleChats, sections } from "./projects.ts";
+import { folderKey, foldersFound, groupByProject, recentFolders, showContext, statusNotices, urgent, visibleChats, sections } from "./projects.ts";
 
 const chat = (id: string, cwd: string, updated: number, status = "") => ({ id, title: id, cwd, updated, status, open_tasks: 0 });
 
@@ -35,6 +35,12 @@ test("recent folders are unique, newest first and capped", () => {
   const list = [chat("a", "/x/one", 1), chat("b", "/x/two", 3), chat("c", "/x/one/", 2), chat("d", "", 9)];
   assert.deepEqual(recentFolders(list as any).map((f) => f.name), ["two", "one"]);
   assert.equal(recentFolders(list as any, 1).length, 1);
+});
+
+test("a folder search looks past the few that are listed", () => {
+  const all = Array.from({ length: 20 }, (_, i) => ({ cwd: `C:/Work/p${i}` }));
+  assert.equal(foldersFound(all, "").length, 8);
+  assert.deepEqual(foldersFound(all, " WORK/P19 "), [{ cwd: "C:/Work/p19" }]);
 });
 
 test("the most urgent status wins", () => {

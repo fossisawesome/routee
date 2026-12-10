@@ -74,6 +74,12 @@ export function recentFolders(list: SessionSummary[], max = 8): { cwd: string; n
   return groupByProject(list.filter((s) => s.cwd)).slice(0, max).map((p) => ({ cwd: p.cwd, name: p.name }));
 }
 
+/** The folders to offer: the latest few until a search, which looks through them all. */
+export function foldersFound<T extends { cwd: string }>(all: T[], query: string, few = 8): T[] {
+  const q = query.toLowerCase().trim();
+  return q ? all.filter((f) => f.cwd.toLowerCase().includes(q)) : all.slice(0, few);
+}
+
 /** The status a closed project should show for its chats. */
 export function urgent(list: SessionSummary[]): string {
   return ["waiting", "question", "error", "running"].find((s) => list.some((c) => c.status === s)) ?? "";
