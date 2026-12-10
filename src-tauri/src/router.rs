@@ -234,6 +234,9 @@ pub struct Decision {
     /// Other models that can take this prompt, in order, for limits or safety refusals.
     #[serde(default)]
     pub fallbacks: Vec<String>,
+    /// This decision's id in the route log (`router_log`), for its outcome row.
+    #[serde(default)]
+    pub log_id: Option<String>,
 }
 
 /// What the user asked for with `/alias`, `/level`, `/effort` and `/go` prefixes.
@@ -388,6 +391,7 @@ pub fn decide(
         judged_by: None,
         questions: vec![],
         fallbacks: list.iter().skip(1).map(|m| m.id.clone()).collect(),
+        log_id: None,
     })
 }
 

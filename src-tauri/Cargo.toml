@@ -29,6 +29,7 @@ webpki-roots = "1"
 anyhow = "1"
 dirs = "5"
 uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
 which = "6"
 regex = "1"
 jiff = "0.2"
