@@ -139,4 +139,10 @@ class ChatsTest {
         val list = listOf(chat("1", "a", "p", "waiting"), chat("2", "b", "p", "question"), chat("3", "c", "p"), chat("4", "d", "p", "running"))
         assertEquals(listOf("1", "2", "3"), needsYou(list, listOf(asks("1"), asks("3"))).map { it.id })
     }
+
+    @Test
+    fun aStepLeftByAStoppedTurnIsNotStillRunning() {
+        assertEquals("Still running.", unfinished(busy = true))
+        assertEquals("Stopped before it finished.", unfinished(busy = false))
+    }
 }

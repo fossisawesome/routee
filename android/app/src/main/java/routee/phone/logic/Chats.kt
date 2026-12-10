@@ -36,6 +36,9 @@ data class Step(
     val opens: Boolean,
 )
 
+/** What an open step with no result yet says. A stopped turn leaves calls that never get one. */
+fun unfinished(busy: Boolean) = if (busy) "Still running." else "Stopped before it finished."
+
 /** Whether new [entries] hold the result of the step on screen, whose call is [open]. */
 fun reasks(open: String?, entries: List<EntryInfo>) = open != null && entries.any { it.kind == "result" && it.id == open }
 

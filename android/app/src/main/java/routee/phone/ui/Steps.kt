@@ -48,6 +48,7 @@ import routee.phone.Phone
 import routee.phone.logic.ChatItem
 import routee.phone.logic.Step
 import routee.phone.logic.StepState
+import routee.phone.logic.unfinished
 
 /** More steps than this fold behind a count. */
 private const val SHOWN = 4
@@ -187,8 +188,7 @@ internal fun StepSheet(step: OpenStep?, busy: Boolean) {
         }
         Row(Modifier.padding(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (detail.running) {
-                // A stopped turn leaves calls that never get a result.
-                Text(if (busy) "Still running." else "Stopped before it finished.", color = c.dim, fontSize = 13.sp)
+                Text(unfinished(busy), color = c.dim, fontSize = 13.sp)
             } else if (detail.output.isEmpty() && detail.diff.isEmpty()) {
                 Text("No output.", color = c.dim, fontSize = 13.sp)
             }
