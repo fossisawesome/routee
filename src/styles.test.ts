@@ -54,3 +54,26 @@ test("on-scale spacing uses --s-* tokens", () => {
   }
   assert.deepEqual(bad, []);
 });
+
+test("the focus ring is one token, solid, and fields show it too", () => {
+  assert.match(root, /--focus-ring:\s*var\(--accent\)/);
+  assert.match(rest, /:focus-visible\s*\{[^}]*outline:[^;}]*var\(--focus-ring\)/);
+  assert.match(rest, /\.field:focus-visible\s*\{[^}]*outline:[^;}]*var\(--focus-ring\)/);
+});
+
+test("touch screens get 44px targets for buttons, segments and fields", () => {
+  const m = rest.match(/@media \(hover: none\) and \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(m, "missing coarse-pointer block");
+  for (const sel of [".btn", ".seg button", ".field"]) {
+    const re = new RegExp(String.raw`${sel.replace(".", String.raw`\.`)}[^{]*\{[^}]*min-height:\s*44px`);
+    assert.match(m[1], re, `${sel} needs min-height: 44px`);
+  }
+});
+
+test("forced-colors mode keeps the focus ring, switches and borders visible", () => {
+  const m = rest.match(/@media \(forced-colors: active\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(m, "missing forced-colors block");
+  assert.match(m[1], /:focus-visible/);
+  assert.match(m[1], /\.switch/);
+  assert.match(m[1], /\.btn/);
+});
