@@ -67,6 +67,29 @@ export function displacementMap(w: number, h: number, radius: number, bezel: num
   return out;
 }
 
+/** Where the light comes from: the top left, so the rim catches it there and, dimmer, opposite. */
+const LIGHT = [-Math.SQRT1_2, -Math.SQRT1_2] as const;
+
+/**
+ * RGBA rim light for the same shape: white, with alpha strongest where the edge faces the light
+ * (or directly away from it) and fading within a few pixels of the edge.
+ */
+export function specularMap(w: number, h: number, radius: number, width = 2): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const e = roundedRectEdge(x + 0.5, y + 0.5, w, h, radius);
+      const i = (y * w + x) * 4;
+      out[i] = out[i + 1] = out[i + 2] = 255;
+      if (e.depth < 0 || e.depth > width * 4) continue;
+      const facing = Math.abs(e.nx * LIGHT[0] + e.ny * LIGHT[1]);
+      const lit = (e.nx * LIGHT[0] + e.ny * LIGHT[1]) > 0 ? 1 : 0.55;
+      out[i + 3] = 255 * Math.min(1, facing ** 3 * lit * Math.exp(-e.depth / width) * 0.9);
+    }
+  }
+  return out;
+}
+
 /** Filter parameters for an element of this size. */
 export function glassParams(w: number, h: number): { bezel: number; scale: number } {
   const bezel = Math.max(4, Math.min(28, Math.min(w, h) * 0.35));
@@ -75,11 +98,19 @@ export function glassParams(w: number, h: number): { bezel: number; scale: numbe
 
 // ---------- DOM ----------
 
-const SELECTOR = ".titlebar, .side, dialog, .popover, .ctx, .toast, .card-body, .group, .prompt";
+// The titlebar and sidebar run into the window edge, so refracting their rim would show nothing: blur only.
+const SELECTOR = "dialog, .popover, .ctx, .toast, .card-body, .group, .prompt";
 const NS = "http://www.w3.org/2000/svg";
 let host: SVGDefsElement | null = null;
 let mo: MutationObserver | null = null;
-const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((es) => { for (const e of es) fit(e.target as HTMLElement); });
+// One filter rebuild per element per frame, so dragging the window edge doesn't redraw maps every event.
+const dirty = new Set<HTMLElement>();
+let frame = 0;
+function later(el: HTMLElement) {
+  dirty.add(el);
+  if (!frame) frame = requestAnimationFrame(() => { frame = 0; const todo = [...dirty]; dirty.clear(); for (const e of todo) if (e.isConnected) fit(e); });
+}
+const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((es) => { for (const e of es) later(e.target as HTMLElement); });
 const seen = new WeakSet<Element>();
 let nextId = 0;
 const ids = new WeakMap<Element, string>();
@@ -96,7 +127,13 @@ function ensureHost(): SVGDefsElement {
   return host;
 }
 
-function mapUrl(w: number, h: number, radius: number, bezel: number): string {
+const urls = new Map<string, string>();
+
+function mapUrl(kind: "d" | "s", w: number, h: number, radius: number, bezel: number): string {
+  const key = `${kind} ${w} ${h} ${radius} ${bezel}`;
+  const hit = urls.get(key);
+  if (hit) return hit;
+  if (urls.size > 64) urls.clear();
   // Big panels get a half-size map; the filter stretches it, and a bezel is smooth anyway.
   const k = w * h > 160_000 ? 0.5 : 1;
   const mw = Math.max(1, Math.round(w * k)), mh = Math.max(1, Math.round(h * k));
@@ -105,9 +142,11 @@ function mapUrl(w: number, h: number, radius: number, bezel: number): string {
   const ctx = c.getContext("2d");
   if (!ctx) return "";
   const img = ctx.createImageData(mw, mh);
-  img.data.set(displacementMap(mw, mh, radius * k, bezel * k));
+  img.data.set(kind === "d" ? displacementMap(mw, mh, radius * k, bezel * k) : specularMap(mw, mh, radius * k, 1.5 * k));
   ctx.putImageData(img, 0, 0);
-  return c.toDataURL("image/png");
+  const url = c.toDataURL("image/png");
+  urls.set(key, url);
+  return url;
 }
 
 /** One colour channel, displaced by its own amount. */
@@ -123,8 +162,9 @@ function fit(el: HTMLElement) {
   const { bezel, scale } = glassParams(w, h);
   let id = ids.get(el);
   if (!id) { id = `glass-${nextId++}`; ids.set(el, id); }
-  const url = mapUrl(w, h, radius, bezel);
-  if (!url) return;
+  const url = mapUrl("d", w, h, radius, bezel);
+  const spec = mapUrl("s", w, h, radius, bezel);
+  if (!url || !spec) return;
   let f = document.getElementById(id) as unknown as SVGElement | null;
   if (!f) { f = document.createElementNS(NS, "filter"); f.id = id; ensureHost().appendChild(f); }
   f.setAttribute("filterUnits", "userSpaceOnUse");
@@ -136,8 +176,22 @@ function fit(el: HTMLElement) {
     channel(scale, "1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0", "r") +
     channel(Math.round(scale * 0.93), "0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0", "g") +
     channel(Math.round(scale * 0.86), "0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0", "b") +
-    `<feBlend in="r" in2="g" mode="screen" result="rg"/><feBlend in="rg" in2="b" mode="screen"/>`;
+    `<feBlend in="r" in2="g" mode="screen" result="rg"/><feBlend in="rg" in2="b" mode="screen" result="rgb"/>` +
+    `<feImage href="${spec}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" result="s"/>` +
+    `<feBlend in="s" in2="rgb" mode="normal"/>`;
   el.style.setProperty("--glass-filter", `url(#${id})`);
+}
+
+/** Elements that left the page take their filters with them, or toasts would pile them up. */
+function release(root: Element) {
+  for (const el of [root, ...root.querySelectorAll("*")]) {
+    const id = ids.get(el);
+    if (!id) continue;
+    document.getElementById(id)?.remove();
+    ids.delete(el);
+    seen.delete(el);
+    ro?.unobserve(el);
+  }
 }
 
 function adopt(root: ParentNode) {
@@ -154,7 +208,12 @@ export function setGlass(on: boolean) {
   if (on) {
     if (mo) return;
     adopt(document.body);
-    mo = new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n instanceof Element) adopt(n); });
+    mo = new MutationObserver((ms) => {
+      for (const m of ms) {
+        for (const n of m.removedNodes) if (n instanceof Element && !n.isConnected) release(n);
+        for (const n of m.addedNodes) if (n instanceof Element) adopt(n);
+      }
+    });
     mo.observe(document.body, { childList: true, subtree: true });
   } else {
     mo?.disconnect(); mo = null;

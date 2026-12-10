@@ -1,7 +1,7 @@
 // Run with `npm test`. The pure maths behind the liquid-glass UI (src/glass.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bend, displacementMap, glassParams, roundedRectEdge, uiThemeName } from "./glass.ts";
+import { bend, displacementMap, specularMap, glassParams, roundedRectEdge, uiThemeName } from "./glass.ts";
 
 test("ui theme names: routee is the default, unknown names fall back to it", () => {
   assert.equal(uiThemeName(undefined), "routee");
@@ -54,4 +54,17 @@ test("glassParams: bezel stays within bounds and scales the displacement", () =>
   assert.equal(glassParams(10, 10).bezel, 4);
   const a = glassParams(100, 100), b = glassParams(20, 20);
   assert.ok(a.scale > b.scale);
+});
+
+test("specularMap: only a thin rim, brightest facing the light", () => {
+  const w = 80, h = 60;
+  const m = specularMap(w, h, 14);
+  const a = (x: number, y: number) => m[(y * w + x) * 4 + 3];
+  assert.equal(a(40, 30), 0);
+  assert.equal(a(40, 20), 0);
+  assert.ok(a(40, 0) > 40, "top edge is lit");
+  assert.ok(a(0, 30) > 40, "left edge is lit");
+  assert.ok(a(40, 0) > a(40, h - 1), "far side is dimmer than the lit side");
+  assert.ok(a(40, h - 1) > 0, "far side still catches some light");
+  assert.ok(a(40, 0) > a(40, 3), "fades inward");
 });
