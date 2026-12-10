@@ -1,0 +1,63 @@
+/* ---------- liquid glass UI (Settings > Appearance > Interface) ----------
+   The refraction is an SVG filter per surface (src/glass.ts sets --glass-filter); this file is the
+   rest: tinted translucent fills, a specular rim, soft depth, and a backdrop with colour to refract. */
+[data-ui="glass"] {
+  --glass-tint: color-mix(in srgb, var(--fg) 7%, transparent);
+  --glass-tint-strong: color-mix(in srgb, var(--bg) 46%, transparent);
+  --glass-rim: color-mix(in srgb, var(--fg) 55%, transparent);
+  --glass-rim-soft: color-mix(in srgb, var(--fg) 14%, transparent);
+  --sep: color-mix(in srgb, var(--fg) 14%, transparent);
+  --r-sm: 10px; --r: 16px; --r-lg: 24px;
+  --shadow: 0 18px 44px rgb(0 0 0 / 0.32), 0 2px 8px rgb(0 0 0 / 0.16);
+}
+[data-ui="glass"] body {
+  background:
+    radial-gradient(52% 46% at 12% 8%, color-mix(in srgb, var(--accent) 62%, transparent), transparent 70%),
+    radial-gradient(46% 52% at 92% 18%, color-mix(in srgb, var(--accent2) 38%, transparent), transparent 72%),
+    radial-gradient(60% 50% at 70% 100%, color-mix(in srgb, var(--accent) 42%, transparent), transparent 70%),
+    radial-gradient(40% 40% at 28% 78%, color-mix(in srgb, var(--ok) 28%, transparent), transparent 70%),
+    var(--bg);
+  background-attachment: fixed;
+}
+
+/* The glass itself: clear fill, refraction + blur + saturation behind it, light on the rim. */
+[data-ui="glass"] :is(.titlebar, .side, dialog, .popover, .ctx, .toast, .card-body, .group, .prompt, .menu-shell) {
+  background: var(--glass-tint);
+  -webkit-backdrop-filter: var(--glass-filter, blur(0px)) blur(var(--s-2)) saturate(1.7) brightness(1.06);
+  backdrop-filter: var(--glass-filter, blur(0px)) blur(var(--s-2)) saturate(1.7) brightness(1.06);
+  border-color: var(--glass-rim-soft);
+  box-shadow:
+    inset 1px 1px 0 var(--glass-rim),
+    inset -1px -1px 0 var(--glass-rim-soft),
+    inset 0 0 18px color-mix(in srgb, var(--fg) 6%, transparent),
+    var(--shadow);
+}
+[data-ui="glass"] :is(.titlebar, .side) { box-shadow: inset 0 1px 0 var(--glass-rim-soft), inset 0 0 24px color-mix(in srgb, var(--fg) 4%, transparent); border-radius: 0; }
+/* Floating layers sit over busy content, so they get more body to stay readable. */
+[data-ui="glass"] :is(dialog, .popover, .ctx, .toast, .menu-shell) { background: var(--glass-tint-strong); }
+[data-ui="glass"] .backdrop { -webkit-backdrop-filter: blur(var(--s-2)); backdrop-filter: blur(var(--s-2)); }
+[data-ui="glass"] .group > * + *::before { background: var(--glass-rim-soft); }
+
+/* Controls: small glass pills. */
+[data-ui="glass"] .btn:not(.primary, .plain, .danger), [data-ui="glass"] .seg, [data-ui="glass"] .field {
+  background: var(--glass-tint); border-color: var(--glass-rim-soft);
+  box-shadow: inset 1px 1px 0 color-mix(in srgb, var(--fg) 30%, transparent), inset 0 -1px 0 var(--glass-rim-soft);
+}
+[data-ui="glass"] .btn.primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, white), var(--accent));
+  box-shadow: inset 1px 1px 0 rgb(255 255 255 / 0.5), 0 4px 14px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+[data-ui="glass"] .sess-item[aria-current="true"], [data-ui="glass"] .side-row[aria-current="page"], [data-ui="glass"] .list-item[aria-current="true"] {
+  background: color-mix(in srgb, var(--fg) 14%, transparent); box-shadow: inset 1px 1px 0 var(--glass-rim-soft);
+}
+[data-ui="glass"] .dlg-code, [data-ui="glass"] .md pre { background: color-mix(in srgb, var(--bg) 40%, transparent); }
+
+/* Without backdrop-filter support the fills need to stay readable. */
+@supports not (backdrop-filter: blur(1px)) {
+  [data-ui="glass"] :is(.titlebar, .side, dialog, .popover, .ctx, .toast, .card-body, .group, .prompt, .menu-shell) { background: var(--surface); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  [data-ui="glass"] :is(.titlebar, .side, dialog, .popover, .ctx, .toast, .card-body, .group, .prompt, .menu-shell) {
+    background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+}

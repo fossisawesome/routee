@@ -469,6 +469,12 @@ fn set_theme(e: Eng, p: Ph, name: String) -> Res<()> {
 }
 
 #[tauri::command]
+fn set_ui_theme(e: Eng, name: String) -> Res<()> {
+    e.update_cfg(|c| c.ui_theme = name).map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
 fn save_theme(theme: themes::Theme) -> Res<String> {
     themes::save(&theme).map(|p| p.display().to_string()).map_err(err)
 }
@@ -1051,6 +1057,7 @@ pub fn run() {
             skills_dir,
             list_themes,
             set_theme,
+            set_ui_theme,
             save_theme,
             provider_status,
             test_provider,

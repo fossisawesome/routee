@@ -27,6 +27,8 @@ pub struct Config {
     pub codex: CodexConfig,
     pub default_cwd: Option<String>,
     pub theme: String,
+    /// Interface style, separate from the colour theme: "routee" (default) or "glass".
+    pub ui_theme: String,
     pub accounts: Vec<Account>,
     pub failover: FailoverPolicy,
     pub router: RouterConfig,
@@ -90,6 +92,7 @@ impl Default for Config {
             codex: CodexConfig::default(),
             default_cwd: None,
             theme: "wisteria".into(),
+            ui_theme: "routee".into(),
             accounts: vec![Account::default_account()],
             failover: FailoverPolicy::default(),
             router: RouterConfig::default(),
@@ -720,6 +723,9 @@ mod tests {
     #[test]
     fn missing_keys_fall_back_to_defaults() {
         assert_eq!(Config::default().theme, "wisteria");
+        assert_eq!(Config::default().ui_theme, "routee");
+        let g: Config = toml::from_str("ui_theme = \"glass\"").unwrap();
+        assert_eq!(g.ui_theme, "glass");
         let back: Config = toml::from_str("theme = \"moss\"").unwrap();
         assert_eq!(back.theme, "moss");
         assert!(back.failover.auto_switch);
