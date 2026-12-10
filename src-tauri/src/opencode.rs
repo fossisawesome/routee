@@ -606,6 +606,66 @@ mod tests {
         }
     }
 
+    /// An opencode server that knows one session, in `C:/p`. Answers `patch` to a change of its
+    /// rules, and hands back every request as `METHOD path body`.
+    async fn fake_server(patch: u16) -> (Server, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+                let (head, body) = loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()));
+                        if body.len() >= length.unwrap_or(0usize) {
+                            break (head.to_string(), body.to_string());
+                        }
+                    }
+                    if n == 0 {
+                        break (text, String::new());
+                    }
+                };
+                let request = head.lines().next().unwrap_or_default().trim_end_matches(" HTTP/1.1").to_string();
+                let status = if request.starts_with("PATCH") { patch } else { 200 };
+                log.lock().unwrap().push(format!("{request} {body}"));
+                let reply = r#"{"data":{"id":"s1","location":{"directory":"C:/p"},"model":{"providerID":"opencode","id":"m"}}}"#;
+                let _ = sock.write_all(format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await;
+            }
+        });
+        (Server { base, password: "p".into() }, seen)
+    }
+
+    #[tokio::test]
+    async fn a_continued_session_is_given_this_turns_rules() {
+        let (srv, seen) = fake_server(200).await;
+        let got = ensure_session(&srv, "C:/p", Some("s1"), "opencode/m", "plan").await.unwrap();
+        assert_eq!(got, ("s1".to_string(), true));
+        let want = format!("PATCH /api/session/s1 {}", serde_json::json!({ "permissions": permissions("plan") }));
+        assert!(seen.lock().unwrap().contains(&want), "{:?}", seen.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_continued_session_that_refuses_the_rules_does_not_run() {
+        let (srv, _) = fake_server(400).await;
+        let e = ensure_session(&srv, "C:/p", Some("s1"), "opencode/m", "plan").await.unwrap_err();
+        assert!(e.to_string().contains("permissions"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_new_session_starts_with_the_modes_rules() {
+        let (srv, seen) = fake_server(200).await;
+        ensure_session(&srv, "C:/p", None, "opencode/m", "manual").await.unwrap();
+        let sent: Vec<String> = seen.lock().unwrap().clone();
+        let body: serde_json::Value = serde_json::from_str(sent[0].strip_prefix("POST /api/session ").unwrap()).unwrap();
+        assert_eq!(body["permissions"], permissions("manual"));
+    }
+
     #[test]
     fn free_detection() {
         let cfg = Config::default();
