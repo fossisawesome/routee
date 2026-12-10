@@ -34,3 +34,20 @@ test("Kotlin names are valid identifiers", () => {
 test("a tokens.css without markers is refused", () => {
   assert.throws(() => applyCss(":root {}", load()), /markers/);
 });
+
+// Android screens use the generated scales for padding, gaps, corner radii and text size.
+// App.kt and Chat.kt are still to be migrated.
+import { readdirSync } from "node:fs";
+const KT_DIR = new URL("../android/app/src/main/java/routee/phone/ui/", import.meta.url);
+const PENDING = new Set(["App.kt", "Chat.kt"]);
+
+test("Android UI files use Space, Radius and TypeScale for on-scale values", () => {
+  const bad: string[] = [];
+  for (const f of readdirSync(KT_DIR).filter((n) => n.endsWith(".kt") && n !== "Tokens.kt" && !PENDING.has(n))) {
+    const src = readFileSync(new URL(f, KT_DIR), "utf8");
+    for (const m of src.matchAll(/\b(?:padding|spacedBy|contentPadding)\(([^()]*)\)/g)) if (/(?<![\w.])(4|8|12|16|24|32)\.dp\b/.test(m[1])) bad.push(`${f}: ${m[0]}`);
+    for (const m of src.matchAll(/RoundedCornerShape\(([^()]*)\)/g)) if (/(?<![\w.])(8|12|16)\.dp\b/.test(m[1])) bad.push(`${f}: ${m[0]}`);
+    for (const m of src.matchAll(/fontSize\s*=\s*(11|12|13|15|20|28)\.sp\b/g)) bad.push(`${f}: ${m[0]}`);
+  }
+  assert.deepEqual(bad, []);
+});

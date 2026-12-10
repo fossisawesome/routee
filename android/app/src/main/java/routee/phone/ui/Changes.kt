@@ -55,11 +55,11 @@ internal fun ChangesSheet(view: ChangesView?) {
             Text(result.message.ifBlank { nothingToShow(result.state) }, Modifier.padding(22.dp), color = c.dim, fontSize = 14.sp)
             return@Sheet
         }
-        if (result.base.isNotBlank()) Text("Against ${result.base}", Modifier.padding(horizontal = 22.dp, vertical = 4.dp), color = c.dim, fontSize = 13.sp)
+        if (result.base.isNotBlank()) Text("Against ${result.base}", Modifier.padding(horizontal = 22.dp, vertical = Space.s1), color = c.dim, fontSize = TypeScale.fsMd)
         if (result.files.isEmpty()) Text("Nothing has changed.", Modifier.padding(22.dp), color = c.dim, fontSize = 14.sp)
         result.files.forEachIndexed { i, f -> ChangedFile(f, open == f.path, i) { open = if (open == f.path) null else f.path } }
         if (result.more > 0u) {
-            Text("and ${result.more} more files", Modifier.padding(horizontal = 22.dp, vertical = 8.dp), color = c.dim, fontSize = 13.sp)
+            Text("and ${result.more} more files", Modifier.padding(horizontal = 22.dp, vertical = Space.s2), color = c.dim, fontSize = TypeScale.fsMd)
         }
         Spacer(Modifier.size(4.dp))
     }
@@ -74,20 +74,20 @@ private fun ChangedFile(f: ChangeInfo, open: Boolean, index: Int, toggle: () -> 
                 .fillMaxWidth()
                 .clickable(role = Role.Button, onClick = toggle)
                 .heightIn(min = 52.dp)
-                .padding(horizontal = 22.dp, vertical = 8.dp),
+                .padding(horizontal = 22.dp, vertical = Space.s2),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(Modifier.weight(1f)) {
                 Text(f.path, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val say = listOf(f.kind, f.note).filter { it.isNotBlank() }.joinToString(" · ")
-                if (say.isNotEmpty()) Text(say, color = c.dim, fontSize = 12.sp)
+                if (say.isNotEmpty()) Text(say, color = c.dim, fontSize = TypeScale.fsSm)
             }
-            if (f.add > 0u) Text("+${f.add}", color = c.ok, fontSize = 13.sp)
-            if (f.del > 0u) Text("−${f.del}", color = c.err, fontSize = 13.sp)
+            if (f.add > 0u) Text("+${f.add}", color = c.ok, fontSize = TypeScale.fsMd)
+            if (f.del > 0u) Text("−${f.del}", color = c.err, fontSize = TypeScale.fsMd)
         }
         if (open && f.diff.isNotEmpty()) {
-            Box(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) { Code(changed(f.diff), c.fg) }
+            Box(Modifier.padding(horizontal = 18.dp, vertical = Space.s1)) { Code(changed(f.diff), c.fg) }
         }
     }
 }
@@ -110,7 +110,7 @@ internal fun RewindSheet(held: Boolean, text: String, checkpoint: Boolean, block
                     close()
                 }
                 .heightIn(min = 52.dp)
-                .padding(horizontal = 22.dp, vertical = 8.dp),
+                .padding(horizontal = 22.dp, vertical = Space.s2),
             verticalAlignment = Alignment.CenterVertically,
         ) { Text("Copy the message", fontSize = 16.sp) }
         rewindChoices(checkpoint).forEachIndexed { i, choice ->
@@ -120,27 +120,27 @@ internal fun RewindSheet(held: Boolean, text: String, checkpoint: Boolean, block
                     .riseIn(wait = (i + 1) * 25L)
                     .clickable(enabled = block == null, role = Role.Button) { picked = choice }
                     .heightIn(min = 52.dp)
-                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                    .padding(horizontal = 22.dp, vertical = Space.s2),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.undo, null, Modifier.size(20.dp), tint = if (block == null) c.fg else c.dim)
                 Column(Modifier.padding(start = 14.dp)) {
                     Text(choice.name, fontSize = 16.sp, color = if (block == null) c.fg else c.dim)
-                    Text(choice.note, color = c.dim, fontSize = 13.sp)
+                    Text(choice.note, color = c.dim, fontSize = TypeScale.fsMd)
                 }
             }
         }
-        if (block != null) Text(block, Modifier.padding(horizontal = 22.dp, vertical = 8.dp), color = c.warn, fontSize = 13.sp)
+        if (block != null) Text(block, Modifier.padding(horizontal = 22.dp, vertical = Space.s2), color = c.warn, fontSize = TypeScale.fsMd)
     }
     Sheet(held && picked != null, { picked = null }, "Rewind?") {
         val choice = picked
         val c = LocalColors.current
         Text(
             "To before: ${text.lines().first().take(80)}",
-            Modifier.padding(horizontal = 22.dp, vertical = 4.dp), color = c.dim, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Modifier.padding(horizontal = 22.dp, vertical = Space.s1), color = c.dim, fontSize = TypeScale.fsMd, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
-        Text(choice?.warning ?: "", Modifier.padding(horizontal = 22.dp, vertical = 8.dp), fontSize = 15.sp)
-        Row(Modifier.padding(horizontal = 18.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(choice?.warning ?: "", Modifier.padding(horizontal = 22.dp, vertical = Space.s2), fontSize = TypeScale.fsLg)
+        Row(Modifier.padding(horizontal = 18.dp, vertical = Space.s2), horizontalArrangement = Arrangement.spacedBy(Space.s2)) {
             Pill("Cancel", Modifier.weight(1f)) { picked = null }
             Pill("Rewind", Modifier.weight(1f), Kind.END, enabled = block == null) {
                 picked = null

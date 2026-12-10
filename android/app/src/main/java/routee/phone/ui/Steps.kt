@@ -64,12 +64,12 @@ private fun Fold(label: String, open: Boolean, toggle: () -> Unit, trail: @Compo
                 .clickable(role = Role.Button, onClick = toggle)
                 .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
                 .heightIn(min = 48.dp)
-                .padding(end = 12.dp),
+                .padding(end = Space.s3),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(Space.s2),
         ) {
             Icon(Icons.chevron, null, Modifier.size(16.dp).rotate(turn), tint = c.dim)
-            Text(label, color = c.dim, fontSize = 13.sp)
+            Text(label, color = c.dim, fontSize = TypeScale.fsMd)
             trail()
         }
         AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { content() }
@@ -87,7 +87,7 @@ internal fun Steps(item: ChatItem.Steps, busy: Boolean, open: Boolean, toggle: (
     val failed = item.steps.count { it.state == StepState.FAILED }
     val running = busy && item.steps.any { it.state == StepState.RUNNING }
     Fold("${item.steps.size} steps", open, toggle, trail = {
-        if (failed > 0) Text("$failed failed", color = LocalColors.current.err, fontSize = 12.sp)
+        if (failed > 0) Text("$failed failed", color = LocalColors.current.err, fontSize = TypeScale.fsSm)
         if (running) Dots(12.dp)
     }) { rows() }
 }
@@ -105,18 +105,18 @@ private fun StepRow(step: Step, busy: Boolean) {
             )
             .padding(start = if (step.sub) 18.dp else 2.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.s2),
     ) {
         Box(Modifier.width(2.dp).height(18.dp).background(if (step.state == StepState.FAILED) c.err else c.border))
         Text(
-            step.text, Modifier.weight(1f), color = c.dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+            step.text, Modifier.weight(1f), color = c.dim, fontSize = TypeScale.fsSm, fontFamily = FontFamily.Monospace,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        if (step.added > 0) Text("+${step.added}", color = c.ok, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-        if (step.removed > 0) Text("-${step.removed}", color = c.err, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        if (step.added > 0) Text("+${step.added}", color = c.ok, fontSize = TypeScale.fsSm, fontFamily = FontFamily.Monospace)
+        if (step.removed > 0) Text("-${step.removed}", color = c.err, fontSize = TypeScale.fsSm, fontFamily = FontFamily.Monospace)
         when (step.state) {
-            StepState.OK -> Text("ok", color = c.dim, fontSize = 12.sp)
-            StepState.FAILED -> Text("failed", color = c.err, fontSize = 12.sp)
+            StepState.OK -> Text("ok", color = c.dim, fontSize = TypeScale.fsSm)
+            StepState.FAILED -> Text("failed", color = c.err, fontSize = TypeScale.fsSm)
             // Without a turn running, a missing result never comes.
             StepState.RUNNING -> if (busy) Dots(12.dp)
             StepState.UNKNOWN -> {}
@@ -128,16 +128,16 @@ private fun StepRow(step: Step, busy: Boolean) {
 internal fun Thought(text: String, open: Boolean, toggle: () -> Unit) {
     val lines = text.trim().lines().size
     Fold(if (lines == 1) "Thought · 1 line" else "Thought · $lines lines", open, toggle) {
-        Text(text.trim(), Modifier.padding(start = 24.dp), color = LocalColors.current.dim, fontSize = 13.sp)
+        Text(text.trim(), Modifier.padding(start = Space.s6), color = LocalColors.current.dim, fontSize = TypeScale.fsMd)
     }
 }
 
 @Composable
 internal fun Picked(item: ChatItem.Picked, open: Boolean, toggle: () -> Unit) {
     val c = LocalColors.current
-    if (item.why.isEmpty()) return Text(item.line, color = c.dim, fontSize = 12.sp)
+    if (item.why.isEmpty()) return Text(item.line, color = c.dim, fontSize = TypeScale.fsSm)
     Fold(item.line, open, toggle) {
-        Text(item.why, Modifier.padding(start = 24.dp), color = c.dim, fontSize = 13.sp)
+        Text(item.why, Modifier.padding(start = Space.s6), color = c.dim, fontSize = TypeScale.fsMd)
     }
 }
 
@@ -161,7 +161,7 @@ internal fun changed(diff: String): AnnotatedString {
 @Composable
 internal fun Part(label: String, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, color = LocalColors.current.dim, fontSize = 12.sp)
+        Text(label, color = LocalColors.current.dim, fontSize = TypeScale.fsSm)
         content()
     }
 }
@@ -185,12 +185,12 @@ internal fun StepSheet(step: OpenStep?, busy: Boolean) {
         if (detail.output.isNotEmpty() && (detail.diff.isEmpty() || detail.error)) {
             Part("Output") { Code(detail.output, if (detail.error) c.err else c.fg) }
         }
-        Row(Modifier.padding(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.padding(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(Space.s2)) {
             if (detail.running) {
                 // A stopped turn leaves calls that never get a result.
-                Text(if (busy) "Still running." else "Stopped before it finished.", color = c.dim, fontSize = 13.sp)
+                Text(if (busy) "Still running." else "Stopped before it finished.", color = c.dim, fontSize = TypeScale.fsMd)
             } else if (detail.output.isEmpty() && detail.diff.isEmpty()) {
-                Text("No output.", color = c.dim, fontSize = 13.sp)
+                Text("No output.", color = c.dim, fontSize = TypeScale.fsMd)
             }
         }
         Spacer(Modifier.height(4.dp))

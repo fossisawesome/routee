@@ -184,12 +184,12 @@ private fun SheetView(sheets: Sheets, entry: SheetEntry) {
                 .then(if (entry.wanted) Modifier else Modifier.deaf()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.padding(top = 10.dp, bottom = 8.dp).width(36.dp).height(4.dp).clip(CircleShape).background(c.border))
+            Box(Modifier.padding(top = 10.dp, bottom = Space.s2).width(36.dp).height(4.dp).clip(CircleShape).background(c.border))
             entry.title?.let {
                 Text(it, Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 6.dp), fontSize = 18.sp)
             }
             Column(
-                Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+                Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = Space.s3),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) { entry.content(this) }
         }

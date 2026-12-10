@@ -41,7 +41,7 @@ internal fun FileChips(files: List<Attachment>) {
     if (files.isEmpty()) return
     val scroll = rememberScrollState()
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 12.dp).padding(bottom = 6.dp).animateContentSize(),
+        Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = Space.s3).padding(bottom = 6.dp).animateContentSize(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         files.forEach { f -> key(f.key) { FileChip(f) } }
@@ -71,16 +71,16 @@ private fun FileChip(f: Attachment) {
                 drawRect(c.accent.copy(alpha = 0.18f), Offset.Zero, Size(size.width * share, size.height))
             }
             .border(1.dp, if (failed) c.err.copy(alpha = 0.6f) else c.border, shape)
-            .padding(start = 12.dp),
+            .padding(start = Space.s3),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(if (isImage(f.name)) Icons.image else Icons.file, null, Modifier.size(16.dp), tint = c.dim)
         Text(
-            f.name, Modifier.widthIn(max = 150.dp).padding(horizontal = 8.dp), color = if (failed) c.err else c.fg,
-            fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            f.name, Modifier.widthIn(max = 150.dp).padding(horizontal = Space.s2), color = if (failed) c.err else c.fg,
+            fontSize = TypeScale.fsMd, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        if (f.state == FileState.READING) Text("…", Modifier.padding(end = 6.dp), color = c.dim, fontSize = 12.sp)
-        if (f.state == FileState.SENDING) Text("${(share * 100).toInt()}%", Modifier.padding(end = 6.dp), color = c.dim, fontSize = 12.sp)
+        if (f.state == FileState.READING) Text("…", Modifier.padding(end = 6.dp), color = c.dim, fontSize = TypeScale.fsSm)
+        if (f.state == FileState.SENDING) Text("${(share * 100).toInt()}%", Modifier.padding(end = 6.dp), color = c.dim, fontSize = TypeScale.fsSm)
         IconTap(Icons.close, "Remove ${f.name}") { Phone.removeFile(f.key) }
     }
 }
@@ -104,16 +104,16 @@ internal fun AttachSheet(visible: Boolean, close: () -> Unit, host: Host) {
                         go()
                     }
                     .heightIn(min = 52.dp)
-                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                    .padding(horizontal = 22.dp, vertical = Space.s2),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(icon, null, Modifier.size(22.dp), tint = c.dim)
-                Text(name, Modifier.padding(start = 16.dp), fontSize = 16.sp)
+                Text(name, Modifier.padding(start = Space.s4), fontSize = 16.sp)
             }
         }
         Text(
             "Large photos are made smaller first. Text files up to 256 KB and images up to 10 MB.",
-            Modifier.padding(horizontal = 22.dp, vertical = 8.dp), color = c.dim, fontSize = 13.sp,
+            Modifier.padding(horizontal = 22.dp, vertical = Space.s2), color = c.dim, fontSize = TypeScale.fsMd,
         )
     }
 }

@@ -91,9 +91,9 @@ fun PairScreen(step: PairStep, camera: Boolean, act: PairActions) {
         else -> ""
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.Bottom) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = Space.s3), verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
-                Text("routee", color = c.dim, fontSize = 13.sp, fontFamily = dotted)
+                Text("routee", color = c.dim, fontSize = TypeScale.fsMd, fontFamily = dotted)
                 Text("Pair", Modifier.semantics { heading() }, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
             }
             Text(count, color = c.dim, fontSize = 16.sp, fontFamily = dotted)
@@ -107,7 +107,7 @@ fun PairScreen(step: PairStep, camera: Boolean, act: PairActions) {
             label = "step",
         ) { s ->
             Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Space.s4, vertical = Space.s2),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 when (s) {
@@ -119,7 +119,7 @@ fun PairScreen(step: PairStep, camera: Boolean, act: PairActions) {
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = Space.s4, vertical = Space.s2), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when (step) {
                 is PairStep.Scanning, is PairStep.Confirm -> Pill("Cancel", Modifier.fillMaxWidth()) { act.close() }
                 is PairStep.Done -> Pill("Done", Modifier.fillMaxWidth(), Kind.SOLID) { act.close() }
@@ -131,7 +131,7 @@ fun PairScreen(step: PairStep, camera: Boolean, act: PairActions) {
                 is PairStep.Done -> "Paired · ${step.info.relay?.let { "via ${relayHost(it)}" } ?: step.info.addrs.firstOrNull() ?: "routee"}"
                 else -> "Not paired"
             }
-            Text(status, Modifier.fillMaxWidth(), color = c.dim, fontSize = 12.sp, textAlign = TextAlign.Center, maxLines = 1)
+            Text(status, Modifier.fillMaxWidth(), color = c.dim, fontSize = TypeScale.fsSm, textAlign = TextAlign.Center, maxLines = 1)
         }
     }
 }
@@ -140,9 +140,9 @@ fun PairScreen(step: PairStep, camera: Boolean, act: PairActions) {
 private fun Scanning(s: PairStep.Scanning, camera: Boolean, act: PairActions) {
     val c = LocalColors.current
     Panel {
-        Text("Scan routee's code", color = c.dim, fontSize = 13.sp)
+        Text("Scan routee's code", color = c.dim, fontSize = TypeScale.fsMd)
         if (!camera) {
-            Text("routee needs the camera to read its pairing code. The camera is used for nothing else.", fontSize = 15.sp)
+            Text("routee needs the camera to read its pairing code. The camera is used for nothing else.", fontSize = TypeScale.fsLg)
             Pill("Allow camera", Modifier.fillMaxWidth(), Kind.SOLID) { act.allowCamera() }
         } else {
             Viewfinder(act)
@@ -152,10 +152,10 @@ private fun Scanning(s: PairStep.Scanning, camera: Boolean, act: PairActions) {
                     append("Phone · Pair a phone · ")
                     withStyle(SpanStyle(color = c.accent)) { append("Show pairing code") }
                 },
-                fontSize = 13.sp,
+                fontSize = TypeScale.fsMd,
             )
         }
-        s.note?.let { Text(it, color = c.warn, fontSize = 13.sp) }
+        s.note?.let { Text(it, color = c.warn, fontSize = TypeScale.fsMd) }
     }
     Steps(1)
 }
@@ -213,18 +213,18 @@ private fun Confirm(s: PairStep.Confirm, dotted: FontFamily, act: PairActions) {
         act.expired(s)
     }
     Panel(edge = c.accent) {
-        Text("Check routee's key", color = c.dim, fontSize = 13.sp)
-        Text("routee shows its key under the code. The start should match exactly:", color = c.dim, fontSize = 13.sp)
+        Text("Check routee's key", color = c.dim, fontSize = TypeScale.fsMd)
+        Text("routee shows its key under the code. The start should match exactly:", color = c.dim, fontSize = TypeScale.fsMd)
         val spoken = "key starts " + fp.take(16).toList().joinToString(" ")
         Text(group(fp.take(16)), Modifier.clearAndSetSemantics { contentDescription = spoken }, fontSize = 24.sp, fontFamily = dotted)
-        Text(group(fp.drop(16)), color = c.dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        Text(group(fp.drop(16)), color = c.dim, fontSize = TypeScale.fsSm, fontFamily = FontFamily.Monospace)
         val relay = s.info.relay
         Text(
             if (relay != null) "Relay  ${relayHost(relay)}" else "Address  " + s.info.addrs.joinToString(", ") { "$it:${s.info.port}" },
             fontSize = 14.sp,
         )
         val left = max(0L, (expires - now) / 1000)
-        Text("Code expires in %d:%02d".format(left / 60, left % 60), color = if (left < 30) c.warn else c.dim, fontSize = 13.sp)
+        Text("Code expires in %d:%02d".format(left / 60, left % 60), color = if (left < 30) c.warn else c.dim, fontSize = TypeScale.fsMd)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Pill("No match", Modifier.weight(1f), Kind.DANGER) { act.noMatch(s) }
             Pill("It matches", Modifier.weight(1f), Kind.SOLID) { act.matches(s) }
@@ -239,7 +239,7 @@ private fun Connecting(s: PairStep.Pairing) {
     val where = s.info.relay?.let { "routee via ${relayHost(it)}" } ?: s.info.addrs.firstOrNull()?.let { "$it:${s.info.port}" } ?: "routee"
     Panel(edge = c.accent) {
         Working("Connecting to $where")
-        Text("This takes a few seconds. Keep routee open on the PC.", color = c.dim, fontSize = 13.sp)
+        Text("This takes a few seconds. Keep routee open on the PC.", color = c.dim, fontSize = TypeScale.fsMd)
     }
     Steps(3)
 }
@@ -249,7 +249,7 @@ private fun Failed(s: PairStep.Failed, act: PairActions) {
     val c = LocalColors.current
     Panel(Modifier.popIn(), edge = c.err) {
         Text(s.title.replaceFirstChar { it.uppercase() }, color = c.err, fontSize = 16.sp)
-        for (line in s.lines) Text(line, color = if (line.startsWith("·")) c.fg else c.dim, fontSize = 13.sp)
+        for (line in s.lines) Text(line, color = if (line.startsWith("·")) c.fg else c.dim, fontSize = TypeScale.fsMd)
         s.detail?.let { Code(it, c.fg) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Pill("Close", Modifier.weight(1f)) { act.close() }
@@ -266,7 +266,7 @@ private fun Paired() {
     }
     Panel(Modifier.riseIn(wait = 80), edge = c.ok) {
         Text("Paired with routee", fontSize = 16.sp)
-        Text("This phone keeps a light link to routee, so routee can tell you when a chat needs you while you're away from the PC.", color = c.dim, fontSize = 13.sp)
+        Text("This phone keeps a light link to routee, so routee can tell you when a chat needs you while you're away from the PC.", color = c.dim, fontSize = TypeScale.fsMd)
     }
 }
 
@@ -274,7 +274,7 @@ private fun Paired() {
 @Composable
 private fun Steps(current: Int) {
     val c = LocalColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.s2)) {
         listOf("Scan routee's code", "Check routee's key", "Pair").forEachIndexed { i, name ->
             val n = i + 1
             Row(Modifier.riseIn(wait = i * 50L), verticalAlignment = Alignment.CenterVertically) {
