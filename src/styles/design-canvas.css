@@ -1,0 +1,86 @@
+/* ---------- design canvas ---------- */
+.design-view { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; gap: 20px; padding: var(--s-4) 20px; overflow: hidden; position: relative; }
+.design-empty { margin: auto; display: flex; flex-direction: column; align-items: center; gap: var(--s-3); }
+.design-rail { flex: 0 0 280px; display: flex; flex-direction: column; gap: 22px; overflow: auto; min-height: 0; padding: var(--s-1) 2px var(--s-2); }
+.design-add { display: flex; flex-direction: column; gap: var(--s-2); }
+.design-add-row { display: flex; gap: var(--s-2); align-items: center; min-width: 0; }
+.design-add-row > .field { flex: 1 1 auto; min-width: 0; }
+.design-add-row.end { justify-content: flex-end; }
+.design-main { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.design-toolbar { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s-1); min-height: 36px; min-width: 0; }
+.zoom { display: inline-flex; align-items: center; flex: 0 0 auto; }
+.zoom-text { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; color: var(--dim); font-size: var(--fs-sm); }
+.comment-toggle[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.rail-toggle { display: none; }
+.sel-bar { display: flex; align-items: center; gap: var(--s-1); min-width: 0; flex: 0 1 auto; }
+.sel-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; padding: 0 6px; }
+.sel-actions { display: flex; gap: 2px; flex-shrink: 0; }
+.sel-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.design-viewport {
+  position: relative; flex: 1 1 auto; min-height: 200px; overflow: hidden; border-radius: var(--r);
+  background-color: var(--surface); cursor: grab; touch-action: none; outline: none;
+  background-image: radial-gradient(circle, var(--border) 1px, transparent 1.2px);
+  box-shadow: inset 0 0 0 1px var(--sep);
+}
+.design-viewport:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.design-viewport.panning { cursor: grabbing; }
+.design-viewport.commenting .ab-cover { cursor: crosshair; }
+.design-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; --z: 1; }
+.artboard { position: absolute; background: #fff; box-shadow: 0 0 0 calc(1px / var(--z)) var(--sep); }
+.artboard.sel { box-shadow: 0 0 0 calc(2px / var(--z)) var(--accent); }
+.artboard iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; pointer-events: none; }
+.ab-cover { position: absolute; inset: 0; cursor: default; }
+/* Labels, grips and pins stay the same size on screen at any zoom. They counter-scale with a
+   transform instead of calc()'d sizes, so a zoom step restyles them without a layout pass. */
+.ab-label {
+  position: absolute; left: 0; bottom: 100%; display: flex; gap: var(--s-2); align-items: baseline;
+  max-width: calc(100% * var(--z)); padding-bottom: 6px; font-size: var(--fs-sm); line-height: 1.3;
+  transform: scale(calc(1 / var(--z))); transform-origin: 0 100%;
+  color: var(--dim); cursor: move; user-select: none; white-space: nowrap;
+}
+.ab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg); font-weight: 500; }
+.ab-size { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.artboard.sel .ab-name { color: var(--accent); }
+.ab-grip {
+  position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize;
+  transform: translate(50%, 50%) scale(calc(1 / var(--z)));
+  border-right: 2px solid var(--dim); border-bottom: 2px solid var(--dim);
+}
+.artboard.sel .ab-grip { border-color: var(--accent); }
+.ab-pins { position: absolute; inset: 0; pointer-events: none; }
+.pin {
+  position: absolute; pointer-events: auto; transform: translate(-50%, -100%) scale(calc(1 / var(--z))); transform-origin: 50% 100%;
+  min-width: 22px; height: 22px; padding: 0 6px; font: 600 11px / 1 var(--font); border: 0;
+  background: var(--accent); color: var(--on-accent); border-radius: 11px 11px 11px 0;
+}
+.pin.done { background: var(--dim); }
+.comments { display: flex; flex-direction: column; gap: 2px; }
+.comment { display: flex; gap: 10px; align-items: flex-start; min-width: 0; padding: var(--s-1) 0; }
+.comment-check {
+  flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; padding: 0;
+  border: 1.5px solid var(--fill-strong); background: transparent;
+}
+.comment-check[aria-checked="true"] { background: var(--ok); border-color: var(--ok); }
+.comment-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left; border: 0; background: transparent; color: var(--fg); padding: 0; font: inherit; }
+.comment-text { overflow-wrap: anywhere; }
+.comment-num { color: var(--accent); font-weight: 600; margin-right: 6px; font-variant-numeric: tabular-nums; }
+.comment-meta { color: var(--dim); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.comment.done .comment-text { color: var(--dim); text-decoration: line-through; }
+.comment-pop { position: fixed; z-index: var(--z-comment); width: 300px; gap: var(--s-2); padding: 10px; }
+.design-composer { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; }
+.design-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; margin-left: -8px; }
+.form-dialog[open] { display: flex; flex-direction: column; gap: 14px; padding: 20px; width: min(560px, calc(100vw - 48px)); }
+.form-dialog textarea { min-height: 300px; resize: vertical; font-family: var(--mono); font-size: var(--fs-sm); }
+.dialog-text { margin: 0; }
+@media (max-width: 860px) {
+  .design-view { padding: var(--s-3); }
+  .rail-toggle { display: inline-flex; }
+  .design-rail {
+    position: absolute; z-index: var(--z-sheet); left: 0; top: 0; bottom: 0; width: min(300px, 86vw); padding: var(--s-4);
+    background: var(--bg); border-right: 1px solid var(--sep); box-shadow: var(--shadow);
+    transform: translateX(-104%); visibility: hidden; transition: transform var(--dur-slow) var(--ease-drawer), visibility 0s var(--dur-slow);
+  }
+  .design-view.rail-open .design-rail { transform: none; visibility: visible; transition: transform var(--dur-slow) var(--ease-drawer); }
+  .design-view.rail-open .sheet-scrim { display: block; position: absolute; inset: 0; z-index: var(--z-sheet-scrim); background: var(--scrim-light); }
+  .sel-actions .btn { padding-inline: var(--s-2); }
+}

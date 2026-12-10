@@ -1,0 +1,5 @@
+/* ---------- mcp & skills ---------- */
+.detected { display: flex; flex-direction: column; gap: 6px; padding: var(--s-3); border-radius: var(--r-sm); background: var(--fill); min-width: 0; }
+.src-path { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+.row-detail:has(.clamp) { white-space: normal; }

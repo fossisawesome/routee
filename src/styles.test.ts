@@ -3,7 +3,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+/** styles.css is a list of @imports; the tests read the parts joined in that order. */
+function loadCss(): string {
+  const index = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+  return [...index.matchAll(/@import "\.\/(styles\/[\w-]+\.css)";/g)]
+    .map((m) => readFileSync(new URL("./" + m[1], import.meta.url), "utf8"))
+    .join("\n");
+}
+const css = loadCss();
 const rootStart = css.indexOf(":root {");
 const rootEnd = rootStart + css.slice(rootStart).search(/\r?\n\}\r?\n/);
 const root = css.slice(rootStart, rootEnd);

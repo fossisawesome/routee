@@ -1,0 +1,39 @@
+/* ---------- the changes panel ---------- */
+.chat { position: relative; }
+.chat.with-changes { padding-right: var(--changes); }
+.chat { --changes: min(440px, 42%); }
+.changes {
+  position: absolute; z-index: var(--z-sheet); top: 0; right: 0; bottom: 0; width: var(--changes);
+  display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-left: 1px solid var(--sep);
+  transition: transform var(--dur-slow) var(--ease-out), opacity var(--dur-slow) var(--ease-out);
+}
+@starting-style { .changes { opacity: 0; transform: translateX(12px); } }
+.changes-head { display: flex; align-items: center; gap: var(--s-2); min-height: 52px; padding: var(--s-2) var(--s-2) var(--s-2) 14px; white-space: nowrap; }
+.changes-base { padding: 0 14px 6px; }
+.changes-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 6px var(--s-3); }
+.changes-why { padding: var(--s-3) var(--s-2); }
+.change-row { display: flex; align-items: center; gap: var(--s-2); width: 100%; min-height: 30px; padding: 0 var(--s-2); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--fg); text-align: left; }
+@media (hover: hover) and (pointer: fine) { .change-row:hover { background: var(--fill); } }
+.change-row .icon { flex: 0 0 auto; color: var(--dim); transition: transform var(--dur-fast) var(--ease-out); }
+.change-row[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.change-kind { flex: 0 0 auto; width: 10px; font-size: var(--fs-xs); font-weight: 600; color: var(--warn); }
+.change-kind.new { color: var(--ok); }
+.change-kind.deleted { color: var(--err); }
+.change-path { flex: 1 1 auto; min-width: 0; direction: rtl; text-align: left; }
+.change-diff { margin: 2px 2px var(--s-2); padding: 6px 0; border: 1px solid var(--sep); border-radius: var(--r-sm); background: var(--surface); font-size: var(--fs-sm); line-height: 1.5; overflow-x: auto; }
+.change-diff > div { display: flex; width: max-content; min-width: 100%; padding: 0 10px; }
+.change-diff hr { border: 0; border-top: 1px dashed var(--sep); margin: var(--s-1) 0; }
+.change-n { flex: 0 0 4ch; text-align: right; color: var(--dim); user-select: none; -webkit-user-select: none; }
+.change-sign { flex: 0 0 3ch; text-align: center; user-select: none; -webkit-user-select: none; }
+.change-text { white-space: pre; user-select: text; -webkit-user-select: text; }
+/* No room beside the chat: over it. */
+@media (max-width: 1000px) {
+  .chat { --changes: min(440px, 100%); }
+  .chat.with-changes { padding-right: 0; }
+  .changes { box-shadow: var(--shadow); }
+}
+
+.side-thread { display: flex; flex-direction: column; gap: 10px; padding: var(--s-1) 14px var(--s-3); margin: 0; max-width: none; }
+.side-thread > * { flex: 0 0 auto; }
+.side-ask { padding: var(--s-2) var(--s-3) var(--s-3); display: flex; flex-direction: column; gap: 6px; }
+.side-ask textarea.field { min-height: 56px; resize: none; }

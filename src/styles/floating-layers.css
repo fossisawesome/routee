@@ -1,0 +1,43 @@
+/* ---------- floating layers ---------- */
+dialog {
+  border: 1px solid var(--sep); border-radius: var(--r-lg); padding: 0; background: var(--surface); color: var(--fg);
+  box-shadow: var(--shadow); max-width: min(640px, calc(100vw - 48px)); max-height: 80vh; width: 100%;
+}
+/* Dialogs are not browser modals (modal.ts): they are placed and shaded here. */
+:where(#layers) dialog { position: fixed; inset: 0; margin: auto; height: fit-content; overflow: auto; }
+.backdrop { position: fixed; inset: var(--titlebar, 0px) 0 0 0; background: var(--scrim); }
+/* Shared by the popover and the right-click menu. */
+.menu-shell, .popover, .ctx {
+  background: var(--surface); border: 1px solid var(--sep); box-shadow: var(--shadow); padding: var(--s-1); display: flex; flex-direction: column;
+}
+.popover {
+  position: absolute; z-index: var(--z-popover); border-radius: var(--r);
+  transform-origin: var(--origin, bottom left);
+  transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+.popover[hidden] { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style { .popover:not([hidden]) { opacity: 0; transform: scale(0.97); } }
+}
+
+/* The right-click menu. Above dialogs and toasts; it appears at once, like a system menu. */
+.ctx {
+  position: fixed; z-index: var(--z-menu); min-width: 160px; border-radius: var(--r-sm);
+  user-select: none; -webkit-user-select: none;
+}
+.ctx button { text-align: left; background: none; border: 0; border-radius: 4px; padding: 5px 10px; color: inherit; font: inherit; }
+.ctx button.on { background: var(--fill); }
+.ctx button[aria-disabled="true"] { color: var(--dim); opacity: 0.6; }
+
+.toasts {
+  position: fixed; right: 20px; bottom: 20px; z-index: var(--z-toast); display: flex; flex-direction: column; gap: var(--s-2);
+  align-items: flex-end; pointer-events: none;
+}
+.toast {
+  pointer-events: auto; max-width: min(420px, calc(100vw - 40px)); overflow-wrap: anywhere;
+  background: var(--surface); border: 1px solid var(--sep); border-radius: var(--r); box-shadow: var(--shadow);
+  padding: 10px 14px; display: flex; gap: 10px; align-items: center;
+  transition: opacity var(--dur-long) var(--ease-out), transform var(--dur-long) var(--ease-out);
+}
+.toast.entering { opacity: 0; transform: translateY(8px); }
+.toast.leaving { opacity: 0; transform: translateY(8px); transition-duration: var(--dur-med); }

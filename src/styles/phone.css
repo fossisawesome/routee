@@ -1,0 +1,12 @@
+/* ---------- phone ---------- */
+.btn-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.status-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.status-line > .dot { transform: translateY(-1px); }
+.status-line.err > span:last-child { color: var(--err); }
+.status-line.err .dim { color: var(--dim); }
+.pair { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: var(--s-2) 0; text-align: center; min-width: 0; }
+.pair-qr { width: min(100%, 240px); height: auto; image-rendering: pixelated; border-radius: var(--r-sm); }
+.pair-where { color: var(--dim); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pair-key { display: flex; flex-direction: column; gap: 2px; align-items: center; }
+.pair-key .display { font-size: 18px; color: var(--fg); }
+.pair-timer { font-size: var(--fs-lg); color: var(--fg); font-variant-numeric: tabular-nums; }

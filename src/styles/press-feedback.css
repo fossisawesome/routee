@@ -1,0 +1,41 @@
+/* ---------- press feedback (pointer only; keyboard actions never animate) ---------- */
+.btn:active:not(:disabled), .seg button:active, .li[role="button"]:active { transform: scale(0.97); }
+.li[role="button"] { transition: transform var(--dur-base) var(--ease-out), background-color var(--dur-base) ease; }
+
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled) { background: var(--fill-strong); }
+  .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--fg)); }
+  .btn.plain:hover:not(:disabled), .btn.danger:hover:not(:disabled) { background: var(--fill); }
+  .li[role="button"]:hover { background: var(--fill); }
+  .seg button:hover { color: var(--fg); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dot.run { animation: pulse 1.2s ease-in-out infinite; }
+}
+@keyframes pulse { 50% { opacity: 0.35; } }
+
+/* Touch screens: 44px targets. */
+@media (hover: none) and (pointer: coarse) {
+  .btn, .seg button, .field { min-height: 44px; }
+  .btn.icon { width: 44px; }
+}
+
+/* Forced colours (Windows high contrast): let the system palette draw edges, rings and state. */
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+  .btn { border-color: ButtonText; }
+  .btn.primary { background: Highlight; color: HighlightText; }
+  .switch { border: 1px solid ButtonText; forced-color-adjust: none; background: Canvas; }
+  .switch::after { background: ButtonText; }
+  .switch[aria-checked="true"] { background: Highlight; }
+  .switch[aria-checked="true"]::after { background: HighlightText; }
+  .field { border-color: ButtonText; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-property: opacity, background-color, color !important; transition-duration: 100ms !important; }
+  .btn.loading::before { animation: none; border-right-color: currentColor; opacity: 0.6; }
+  .btn:active, .seg button:active, .li[role="button"]:active, .theme-card:active { transform: none; }
+  .toast.entering, .toast.leaving { transform: none; }
+}
