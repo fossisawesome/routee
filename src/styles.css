@@ -141,6 +141,30 @@ code, pre, kbd, .mono { font-family: var(--mono); font-size: var(--fs-sm); }
 .btn.sm { min-height: 26px; padding: 0 var(--s-3); }
 .btn.sm.icon { width: 26px; padding: 0; }
 .btn:disabled { opacity: 0.4; cursor: default; }
+.btn.loading { pointer-events: none; }
+.btn.loading:disabled { opacity: 0.7; }
+.btn.loading::before { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin 700ms linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Tooltip: put data-tip="text" on any element. Hover (pointer) or keyboard focus shows it above. */
+[data-tip] { position: relative; }
+[data-tip]::after {
+  content: attr(data-tip); position: absolute; z-index: var(--z-popover); left: 50%; bottom: calc(100% + var(--s-1)); transform: translateX(-50%);
+  padding: var(--s-1) var(--s-2); border-radius: var(--r-sm); background: var(--surface); border: 1px solid var(--sep); box-shadow: var(--shadow);
+  color: var(--fg); font-size: var(--fs-sm); font-weight: 400; line-height: 1.3; white-space: nowrap; pointer-events: none;
+  opacity: 0; visibility: hidden; transition: opacity var(--dur-fast) var(--ease-out);
+}
+[data-tip]:focus-visible::after { opacity: 1; visibility: visible; }
+@media (hover: hover) and (pointer: fine) {
+  [data-tip]:hover::after { opacity: 1; visibility: visible; transition-delay: 400ms; }
+}
+
+.badge { display: inline-flex; align-items: center; gap: var(--s-1); padding: 1px var(--s-2); border-radius: var(--r-pill); background: var(--fill); color: var(--dim); font-size: var(--fs-xs); font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.badge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.badge.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.badge.err { color: var(--err); background: color-mix(in srgb, var(--err) 14%, transparent); }
+.badge.acc { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+
 
 .switch {
   position: relative; flex: 0 0 auto; width: 38px; height: 22px; border-radius: var(--r-pill); border: 0; padding: 0;
@@ -773,6 +797,7 @@ body.hide-thinking .msg-thinking { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-property: opacity, background-color, color !important; transition-duration: 100ms !important; }
+  .btn.loading::before { animation: none; border-right-color: currentColor; opacity: 0.6; }
   .btn:active, .seg button:active, .li[role="button"]:active, .theme-card:active { transform: none; }
   .toast.entering, .toast.leaving { transform: none; }
 }

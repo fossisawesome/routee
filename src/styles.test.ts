@@ -95,3 +95,28 @@ test("fields have disabled, read-only and invalid states", () => {
 test("buttons have a small size", () => {
   assert.match(rest, /\.btn\.sm\s*\{[^}]*min-height:/);
 });
+
+test("buttons have a loading state that spins and is skipped under reduced motion", () => {
+  assert.match(rest, /\.btn\.loading::before\s*\{[^}]*animation:\s*spin/);
+  assert.match(rest, /\.btn\.loading\s*\{[^}]*pointer-events:\s*none/);
+  assert.match(rest, /@keyframes spin/);
+  const reduce = rest.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+  assert.match(reduce, /\.btn\.loading::before/);
+});
+
+test("tooltips come from data-tip, on hover with a pointer and on keyboard focus", () => {
+  assert.match(rest, /\[data-tip\]::after\s*\{[^}]*content:\s*attr\(data-tip\)/);
+  assert.match(rest, /\[data-tip\]:focus-visible::after/);
+  assert.match(rest, /@media \(hover: hover\) and \(pointer: fine\)\s*\{[^}]*\[data-tip\]:hover::after/);
+  assert.match(rest, /\[data-tip\]::after\s*\{[^}]*z-index:\s*var\(--z-popover\)/);
+});
+
+test("badges have a tone for each status colour", () => {
+  for (const tone of ["ok", "warn", "err", "acc"]) assert.match(rest, new RegExp(String.raw`\.badge\.${tone}\s*\{`));
+});
+
+test("the gallery is only reachable in dev builds", () => {
+  const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  assert.match(main, /import\.meta\.env\.DEV && devParams\?\.get\("view"\) === "gallery"[\s\S]{0,120}import\("\.\/dev\/Gallery\.svelte"\)/);
+  assert.equal((main.match(/import\("[^"]*Gallery\.svelte"\)/g) ?? []).length, 1);
+});
