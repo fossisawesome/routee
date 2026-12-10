@@ -189,3 +189,14 @@ test("searching a long chat keeps your place in it", async () => {
   assert.equal(view.scroller.scrollHeight - view.scroller.scrollTop, below);
   onDraw(undefined);
 });
+
+test("only a left or middle click follows a link", async () => {
+  await view.open("a");
+  const click = (type: string, button: number) => view.thread.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { button }));
+  click("auxclick", 2);
+  click("auxclick", 3);
+  assert.deepEqual(called("open_link"), []);
+  click("click", 0);
+  click("auxclick", 1);
+  assert.equal(called("open_link").length, 2);
+});
