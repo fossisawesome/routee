@@ -61,6 +61,16 @@ test("a change made elsewhere doesn't replace what is being typed", async () => 
   assert.equal(input.value, "45");
 });
 
+test("a number over its limit shows as the limit once it is saved", async () => {
+  const { root } = await draw("components/Field.svelte", cooldown);
+  const [input] = root.all("input");
+  type(input, "9999");
+  input.dispatchEvent(new Event("change"));
+  await settle();
+  assert.equal(saved.failover.cooldown_minutes, 1440);
+  assert.equal(input.value, "1440");
+});
+
 test("a number whose save failed stays as it was typed", async () => {
   backend({ save_config: () => { throw "disk full"; } });
   const { root } = await draw("components/Field.svelte", cooldown);
