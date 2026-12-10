@@ -2844,13 +2844,7 @@ impl Engine {
             }
         };
         let mut args = claude::build_args(&spec);
-        if cfg.safety.max_turn_usd > 0.0 {
-            args.push("--max-budget-usd".into());
-            args.push(format!("{:.2}", cfg.safety.max_turn_usd));
-        }
-        if session.side_of.is_some() {
-            args.extend(claude::SIDE_CHAT_FLAGS.iter().map(|f| f.to_string()));
-        }
+        args.extend(claude::extra_args(cfg.safety.max_turn_usd, session.side_of.is_some()));
         // Attached images go in as content blocks, which needs the stream-json input format.
         let images: Vec<(&str, Vec<u8>)> = self
             .turn_images

@@ -25,6 +25,19 @@ pub const UNTRUSTED_FLAGS: &[&str] = &["--restricted", "--safe-mode", "--strict-
 /// still run something there, so only the reading tools and routee's own MCP server are loaded.
 pub const SIDE_CHAT_FLAGS: &[&str] = &["--tools", "Read,Grep,Glob", "--strict-mcp-config"];
 
+/// What a chat's turn adds to [`build_args`]: its spend cap, and a side chat's flags.
+pub fn extra_args(max_usd: f64, side_chat: bool) -> Vec<String> {
+    let mut args = Vec::new();
+    if max_usd > 0.0 {
+        args.push("--max-budget-usd".into());
+        args.push(format!("{max_usd:.2}"));
+    }
+    if side_chat {
+        args.extend(SIDE_CHAT_FLAGS.iter().map(|f| f.to_string()));
+    }
+    args
+}
+
 pub struct RunSpec {
     pub model: String,
     pub effort: String,
@@ -312,6 +325,13 @@ mod tests {
         assert!(s.contains("--permission-mode acceptEdits"));
         assert!(s.contains("--resume abc"));
         assert!(s.contains("--permission-prompt-tool mcp__routee__approve"));
+    }
+
+    #[test]
+    fn a_side_chat_gets_only_reading_tools_and_routees_own_server() {
+        assert_eq!(extra_args(0.0, true), ["--tools", "Read,Grep,Glob", "--strict-mcp-config"]);
+        assert_eq!(extra_args(1.5, true)[..2], ["--max-budget-usd", "1.50"]);
+        assert!(extra_args(0.0, false).is_empty(), "an ordinary chat keeps its tools");
     }
 
     #[test]
