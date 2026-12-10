@@ -465,6 +465,15 @@ mod tests {
     }
 
     #[test]
+    fn a_new_file_past_the_line_budget_is_not_read() {
+        let t = Temp::new("budget");
+        // Read, it would be called binary.
+        std::fs::write(t.0.join("big.bin"), b"a\0b\nc\n").unwrap();
+        let f = new_file(t.s(), "big.bin", &mut 0);
+        assert_eq!((f.note, f.add, f.hunks.len()), (Some("large"), 0, 0));
+    }
+
+    #[test]
     fn an_untrusted_folder_is_refused() {
         let t = Temp::new("trust");
         let mut cfg = Config::default();
