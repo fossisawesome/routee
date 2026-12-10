@@ -160,7 +160,7 @@ export function commands(): Command[] {
     { group: "Actions", label: "Stop current turn", hint: "Esc", run: () => session.stop() },
     ...MODES.map((m) => ({ group: "Mode", label: `Mode: ${m.label}`, hint: "Shift Tab", run: () => store.setMode(m.id) })),
     ...store.themes.map((t) => ({ group: "Theme", label: `Theme: ${t.name}`, hint: "", run: async () => { applyTheme(t); await store.write(() => api.setTheme(t.name)); store.config.theme = t.name; renderChrome(); } })),
-    ...(["routee", "glass"] as const).map((u) => ({ group: "Theme", label: `Interface: ${u === "glass" ? "Liquid glass" : "Routee"}`, hint: "", run: async () => { applyUiTheme(u); await store.write(() => api.setUiTheme(u)); store.config.ui_theme = u; } })),
+    ...(["routee", "glass"] as const).map((u) => ({ group: "Theme", label: `Interface: ${u === "glass" ? "Glass" : "Routee"}`, hint: "", run: async () => { applyUiTheme(u); await store.write(() => api.setUiTheme(u)); store.config.ui_theme = u; } })),
     { group: "Toggle", label: "Toggle router", hint: "", run: () => { store.saveConfig((c) => (c.router.enabled = !c.router.enabled)); } },
     { group: "Toggle", label: "Toggle token saver", hint: "", run: () => { store.saveConfig((c) => (c.optimize.enabled = !c.optimize.enabled)); } },
     { group: "Toggle", label: "Toggle thinking", hint: "", run: () => { store.saveConfig((c) => (c.show_thinking = !c.show_thinking)); } },

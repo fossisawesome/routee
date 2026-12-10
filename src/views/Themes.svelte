@@ -16,7 +16,7 @@
 
   const UIS = [
     { id: "routee", label: "Routee", blurb: "Flat, calm and minimal. The default." },
-    { id: "glass", label: "Liquid glass", blurb: "Clear panes that refract what is behind them." },
+    { id: "glass", label: "Glass", blurb: "Clear panes that refract what is behind them." },
   ];
   let ui = $state(uiThemeName(untrack(() => store.config.ui_theme)));
   async function pickUi(id: string) {
