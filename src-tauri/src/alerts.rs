@@ -18,6 +18,11 @@ fn reason(ev: &UiEvent, last: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether `ev` ends a turn of a chat that isn't done: another turn runs, or a prompt waits.
+fn goes_on(ev: &UiEvent, busy: bool, queued: bool) -> bool {
+    matches!(ev, UiEvent::Busy { .. }) && (busy || queued)
+}
+
 pub fn on_event(engine: &Engine, app: &AppHandle, ev: &UiEvent) {
     let session_id = match ev {
         UiEvent::Permission { session_id, .. } | UiEvent::Busy { session_id, busy: false } => session_id,
@@ -29,7 +34,7 @@ pub fn on_event(engine: &Engine, app: &AppHandle, ev: &UiEvent) {
     }
     // A side chat is part of the chat beside it, and a queued prompt means it isn't done yet.
     let Some((title, last)) = engine.alert_info(session_id) else { return };
-    if matches!(ev, UiEvent::Busy { .. }) && (engine.is_busy(session_id) || engine.has_queued(session_id)) {
+    if goes_on(ev, engine.is_busy(session_id), engine.has_queued(session_id)) {
         return;
     }
     let Some(why) = reason(ev, last) else { return };
@@ -51,5 +56,15 @@ mod tests {
         assert_eq!(reason(&done, "question"), Some("Has a question for you"));
         assert_eq!(reason(&UiEvent::Busy { session_id: "s".into(), busy: true }, ""), None);
         assert_eq!(reason(&UiEvent::Sessions, ""), None);
+    }
+
+    #[test]
+    fn a_chat_that_is_still_going_is_not_called_finished() {
+        let done = UiEvent::Busy { session_id: "s".into(), busy: false };
+        assert!(goes_on(&done, true, false), "the next turn had already started");
+        assert!(goes_on(&done, false, true), "a prompt was waiting");
+        assert!(!goes_on(&done, false, false));
+        let ask = UiEvent::Permission { request_id: "r".into(), session_id: "s".into(), tool_name: "Bash".into(), input: serde_json::json!({}) };
+        assert!(!goes_on(&ask, true, true), "an approval always needs an answer");
     }
 }
