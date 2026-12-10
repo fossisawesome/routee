@@ -169,3 +169,10 @@ test("deleting a chat that isn't open gives the prompt box the focus back", asyn
   await view.remove("b");
   assert.equal(document.activeElement, view.input);
 });
+
+test("a chat deleted elsewhere is left", async () => {
+  await view.open("a");
+  chats.delete("a");
+  await view.refreshSessions();
+  assert.equal(view.current.id, "b");
+});
