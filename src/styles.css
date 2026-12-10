@@ -466,6 +466,8 @@ body.hide-thinking .msg-thinking { display: none; }
 .diff-add { color: var(--ok); }
 .toggle-out { background: none; border: 0; color: var(--fg); padding: 4px 0 0; font: inherit; font-family: var(--font); font-size: 12px; }
 .rewind { display: flex; justify-content: flex-end; margin-top: -8px; }
+.file-card { border-radius: var(--r); background: var(--surface); border: 1px solid var(--sep); padding: 10px 14px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.file-card .file-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; flex: 1 1 200px; }
 .clarify { border-radius: var(--r); background: var(--surface); border: 1px solid var(--sep); padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
 .clarify ul { margin: 4px 0 8px; padding-left: 18px; }
 .turn-done { font-size: 11px; color: var(--dim); text-align: center; padding: 2px 0 6px; }

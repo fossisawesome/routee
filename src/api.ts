@@ -105,6 +105,7 @@ export type Entry =
   | { kind: "subagent"; model: string; prompt: string; output: string; ok: boolean; elapsed_ms: number }
   | { kind: "notice"; level: "dim" | "warn" | "err" | string; text: string }
   | { kind: "clarify"; questions: string[]; prompt: string }
+  | { kind: "file"; name: string; path: string; bytes: number }
   | { kind: "turn_done"; cost_usd: number; input_tokens: number; output_tokens: number; account: string | null };
 
 export interface Session {
@@ -473,6 +474,7 @@ export const api = {
   artifactPublish: (session: string, kind: string, content: string) => invoke<string>("artifact_publish", { session, kind, content }),
   artifactRead: (session: string, path: string) => invoke<string>("artifact_read", { session, path }),
   artifactSave: (name: string, content: string) => invoke<void>("artifact_save", { name, content }),
+  fileSave: (path: string) => invoke<void>("file_save", { path }),
   folderTrust: (cwd: string) => invoke<FolderTrust>("folder_trust", { cwd }),
   trustFolder: (cwd: string) => invoke<string>("trust_folder", { cwd }),
   untrustFolder: (cwd: string) => invoke<string[]>("untrust_folder", { cwd }),

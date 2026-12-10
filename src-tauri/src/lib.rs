@@ -765,6 +765,23 @@ async fn artifact_save(window: tauri::WebviewWindow, name: String, content: Stri
     std::fs::write(to.into_path().map_err(err)?, content).map_err(err)
 }
 
+/// Copies a file the agent left in a session's outputs folder to a place the user picks. Only files
+/// inside that folder are read: the page never names a source outside it.
+#[tauri::command]
+async fn file_save(window: tauri::WebviewWindow, path: String) -> Res<()> {
+    use tauri_plugin_dialog::DialogExt;
+    let root = config::routee_home().join("outputs");
+    let src = std::path::PathBuf::from(&path).canonicalize().map_err(err)?;
+    let root = root.canonicalize().map_err(err)?;
+    if !src.starts_with(&root) || !src.is_file() {
+        return Err("That file isn't one routee made for this chat.".into());
+    }
+    let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let Some(to) = window.dialog().file().set_parent(&window).set_file_name(name).blocking_save_file() else { return Ok(()) };
+    std::fs::copy(&src, to.into_path().map_err(err)?).map_err(err)?;
+    Ok(())
+}
+
 // ---------- the changes panel ----------
 
 #[tauri::command]
@@ -1065,6 +1082,7 @@ pub fn run() {
             artifact_publish,
             artifact_read,
             artifact_save,
+            file_save,
             folder_trust,
             trust_folder,
             untrust_folder,

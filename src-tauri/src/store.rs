@@ -27,6 +27,8 @@ pub enum Entry {
     ToolResult { tool_use_id: String, content: String, is_error: bool },
     Subagent { model: String, prompt: String, output: String, ok: bool, elapsed_ms: u64 },
     Notice { level: String, text: String },
+    /// A file the agent left in the session's outputs folder during a turn, offered for download.
+    File { name: String, path: String, bytes: u64 },
     /// The judge wants more information before running; `prompt` is what the user sent.
     Clarify { questions: Vec<String>, prompt: String },
     TurnDone { cost_usd: f64, input_tokens: u64, output_tokens: u64, account: Option<String> },

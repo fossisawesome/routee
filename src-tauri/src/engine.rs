@@ -489,6 +489,29 @@ impl Engine {
         self.push(id, Entry::Notice { level: level.into(), text: text.into() });
     }
 
+    /// Where the agent puts files for the user to download: one folder per session, outside the project.
+    pub fn outputs_dir(session_id: &str) -> std::path::PathBuf {
+        routee_home().join("outputs").join(session_id)
+    }
+
+    /// Offers every file the turn left in the outputs folder (written at or after `since`), oldest name first.
+    fn offer_outputs(&self, session_id: &str, since: std::time::SystemTime) {
+        const MAX_FILES: usize = 20;
+        let Ok(dir) = std::fs::read_dir(Self::outputs_dir(session_id)) else { return };
+        let mut found: Vec<(String, String, u64)> = dir
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let meta = e.metadata().ok()?;
+                let modified = meta.modified().ok()?;
+                (meta.is_file() && modified >= since).then(|| (e.file_name().to_string_lossy().into_owned(), e.path().display().to_string(), meta.len()))
+            })
+            .collect();
+        found.sort();
+        for (name, path, bytes) in found.into_iter().take(MAX_FILES) {
+            self.push(session_id, Entry::File { name, path, bytes });
+        }
+    }
+
     pub fn is_busy(&self, id: &str) -> bool {
         self.running.lock().unwrap().contains_key(id)
     }
@@ -1070,11 +1093,13 @@ impl Engine {
             );
         }
 
+        let turn_started = std::time::SystemTime::now();
         let result = self.clone().turn(&session_id, &raw_prompt, &attached_text, &mode, first_turn, &opts, &cancelled).await;
         let failed = result.is_err();
         if let Err(e) = result {
             self.notice(&session_id, "err", e.to_string());
         }
+        self.offer_outputs(&session_id, turn_started);
         self.drop_turn_images(&session_id);
         // The queue goes on only after a turn that ended normally. A stop, an error or a
         // clarifying question hands the waiting prompts back instead: they may no longer fit.
@@ -1168,6 +1193,13 @@ impl Engine {
                 );
             }
         }
+        // Where files for the user go: routee offers each one for download after the turn.
+        let outputs = Self::outputs_dir(session_id);
+        let _ = std::fs::create_dir_all(&outputs);
+        prompt = format!(
+            "[routee] If you make a file the user should keep (a report, export, generated image or similar), save it in {} and name it in your reply. Plan mode can't write files.\n\n{prompt}",
+            outputs.display()
+        );
         // Attached text files go after the request, untouched by the token saver.
         prompt.push_str(attached);
 
