@@ -14,7 +14,7 @@ const SVELTE = "routee-test:svelte";
 
 registerHooks({
   resolve(spec, ctx, next) {
-    // Svelte as the app runs it, but for mounting, which needs a page.
+    // Svelte as the app runs it, but for mounting, which needs a page, and a hook on drawing.
     if (spec === "svelte" && ctx.parentURL !== SVELTE && !ctx.parentURL?.includes("/node_modules/")) return { url: SVELTE, shortCircuit: true };
     const at = spec.startsWith(".") && ctx.parentURL?.startsWith("file:") ? new URL(`${spec}.ts`, ctx.parentURL) : null;
     if (at && existsSync(at)) return next(at.href, ctx);
@@ -23,7 +23,13 @@ registerHooks({
   },
   load(url, ctx, next) {
     if (url === SVELTE) {
-      const source = `export * from "svelte";
+      const source = `import { flushSync as draw } from "svelte";
+        export * from "svelte";
+        export const flushSync = (fn) => {
+          const out = draw(fn);
+          globalThis.routeeDrawn?.();
+          return out;
+        };
         export const mount = (component, options) => component(options);
         export const unmount = () => {};`;
       return { format: "module", source, shortCircuit: true };
@@ -45,6 +51,9 @@ registerHooks({
 const mounts = (globalThis.routeeMounts = new Map());
 /** What happens when the component in `file` ("Chat.svelte") is mounted. It is given its props. */
 export const onMount = (file, fn) => mounts.set(file, fn);
+
+/** Runs `fn` each time the page would have been drawn (after a `flushSync`). */
+export const onDraw = (fn) => (globalThis.routeeDrawn = fn);
 
 const answers = new Map();
 /** Every command sent to the backend, in order, as `[name, args]`. */
