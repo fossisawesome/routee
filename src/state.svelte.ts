@@ -42,7 +42,7 @@ class Store {
   get mode(): Mode {
     this.rev;
     // "routee.mode" is the one mode from before sessions had their own.
-    return (localStorage.getItem(sessionKey("mode")) || localStorage.getItem("routee.mode") || "auto") as Mode;
+    return (localStorage.getItem(sessionKey("mode")) || localStorage.getItem("routee.mode") || "accept-edits") as Mode;
   }
 
   async init() {
