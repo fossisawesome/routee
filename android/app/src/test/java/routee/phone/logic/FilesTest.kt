@@ -1,9 +1,11 @@
 package routee.phone.logic
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import routee.phone.FileState
 
 class FilesTest {
     @Test
@@ -83,5 +85,14 @@ class FilesTest {
         assertEquals("Connect to your PC first.", rewindBlock(false, true, false))
         assertEquals("Unlock the phone to rewind.", rewindBlock(true, false, false))
         assertEquals("Wait for this turn to finish.", rewindBlock(true, true, true))
+    }
+
+    @Test
+    fun aRemovedFileThatFailedIsDroppedOnThePc() {
+        assertTrue(dropsWhenRemoved(FileState.FAILED))
+        assertTrue(dropsWhenRemoved(FileState.READY))
+        // The upload drops these when it sees they're gone.
+        assertFalse(dropsWhenRemoved(FileState.SENDING))
+        assertFalse(dropsWhenRemoved(FileState.READING))
     }
 }

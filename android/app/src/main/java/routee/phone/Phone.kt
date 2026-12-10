@@ -13,6 +13,7 @@ import uniffi.routee_phone.Message
 import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.SessionInfo
+import routee.phone.logic.dropsWhenRemoved
 import routee.phone.logic.newlyReturned
 import routee.phone.logic.parts
 import routee.phone.logic.reasks
@@ -556,9 +557,7 @@ object Phone : LinkListener {
     fun removeFile(key: Long) {
         val f = attachments.firstOrNull { it.key == key } ?: return
         attachments = attachments - f
-        // One still on its way is dropped by [transfer] when it sees it's gone. A failed one
-        // may still hold a place on the PC, which ignores a drop for what it already dropped.
-        if (f.state != FileState.SENDING && f.state != FileState.READING) f.id?.let { send(Message.UploadDrop(it)) }
+        if (dropsWhenRemoved(f.state)) f.id?.let { send(Message.UploadDrop(it)) }
         changed()
     }
 

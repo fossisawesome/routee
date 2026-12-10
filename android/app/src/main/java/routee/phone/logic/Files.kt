@@ -1,5 +1,7 @@
 package routee.phone.logic
 
+import routee.phone.FileState
+
 /** What one prompt takes: routee refuses more, these only tell the person sooner. */
 const val MAX_FILES = 8
 const val MAX_TOTAL = 20L * 1024 * 1024
@@ -96,3 +98,10 @@ fun rewindBlock(connected: Boolean, unlocked: Boolean, busy: Boolean): String? =
     busy -> "Wait for this turn to finish."
     else -> null
 }
+
+/**
+ * Whether taking a file out of the box in [state] tells routee to drop it. One still on its way is
+ * dropped by the upload itself when it sees it's gone. A failed one may still hold a place on the
+ * PC, which ignores a drop for what it already dropped.
+ */
+fun dropsWhenRemoved(state: FileState) = state != FileState.SENDING && state != FileState.READING
