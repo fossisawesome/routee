@@ -685,6 +685,21 @@ mod tests {
     }
 
     #[test]
+    fn a_save_swaps_the_file_in_rather_than_writing_over_it() {
+        let dir = std::env::temp_dir().join(format!("routee-swap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, old) = (dir.join("a.json"), dir.join("old.json"));
+        write_whole(&path, b"first").unwrap();
+        // A second name for the file as it was. Writing over it, which a crash could leave half
+        // done, would show here.
+        std::fs::hard_link(&path, &old).unwrap();
+        write_whole(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        assert_eq!(std::fs::read(&old).unwrap(), b"first");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn long_names_are_clipped_to_max_name() {
         let long = "x".repeat(500);
         let mut cfg = Config::default();
