@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.roundToInt
+import routee.phone.logic.inkOn
+import routee.phone.logic.luminance
 import uniffi.routee_phone.Message
 
 /**
@@ -41,9 +43,9 @@ object Palette {
     /** Text on an accent-coloured surface: black or white, whichever has more contrast (as on the desktop). */
     val onAccent: Int get() = on(accent)
     /** Black or white, whichever reads better on [fill]. */
-    fun on(fill: Int): Int = if (lum(fill) > 0.179) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+    fun on(fill: Int): Int = inkOn(fill)
     /** True for light themes such as paper, where off switches get an outline to stay visible. */
-    val light: Boolean get() = lum(bg) > 0.4
+    val light: Boolean get() = luminance(bg) > 0.4
 
     /** Called on the main thread after the colours change. */
     val listeners = CopyOnWriteArraySet<() -> Unit>()
@@ -109,15 +111,6 @@ object Palette {
     }
 
     private fun hex(c: Int) = String.format("#%06x", c and 0xFFFFFF)
-
-    /** WCAG relative luminance. */
-    private fun lum(c: Int): Double {
-        fun ch(shift: Int): Double {
-            val s = ((c shr shift) and 0xFF) / 255.0
-            return if (s <= 0.03928) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
-    }
 }
 
 /** [a] moved [t] of the way towards [b], opaque. */
