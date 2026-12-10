@@ -152,7 +152,12 @@ jobs:
         run: |
           mkdir -p sbom
           for crate in src-tauri phone-core phone-android relay-proto relay; do
-            (cd "$crate" && cargo cyclonedx --format json --override-filename "../sbom/$crate")
+            # --override-filename rejects paths ("/" is an illegal prefix character),
+            # so write the default file in the crate folder and move it into sbom/.
+            (cd "$crate" && cargo cyclonedx --format json)
+            for f in "$crate"/*.cdx.json; do
+              mv "$f" "sbom/${crate}-$(basename "$f")"
+            done
           done
           npm sbom --sbom-format cyclonedx > sbom/npm.cdx.json
       - uses: actions/upload-artifact@v4
