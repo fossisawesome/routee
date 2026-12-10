@@ -801,7 +801,7 @@ impl Phone {
         let all = remote::Desk::sessions(&desk);
         let folders = remote::Desk::folders(&desk);
         let pending = Msg::Pending { items: remote::Desk::pending(&desk) };
-        let commands = Engine::claude_commands().into_iter().filter(|c| c.starts_with('/')).collect();
+        let commands = phone_commands(Engine::claude_commands());
         let catalog = Msg::Catalog { models: remote::Desk::models(&desk), commands, pc: remote::PC_LEVEL };
         for (id, c) in self.rt.lock().unwrap().conns.iter_mut() {
             if c.subscribed && only.is_none_or(|o| o == id) {
@@ -1071,6 +1071,28 @@ impl Phone {
 }
 
 /// The name routee gives itself on a relay's admin page.
+/// routee's own "/" commands, as the desktop menu lists them (see `ROUTEE_COMMANDS` in src/chat.svelte.ts).
+const ROUTEE_SLASH: &[&str] = &[
+    "new", "folder", "clear", "stop", "mode", "delete", "btw", "preview", "window", "accounts", "router", "mcp", "skills", "theme", "design", "help",
+];
+
+/// The "/" menu the phone shows: routee's own commands, then Claude Code's, each with its slash.
+/// Claude Code's names arrive bare (`compact`), so they get one added; hidden `__` entries are dropped.
+fn phone_commands(claude: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = ROUTEE_SLASH.iter().map(|c| format!("/{c}")).collect();
+    for c in claude {
+        let name = c.trim_start_matches('/');
+        if name.is_empty() || name.starts_with("__") {
+            continue;
+        }
+        let slash = format!("/{name}");
+        if !out.contains(&slash) {
+            out.push(slash);
+        }
+    }
+    out
+}
+
 fn pc_name() -> String {
     let n = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
     if n.trim().is_empty() { "routee".into() } else { format!("routee on {}", n.trim()) }
@@ -1292,6 +1314,17 @@ fn start_turn(engine: &Arc<Engine>, session_id: &str, prompt: &str, mode: &str, 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phone_menu_has_slashes_and_skips_hidden_names() {
+        let out = super::phone_commands(vec!["compact".into(), "/simplify".into(), "__hidden".into(), "compact".into()]);
+        assert!(out.contains(&"/new".to_string()));
+        assert!(out.contains(&"/compact".to_string()));
+        assert!(out.contains(&"/simplify".to_string()));
+        assert!(!out.iter().any(|c| c.contains("hidden")));
+        assert_eq!(out.iter().filter(|c| *c == "/compact").count(), 1);
+        assert!(out.iter().all(|c| c.starts_with('/')));
+    }
+
     use super::*;
     use serde_json::json;
 

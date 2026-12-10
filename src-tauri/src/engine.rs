@@ -496,18 +496,7 @@ impl Engine {
 
     /// Offers every file the turn left in the outputs folder (written at or after `since`), oldest name first.
     fn offer_outputs(&self, session_id: &str, since: std::time::SystemTime) {
-        const MAX_FILES: usize = 20;
-        let Ok(dir) = std::fs::read_dir(Self::outputs_dir(session_id)) else { return };
-        let mut found: Vec<(String, String, u64)> = dir
-            .filter_map(|e| e.ok())
-            .filter_map(|e| {
-                let meta = e.metadata().ok()?;
-                let modified = meta.modified().ok()?;
-                (meta.is_file() && modified >= since).then(|| (e.file_name().to_string_lossy().into_owned(), e.path().display().to_string(), meta.len()))
-            })
-            .collect();
-        found.sort();
-        for (name, path, bytes) in found.into_iter().take(MAX_FILES) {
+        for (name, path, bytes) in new_output_files(&Self::outputs_dir(session_id), since) {
             self.push(session_id, Entry::File { name, path, bytes });
         }
     }
@@ -3443,6 +3432,93 @@ pub async fn start_bridge(engine: Arc<Engine>) -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+/// The real path of `path` when it is a file inside `root` (symlinks and `..` resolved), else None.
+pub fn output_file(root: &std::path::Path, path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let src = path.canonicalize().ok()?;
+    (src.starts_with(&root) && src.is_file()).then_some(src)
+}
+
+/// Files directly in `dir` modified at or after `since`, as (name, path, bytes), oldest name first.
+/// At most 20 are returned. A missing folder gives none.
+pub fn new_output_files(dir: &std::path::Path, since: std::time::SystemTime) -> Vec<(String, String, u64)> {
+    const MAX_FILES: usize = 20;
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+    let mut found: Vec<(String, String, u64)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            let modified = meta.modified().ok()?;
+            (meta.is_file() && modified >= since).then(|| (e.file_name().to_string_lossy().into_owned(), e.path().display().to_string(), meta.len()))
+        })
+        .collect();
+    found.sort();
+    found.truncate(MAX_FILES);
+    found
+}
+
+#[cfg(test)]
+mod output_file_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    /// A fresh folder under the system temp dir, unique per test.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("routee-test-{}-{}", name, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn only_files_written_during_the_turn_are_offered() {
+        let dir = scratch("outputs");
+        let since = SystemTime::now() - Duration::from_secs(60);
+        std::fs::write(dir.join("report.md"), "hello").unwrap();
+        std::fs::create_dir(dir.join("subfolder")).unwrap();
+        let found = new_output_files(&dir, since);
+        assert_eq!(found.len(), 1, "a folder is not a file: {found:?}");
+        assert_eq!(found[0].0, "report.md");
+        assert_eq!(found[0].2, 5);
+        // Written before the turn started: not offered.
+        assert!(new_output_files(&dir, SystemTime::now() + Duration::from_secs(60)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_only_reaches_files_inside_the_outputs_folder() {
+        let root = scratch("download-root");
+        let inside = root.join("a.txt");
+        std::fs::write(&inside, "a").unwrap();
+        let outside_dir = scratch("download-outside");
+        let outside = outside_dir.join("secret.txt");
+        std::fs::write(&outside, "s").unwrap();
+        assert_eq!(output_file(&root, &inside), Some(inside.canonicalize().unwrap()));
+        assert_eq!(output_file(&root, &outside), None, "a file outside the folder is refused");
+        assert_eq!(output_file(&root, &root.join("..").join(outside_dir.file_name().unwrap()).join("secret.txt")), None, "`..` can't climb out");
+        assert_eq!(output_file(&root, &root), None, "a folder is not a file");
+        assert_eq!(output_file(&root, &root.join("missing.txt")), None);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside_dir);
+    }
+
+    #[test]
+    fn a_missing_folder_offers_nothing() {
+        assert!(new_output_files(&std::env::temp_dir().join("routee-no-such-folder-xyz"), SystemTime::UNIX_EPOCH).is_empty());
+    }
+
+    #[test]
+    fn at_most_twenty_files_are_offered_in_name_order() {
+        let dir = scratch("many");
+        for i in 0..25 {
+            std::fs::write(dir.join(format!("f{i:02}.txt")), "x").unwrap();
+        }
+        let found = new_output_files(&dir, SystemTime::UNIX_EPOCH);
+        assert_eq!(found.len(), 20);
+        assert_eq!(found[0].0, "f00.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
