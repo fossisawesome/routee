@@ -725,10 +725,8 @@ impl Phone {
                 self.push_live_soon();
                 let flags = self.turns.lock().unwrap().remove(&session_id).unwrap_or_default();
                 let from_phone = self.from_phone.lock().unwrap().remove(&session_id);
-                // Hidden chats (side chats) and deleted ones never notify, and a turn that asked
-                // clarifying questions already did.
-                let hidden = self.engine.session(&session_id).map(|s| s.chat || s.side_of.is_some()).unwrap_or(true);
-                if hidden || flags.clarify {
+                // A turn that asked clarifying questions already notified.
+                if ends_quietly(self.engine.session(&session_id).ok().as_ref()) || flags.clarify {
                     return;
                 }
                 let reason = if flags.failed { NotifyReason::TurnFailed } else { NotifyReason::TurnFinished };
@@ -1076,6 +1074,11 @@ const ROUTEE_SLASH: &[&str] = &[
     "new", "folder", "clear", "stop", "mode", "delete", "btw", "preview", "window", "accounts", "router", "mcp", "skills", "theme", "design", "help",
 ];
 
+/// Whether a chat's turn ends without telling the phone: hidden chats (side chats) and deleted ones.
+fn ends_quietly(session: Option<&crate::store::Session>) -> bool {
+    session.is_none_or(|s| s.chat || s.side_of.is_some())
+}
+
 /// The "/" menu the phone shows: routee's own commands, then Claude Code's, each with its slash.
 /// Claude Code's names arrive bare (`compact`), so they get one added; hidden `__` entries are dropped.
 fn phone_commands(claude: Vec<String>) -> Vec<String> {
@@ -1327,6 +1330,15 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_side_chat_or_a_deleted_one_ends_without_notifying() {
+        let mut s = crate::store::Session::new("C:/p".into());
+        assert!(!ends_quietly(Some(&s)));
+        s.side_of = Some("main".into());
+        assert!(ends_quietly(Some(&s)));
+        assert!(ends_quietly(None), "deleted while its turn ran");
+    }
 
     #[test]
     fn protected_actions_are_flagged() {
