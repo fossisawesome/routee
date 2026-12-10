@@ -2,6 +2,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api } from "../api";
+  import { approvalKey } from "../approval";
   import { openModal } from "../modal";
   import { answer, shell, type Pending } from "../shell.svelte";
   import Button from "./Button.svelte";
@@ -35,13 +36,12 @@
   function open(d: HTMLDialogElement) {
     const keydown = (e: KeyboardEvent) => {
       e.stopPropagation();
-      // Ctrl+A selects the command text; a held key must not run on into the next approval.
-      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-      if (e.key !== "y" && e.key !== "a" && e.key !== "n" && e.key !== "Escape") return;
+      const pick = approvalKey(e);
+      if (!pick) return;
       // Answering refocuses the prompt; without this the key would be typed into it.
       e.preventDefault();
-      if (e.key === "Escape") denyAndStop();
-      else answer(p, e.key !== "n", e.key === "a");
+      if (pick === "stop") denyAndStop();
+      else answer(p, pick !== "deny", pick === "always");
     };
     d.addEventListener("keydown", keydown);
     const close = openModal(d, { top: true });
