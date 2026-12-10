@@ -25,7 +25,7 @@
 
 <!-- Pressable rows are given the button role and the keys to go with it. -->
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events, a11y_no_noninteractive_tabindex -->
-<div class="li" role={onclick ? "button" : undefined} tabindex={onclick ? 0 : undefined} {title} aria-current={current ? "true" : undefined} {onclick} onkeydown={onclick ? keydown : undefined}>
+<div class="list-item" role={onclick ? "button" : undefined} tabindex={onclick ? 0 : undefined} {title} aria-current={current ? "true" : undefined} {onclick} onkeydown={onclick ? keydown : undefined}>
   {#if lead}<span class="row-lead">{@render lead()}</span>{/if}
   <span class="row-text">
     <span class="row-label" {...dirAttr}>{#if typeof label === "string"}{label}{:else}{@render label()}{/if}</span>

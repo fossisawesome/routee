@@ -24,7 +24,7 @@
 </script>
 
 <div class="gallery" style="padding: var(--s-6); overflow: auto; height: 100%; display: flex; flex-direction: column; gap: var(--s-6); width: 100%;">
-  <div class="row-flex">
+  <div class="hstack">
     <h1 class="t-head">Components</h1>
     <span class="spacer"></span>
     <select class="field" style="width: 220px" bind:value={name} aria-label="Theme">
@@ -34,7 +34,7 @@
 
   <section class="stack"><h2 class="label">Buttons</h2>
     {#each ["md", "sm"] as const as size (size)}
-      <div class="row-flex" style="flex-wrap: wrap">
+      <div class="hstack" style="flex-wrap: wrap">
         {#each kinds as kind (kind)}<Button {kind} {size}>{kind}</Button>{/each}
         <Button kind="primary" {size} loading>Loading</Button>
         <Button {size} disabled>Disabled</Button>
@@ -44,7 +44,7 @@
   </section>
 
   <section class="stack"><h2 class="label">Badges, dots, tooltip</h2>
-    <div class="row-flex" style="flex-wrap: wrap">
+    <div class="hstack" style="flex-wrap: wrap">
       <Badge>dim</Badge><Badge tone="ok">ok</Badge><Badge tone="warn">warn</Badge><Badge tone="err">err</Badge><Badge tone="acc">acc</Badge>
       {#each dots as d (d)}<Dot state={d} title={d} />{/each}
       <button class="btn" data-tip="Shown on hover or keyboard focus">Tooltip</button>
@@ -52,7 +52,7 @@
   </section>
 
   <section class="stack"><h2 class="label">Controls</h2>
-    <div class="row-flex" style="flex-wrap: wrap">
+    <div class="hstack" style="flex-wrap: wrap">
       <Switch {on} onchange={(v) => (on = v)} label="Demo" />
       <Switch on={false} onchange={() => {}} label="Off" />
       <div class="seg">{#each ["a", "b", "c"] as s (s)}<button aria-pressed={seg === s} onclick={() => (seg = s)}>{s}</button>{/each}</div>

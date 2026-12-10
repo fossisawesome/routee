@@ -51,7 +51,7 @@
 .side-notices { display: flex; flex-direction: column; gap: 2px; }
 .side-notices:empty { display: none; }
 .side-notice { display: flex; flex-direction: column; gap: 6px; padding: 6px 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--dim); font-size: var(--fs-sm); text-align: left; min-width: 0; }
-.side-notice .row-flex { min-width: 0; }
+.side-notice .hstack { min-width: 0; }
 .side-notice.err { color: var(--err); }
 .side-scrim { display: none; }
 @media (hover: hover) and (pointer: fine) {

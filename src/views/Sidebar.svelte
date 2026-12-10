@@ -155,7 +155,7 @@
   <div class="side-notices">
     {#each notices as n}
       <button class="side-notice {n.tone}" title={n.text} onclick={() => act.settings(n.page)}>
-        <span class="row-flex"><Dot state={n.tone === "err" ? "err" : "wait"} /><span class="ellipsis">{n.text}</span></span>
+        <span class="hstack"><Dot state={n.tone === "err" ? "err" : "wait"} /><span class="ellipsis">{n.text}</span></span>
         {#if n.pct !== undefined}<Meter pct={n.pct} dots tone={n.tone} label="Usage" />{/if}
       </button>
     {/each}

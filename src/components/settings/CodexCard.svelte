@@ -70,7 +70,7 @@
 </script>
 
 <Card title="Codex · ChatGPT subscriptions">
-  <div class="row-flex">
+  <div class="hstack">
     <label class="switch-row grow">
       <span class="switch-text">Use Codex</span>
       <Switch on={cfg.codex.enabled} onchange={() => store.saveConfig((c) => (c.codex.enabled = !c.codex.enabled)).then(refresh)} label="Use Codex" />
@@ -87,7 +87,7 @@
           <Row>
             {#snippet lead()}<span class="order">{i + 1}</span>{/snippet}
             {#snippet label()}<input class="field inline" value={a.name} aria-label="Account name" onchange={(e) => { const n = e.currentTarget.value.trim() || "Codex"; save((l) => (l[i].name = n)); }} />{/snippet}
-            {#snippet detail()}<span class="row-flex"><Dot state={v.tone} /><span class="ellipsis" title={v.st?.last_error ?? v.state}>{v.state}</span><span class="dim" title={a.home ?? ""}>{a.home ? "· own folder" : "· ~/.codex"}</span></span>{/snippet}
+            {#snippet detail()}<span class="hstack"><Dot state={v.tone} /><span class="ellipsis" title={v.st?.last_error ?? v.state}>{v.state}</span><span class="dim" title={a.home ?? ""}>{a.home ? "· own folder" : "· ~/.codex"}</span></span>{/snippet}
             {#snippet trailing()}
               {#if v.st}
                 <span class="usage">
@@ -109,7 +109,7 @@
     {/if}
   </div>
   <div class="notice" hidden={!old}>{old ? "This Codex CLI has no app-server, so routee runs it through codex exec, which can't ask for approval: manual mode runs read-only. Update Codex to get approvals." : ""}</div>
-  <div class="row-flex wrap">
+  <div class="hstack wrap">
     <input id="codex-name" class="field" placeholder="Name, e.g. work" style:width="180px" aria-label="Codex account name" bind:value={name} />
     <Button kind="primary" icon="plus" onclick={() => act(api.codexAddAccount(name), "Added · sign it in next")}>Add Codex account</Button>
   </div>

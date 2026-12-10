@@ -127,3 +127,10 @@ test("the gallery is only reachable in dev builds", () => {
   assert.match(main, /import\.meta\.env\.DEV && devParams\?\.get\("view"\) === "gallery"[\s\S]{0,120}import\("\.\/dev\/Gallery\.svelte"\)/);
   assert.equal((main.match(/import\("[^"]*Gallery\.svelte"\)/g) ?? []).length, 1);
 });
+
+test("layout helpers use their current names (.hstack, .list-item), not the old ones", () => {
+  assert.match(css, /\.hstack\s*\{/);
+  assert.match(css, /\.list-item\s*\{/);
+  assert.doesNotMatch(css, /\.row-flex\b/);
+  assert.doesNotMatch(css, /(^|[\s,>])\.li[\s\[{.,:]/m);
+});

@@ -69,8 +69,8 @@
               <input class="field" type="password" aria-label="{p.name} API key" placeholder={p.key_env ? `Or set ${p.key_env}` : "No key needed"} value={p.api_key ?? ""} onchange={(e) => { const v = e.currentTarget.value.trim() || null; save((l) => (l[i].api_key = v)); }} />
               <span class="t-small prov-state">
                 {#if !st}<span class="dim">…</span>
-                {:else if st.ready}<span class="row-flex"><Dot state="ok" />Ready · key {st.key_source}</span>
-                {:else}<span class="row-flex"><Dot state={p.enabled ? "wait" : "idle"} />{p.enabled ? "Needs a key" : "Off"}</span>{/if}
+                {:else if st.ready}<span class="hstack"><Dot state="ok" />Ready · key {st.key_source}</span>
+                {:else}<span class="hstack"><Dot state={p.enabled ? "wait" : "idle"} />{p.enabled ? "Needs a key" : "Off"}</span>{/if}
                 <span class="{result?.tone ?? 'dim'} t-small ellipsis test-result" title={result?.title}>{result?.text}</span>
               </span>
               <Button kind="plain" onclick={() => test(p)}>Test</Button>
@@ -81,7 +81,7 @@
       </div>
     {/if}
   </div>
-  <div class="row-flex wrap">
+  <div class="hstack wrap">
     <input class="field" id="prov-id" placeholder="Id, e.g. groq" style:width="130px" aria-label="Provider id" bind:value={id} />
     <select class="field" id="prov-kind" style:width="190px" aria-label="Kind" bind:value={kind}>
       <option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option>

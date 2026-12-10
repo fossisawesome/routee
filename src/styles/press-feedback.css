@@ -1,12 +1,12 @@
 /* ---------- press feedback (pointer only; keyboard actions never animate) ---------- */
-.btn:active:not(:disabled), .seg button:active, .li[role="button"]:active { transform: scale(0.97); }
-.li[role="button"] { transition: transform var(--dur-base) var(--ease-out), background-color var(--dur-base) ease; }
+.btn:active:not(:disabled), .seg button:active, .list-item[role="button"]:active { transform: scale(0.97); }
+.list-item[role="button"] { transition: transform var(--dur-base) var(--ease-out), background-color var(--dur-base) ease; }
 
 @media (hover: hover) and (pointer: fine) {
   .btn:hover:not(:disabled) { background: var(--fill-strong); }
   .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--fg)); }
   .btn.plain:hover:not(:disabled), .btn.danger:hover:not(:disabled) { background: var(--fill); }
-  .li[role="button"]:hover { background: var(--fill); }
+  .list-item[role="button"]:hover { background: var(--fill); }
   .seg button:hover { color: var(--fg); }
 }
 
@@ -36,6 +36,6 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-property: opacity, background-color, color !important; transition-duration: 100ms !important; }
   .btn.loading::before { animation: none; border-right-color: currentColor; opacity: 0.6; }
-  .btn:active, .seg button:active, .li[role="button"]:active, .theme-card:active { transform: none; }
+  .btn:active, .seg button:active, .list-item[role="button"]:active, .theme-card:active { transform: none; }
   .toast.entering, .toast.leaving { transform: none; }
 }

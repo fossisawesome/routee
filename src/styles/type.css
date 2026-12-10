@@ -17,5 +17,5 @@
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .wrap-any { overflow-wrap: anywhere; min-width: 0; }
 .spacer { flex: 1 1 auto; }
-.row-flex { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
+.hstack { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
 .stack { display: flex; flex-direction: column; gap: var(--s-2); min-width: 0; }

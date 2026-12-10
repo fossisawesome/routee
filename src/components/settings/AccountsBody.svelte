@@ -76,7 +76,7 @@
           {@const pct = a.pct}
           <Row current={a.active}>
             {#snippet lead()}<span class="order">{i + 1}</span>{/snippet}
-            {#snippet label()}<span class="row-flex"><Dot state={s.tone} /><span class="ellipsis">{a.account.name}</span>{#if !a.signed_in}<span class="warn t-small">Sign in needed</span>{/if}</span>{/snippet}
+            {#snippet label()}<span class="hstack"><Dot state={s.tone} /><span class="ellipsis">{a.account.name}</span>{#if !a.signed_in}<span class="warn t-small">Sign in needed</span>{/if}</span>{/snippet}
             {#snippet detail()}<span title={a.last_error ? `${s.detail}\n${a.last_error}` : s.detail}>{s.detail}{a.last_error && s.limited ? ` · ${a.last_error}` : ""}</span>{/snippet}
             {#snippet trailing()}
               <span class="usage" title="5h window (estimate)">
@@ -99,7 +99,7 @@
     {:else}
       <Empty title="No accounts yet" hint="Add one below, then sign it in." />
     {/if}
-    <div class="row-flex wrap">
+    <div class="hstack wrap">
       <input id="acct-name" class="field" placeholder="Name, e.g. work" style:width="180px" bind:value={name} />
       <select id="acct-plan" class="field" style:width="130px" aria-label="Plan" bind:value={plan}>
         {#each ["pro", "max 5x", "max 20x", "team", "enterprise"] as p (p)}<option value={p}>{p}</option>{/each}

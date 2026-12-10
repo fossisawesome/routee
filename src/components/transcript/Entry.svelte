@@ -63,7 +63,7 @@
     <div class="bold">A few questions first</div>
     <div class="dim">For the best result, answer these, or run it as it is.</div>
     <ul>{#each e.questions as q}<li dir="auto">{q}</li>{/each}</ul>
-    <div class="row-flex">
+    <div class="hstack">
       <Button kind="primary" onclick={() => view.answer(e.prompt, e.questions)}>Answer in prompt</Button>
       <Button onclick={() => view.runAnyway(e.prompt)}>Run as is</Button>
     </div>

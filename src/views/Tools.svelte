@@ -125,7 +125,7 @@
                 {@const st = status.get(s.name)}
                 <Row>
                   {#snippet lead()}<Switch on={s.enabled} onchange={async () => { await api.toggleMcp(s.name); await reload(); }} label="Enable {s.name}" />{/snippet}
-                  {#snippet label()}<span class="row-flex"><Dot state={!st ? "idle" : st.text === "Testing…" ? "run" : st.ok ? "ok" : "err"} /><span class="ellipsis" title={s.name}>{s.name}</span></span>{/snippet}
+                  {#snippet label()}<span class="hstack"><Dot state={!st ? "idle" : st.text === "Testing…" ? "run" : st.ok ? "ok" : "err"} /><span class="ellipsis" title={s.name}>{s.name}</span></span>{/snippet}
                   {#snippet detail()}<span title={st?.text}>{s.transport} · {s.scope}{st ? ` · ${st.text}` : ""}</span>{/snippet}
                   {#snippet trailing()}
                     <Button kind="plain" onclick={() => test(s)}>Test</Button>
@@ -149,7 +149,7 @@
                 {@const target = s.transport === "http" ? s.url : [s.command, ...s.args].join(" ")}
                 {@const envId = `env-${s.name}`}
                 <div class="detected">
-                  <div class="row-flex">
+                  <div class="hstack">
                     <Dot state="ok" /><span class="t-small dim">Detected {s.transport}</span>
                     <input class="field inline" value={s.name} aria-label="Server name" oninput={(e) => (s.name = e.currentTarget.value.trim())} />
                   </div>
@@ -161,7 +161,7 @@
               {/each}
             {/key}
           </div>
-          <div class="row-flex wrap">
+          <div class="hstack wrap">
             <Button kind="primary" onclick={addAndTest}>Add and test</Button>
             <Button onclick={importClaude}>Import from Claude config</Button>
           </div>
@@ -195,7 +195,7 @@
           <div class="dim">Drop a folder with a SKILL.md into</div>
           <div class="mono">~/.routee/skills/<span class="acc">&lt;name&gt;</span>/SKILL.md</div>
           <div class="dim t-small">Skills in ~/.claude/skills are picked up too, and every account sees the same set.</div>
-          <div class="row-flex">
+          <div class="hstack">
             <Button icon="folder" onclick={async () => api.openPath(await api.skillsDir())}>Open skills folder</Button>
             <Button kind="plain" onclick={list}>Rescan</Button>
           </div>
