@@ -148,3 +148,17 @@ test("leaving a chat doesn't write its draft again, since another window may hav
   assert.equal(draft("a"), "typed in the other window");
   assert.equal(view.input.value, "");
 });
+
+test("a deleted chat leaves no draft behind", async () => {
+  await view.open("a");
+  type("half typed");
+  assert.equal(draft("a"), "half typed");
+  await view.remove();
+  assert.equal(localStorage.getItem("routee.draft.a"), null);
+});
+
+test("what was typed with no chat open is still there after a restart", () => {
+  type("half typed");
+  const again: any = new SessionView(() => {}, () => {});
+  assert.equal(again.input.value, "half typed");
+});
