@@ -56,7 +56,7 @@
 [data-ui="glass"] .seg button[aria-pressed="true"] { background: rgb(255 255 255 / 0.22); box-shadow: inset 1px 1px 0 var(--glass-rim), var(--shadow-md); }
 
 /* Without backdrop-filter support the fills need to stay readable. */
-@supports not (backdrop-filter: blur(1px)) {
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   [data-ui="glass"] :is(.titlebar, .side, dialog, .popover, .ctx, .toast, .card-body, .group, .prompt, .menu-shell) { background: var(--surface); }
 }
 @media (prefers-reduced-transparency: reduce) {

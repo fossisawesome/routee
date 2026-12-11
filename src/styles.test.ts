@@ -128,6 +128,11 @@ test("the gallery is only reachable in dev builds", () => {
   assert.equal((main.match(/import\("[^"]*Gallery\.svelte"\)/g) ?? []).length, 1);
 });
 
+test("the glass fallback query accepts Safari's -webkit- prefixed backdrop-filter too", () => {
+  // Safari and WKWebView before 18 support only -webkit-backdrop-filter; without it every glass surface goes opaque.
+  assert.match(rest, /@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\)/);
+});
+
 test("layout helpers use their current names (.hstack, .list-item), not the old ones", () => {
   assert.match(css, /\.hstack\s*\{/);
   assert.match(css, /\.list-item\s*\{/);
