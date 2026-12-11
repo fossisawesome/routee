@@ -1,7 +1,7 @@
 // Run with `npm test`. The pure maths behind the liquid-glass UI (src/glass.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bend, displacementMap, specularMap, glassParams, roundedRectEdge, uiThemeName } from "./glass.ts";
+import { bend, displacementMap, specularMap, glassParams, roundedRectEdge, uiThemeName, refractsBackdrop } from "./glass.ts";
 
 test("ui theme names: routee is the default, unknown names fall back to it", () => {
   assert.equal(uiThemeName(undefined), "routee");
@@ -67,4 +67,13 @@ test("specularMap: only a thin rim, brightest facing the light", () => {
   assert.ok(a(40, 0) > a(40, h - 1), "far side is dimmer than the lit side");
   assert.ok(a(40, h - 1) > 0, "far side still catches some light");
   assert.ok(a(40, 0) > a(40, 3), "fades inward");
+});
+
+test("refraction only on Chromium engines; WebKit keeps the blur", () => {
+  // WebView2 (Windows) and Chrome/Edge paint backdrop-filter url(#…).
+  assert.equal(refractsBackdrop("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36 Edg/120.0"), true);
+  assert.equal(refractsBackdrop("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"), true);
+  // macOS Tauri (WKWebView) and Safari parse the declaration and paint nothing.
+  assert.equal(refractsBackdrop("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"), false);
+  assert.equal(refractsBackdrop(""), false);
 });

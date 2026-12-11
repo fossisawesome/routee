@@ -203,9 +203,17 @@ function adopt(root: ParentNode) {
   }
 }
 
+/**
+ * Only Chromium-based engines (WebView2 on Windows, Chrome, Edge) paint `backdrop-filter: url(#…)`.
+ * WebKit (macOS Tauri, Safari) accepts the declaration and paints nothing, so there we keep the blur only.
+ */
+export function refractsBackdrop(ua: string): boolean {
+  return /\bChrome\/|\bEdg\//.test(ua);
+}
+
 /** Switches the refraction filters on or off. The look itself is CSS under `[data-ui="glass"]`. */
 export function setGlass(on: boolean) {
-  if (on) {
+  if (on && refractsBackdrop(typeof navigator === "undefined" ? "" : navigator.userAgent)) {
     if (mo) return;
     adopt(document.body);
     mo = new MutationObserver((ms) => {
