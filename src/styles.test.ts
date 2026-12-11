@@ -147,3 +147,8 @@ test("layout helpers use their current names (.hstack, .list-item), not the old 
   assert.doesNotMatch(css, /\.row-flex\b/);
   assert.doesNotMatch(css, /(^|[\s,>])\.li[\s\[{.,:]/m);
 });
+
+test("the UI theme does not change the radius tokens (design tokens are fixed across themes)", () => {
+  const glass = readFileSync(new URL("./styles/glass.css", import.meta.url), "utf8");
+  assert.doesNotMatch(glass, /--r(-sm|-lg)?\s*:/);
+});

@@ -8,7 +8,6 @@
   --glass-rim: rgb(255 255 255 / 0.5);
   --glass-rim-soft: rgb(255 255 255 / 0.16);
   --sep: color-mix(in srgb, var(--fg) 14%, transparent);
-  --r-sm: 10px; --r: 16px; --r-lg: 24px;
   --shadow: 0 18px 44px rgb(0 0 0 / 0.32), 0 2px 8px rgb(0 0 0 / 0.16);
 }
 [data-ui="glass"] body {

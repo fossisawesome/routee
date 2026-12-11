@@ -115,7 +115,7 @@ test("a chat keeps its own mode", async () => {
   await view.open("a");
   store.setMode("plan");
   await view.open("b");
-  assert.equal(store.mode, "accept-edits");
+  assert.equal(store.mode, "auto");
   await view.open("a");
   assert.equal(store.mode, "plan");
 });
