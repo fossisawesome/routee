@@ -62,7 +62,8 @@ fun glassMode(sdk: Int): GlassMode = when {
 
 /**
  * Corner radii in pixels, in the order top-left, top-right, bottom-right, bottom-left, clamped to half the
- * short side. A top-only shape (the bottom sheet) keeps its bottom corners square. Mirrors `radii` in ui/Glass.kt.
+ * short side. A top-only shape (the bottom sheet) keeps its bottom corners square. Called directly by ui/Glass.kt.
+ * The shader picks its corner with the same order (LENS); that pick is not unit-tested.
  */
 fun cornerRadii(radius: Float, w: Float, h: Float, topOnly: Boolean): FloatArray {
     val r = radius.coerceIn(0f, min(w, h) / 2f)
@@ -79,8 +80,12 @@ fun rimLight(depth: Float, rim: Float, lit: Float): Float {
     return abs(lit).let { it * it * it } * side * exp(-max(depth, 0f) / rim) * 0.85f
 }
 
-/** A lens sample is clamped to the recorded layer, so its edge pixels don't depend on the tiling mode. Mirrors `clamp` in ui/Glass.kt. */
-fun sampleClamp(p: Float, size: Float): Float = p.coerceIn(0f, size)
+/**
+ * A lens sample is clamped to pixel centres inside the recorded layer (0.5 px in from each edge), so it never reads the
+ * pixel past the layer and its edge does not depend on the tiling mode. Mirrors the clamp in LENS (ui/Glass.kt).
+ * Test-only mirror: the shader itself is not unit-tested.
+ */
+fun sampleClamp(p: Float, size: Float): Float = p.coerceIn(0.5f, size - 0.5f)
 
 /** A pill keeps its glass only while enabled; a disabled glass pill takes the flat disabled fill, so it reads as off. */
 fun pillUsesGlass(glassLook: Boolean, glassKind: Boolean, enabled: Boolean): Boolean = glassLook && glassKind && enabled

@@ -47,7 +47,6 @@ import routee.phone.logic.Lens
 import routee.phone.logic.cornerRadii
 import routee.phone.logic.glassMode
 import kotlin.math.max
-import kotlin.math.min
 
 /** Something glass can see through to: a recorded layer, and where it sits on screen. [below] is drawn first. */
 class GlassSource(val layer: GraphicsLayer, val below: GlassSource? = null) {
@@ -185,7 +184,8 @@ private class EffectCache {
 
 /**
  * The same lens as src/glass.ts: convex bezel, Snell's law, dispersion, rim light from the top left.
- * Mirrors logic/Glass.kt (cornerRadii, rimLight, sampleClamp). Change both together.
+ * Only rimLight and sampleClamp in logic/Glass.kt mirror this shader, and only as test-only copies: no UI code calls them.
+ * cornerRadii is called directly by the UI. The shader itself is not unit-tested; change the mirrors with it.
  */
 private const val LENS = """
 uniform shader content;
@@ -227,9 +227,12 @@ half4 main(float2 p) {
     m = min(1.0, rawBend(depth / bezel) / rawBend(0.0));
   }
   float2 shift = -n * m * scale;
-  half r = content.eval(clamp(p + shift, float2(0.0), size)).r;
-  half g = content.eval(clamp(p + shift * 0.93, float2(0.0), size)).g;
-  half b = content.eval(clamp(p + shift * 0.86, float2(0.0), size)).b;
+  // Clamped to pixel centres inside the layer (see sampleClamp in logic/Glass.kt).
+  float2 lo = float2(0.5);
+  float2 hi = size - float2(0.5);
+  half r = content.eval(clamp(p + shift, lo, hi)).r;
+  half g = content.eval(clamp(p + shift * 0.93, lo, hi)).g;
+  half b = content.eval(clamp(p + shift * 0.86, lo, hi)).b;
   half3 col = half3(r, g, b);
   float luma = dot(col, half3(0.2126, 0.7152, 0.0722));
   col = mix(half3(luma), col, 1.6);

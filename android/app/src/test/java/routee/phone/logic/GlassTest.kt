@@ -52,8 +52,9 @@ class GlassTest {
     }
 
     @Test fun lensSamplesStayInsideTheLayer() {
-        assertEquals(0f, sampleClamp(-2f, 100f), 0f)
-        assertEquals(100f, sampleClamp(150f, 100f), 0f)
+        // Pixel centres only: 0.5 px in from each edge, so a sample never reads the pixel past the layer.
+        assertEquals(0.5f, sampleClamp(-2f, 100f), 0f)
+        assertEquals(99.5f, sampleClamp(150f, 100f), 0f)
         assertEquals(40f, sampleClamp(40f, 100f), 0f)
     }
 
