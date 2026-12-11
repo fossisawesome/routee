@@ -233,10 +233,13 @@ function fit(el: HTMLElement) {
 /** Elements that left the page take their filters with them, or toasts would pile them up. */
 function release(root: Element) {
   for (const el of [root, ...root.querySelectorAll("*")]) {
+    // Every element is forgotten, not only those with a filter: one that never got a filter (too small to fit)
+    // stayed in `seen` and kept its resize observation after removal, so the observer kept the detached element alive.
     const id = ids.get(el);
-    if (!id) continue;
-    document.getElementById(id)?.remove();
-    ids.delete(el);
+    if (id) {
+      document.getElementById(id)?.remove();
+      ids.delete(el);
+    }
     seen.delete(el);
     ro?.unobserve(el);
   }
