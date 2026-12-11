@@ -126,11 +126,36 @@ export function makeFitQueue(run: (el: HTMLElement) => void, frames: Frames) {
   };
 }
 
+/** How long a resize must stop changing before the map is rebuilt. */
+export const REFIT_QUIET_MS = 120;
+
+/** True once the last resize event is at least `quietMs` old: the size has settled, so rebuild the map. */
+export function refitDue(lastResizeAt: number, now: number, quietMs = REFIT_QUIET_MS): boolean {
+  return now - lastResizeAt >= quietMs;
+}
+
 const queue = makeFitQueue((el) => { if (el.isConnected) fit(el); }, {
   request: (cb) => requestAnimationFrame(cb),
   cancel: (id) => cancelAnimationFrame(id),
 });
-const later = (el: HTMLElement) => queue.later(el);
+// Resizes are debounced: a window drag rebuilds each map once, when it stops. The first fit is not delayed.
+const lastResize = new WeakMap<HTMLElement, number>();
+const settling = new Set<HTMLElement>();
+function settle(el: HTMLElement) {
+  if (!settling.has(el)) return;
+  const now = performance.now();
+  const last = lastResize.get(el) ?? 0;
+  if (!refitDue(last, now)) { setTimeout(() => settle(el), REFIT_QUIET_MS - (now - last)); return; }
+  settling.delete(el);
+  queue.later(el);
+}
+function later(el: HTMLElement) {
+  lastResize.set(el, performance.now());
+  if (!ids.has(el)) { queue.later(el); return; }
+  if (settling.has(el)) return;
+  settling.add(el);
+  settle(el);
+}
 const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((es) => { for (const e of es) later(e.target as HTMLElement); });
 const seen = new WeakSet<Element>();
 let nextId = 0;
@@ -248,6 +273,7 @@ export function setGlass(on: boolean) {
     mo?.disconnect(); mo = null;
     ro?.disconnect();
     queue.clear();
+    settling.clear();
     host?.replaceChildren();
     for (const el of document.querySelectorAll<HTMLElement>("[style*='--glass-filter']")) el.style.removeProperty("--glass-filter");
     document.querySelectorAll(SELECTOR).forEach((el) => seen.delete(el));

@@ -1,7 +1,7 @@
 // Run with `npm test`. The pure maths behind the liquid-glass UI (src/glass.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bend, displacementMap, specularMap, glassParams, roundedRectEdge, uiThemeName, refractsBackdrop, makeFitQueue } from "./glass.ts";
+import { bend, displacementMap, specularMap, glassParams, roundedRectEdge, uiThemeName, refractsBackdrop, makeFitQueue, refitDue, REFIT_QUIET_MS } from "./glass.ts";
 
 test("ui theme names: routee is the default, unknown names fall back to it", () => {
   assert.equal(uiThemeName(undefined), "routee");
@@ -94,4 +94,12 @@ test("fit queue: one run per element per frame, and clear() stops anything still
   q.clear();
   frames.splice(0).forEach((f) => f());
   assert.deepEqual(ran, ["a", "b"]);
+});
+
+test("refit waits until a resize has been quiet for the settle time", () => {
+  // During a window drag every frame changes the size; the map is rebuilt once it stops changing.
+  assert.equal(refitDue(0, 0), false);
+  assert.equal(refitDue(0, REFIT_QUIET_MS - 1), false);
+  assert.equal(refitDue(0, REFIT_QUIET_MS), true);
+  assert.equal(refitDue(1000, 1016), false, "a frame ago is still resizing");
 });
