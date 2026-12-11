@@ -1,7 +1,7 @@
 // Run with `npm test`. The pure maths behind the liquid-glass UI (src/glass.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bend, displacementMap, specularMap, glassParams, roundedRectEdge, uiThemeName, refractsBackdrop } from "./glass.ts";
+import { bend, displacementMap, specularMap, glassParams, roundedRectEdge, uiThemeName, refractsBackdrop, makeFitQueue } from "./glass.ts";
 
 test("ui theme names: routee is the default, unknown names fall back to it", () => {
   assert.equal(uiThemeName(undefined), "routee");
@@ -76,4 +76,22 @@ test("refraction only on Chromium engines; WebKit keeps the blur", () => {
   // macOS Tauri (WKWebView) and Safari parse the declaration and paint nothing.
   assert.equal(refractsBackdrop("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"), false);
   assert.equal(refractsBackdrop(""), false);
+});
+
+test("fit queue: one run per element per frame, and clear() stops anything still queued", () => {
+  const frames: Array<() => void> = [];
+  const ran: string[] = [];
+  const q = makeFitQueue((el) => ran.push(el), {
+    request: (cb) => (frames.push(cb), frames.length),
+    cancel: (id) => { frames[id - 1] = () => {}; },
+  });
+  q.later("a"); q.later("a"); q.later("b");
+  frames.splice(0).forEach((f) => f());
+  assert.deepEqual(ran, ["a", "b"]);
+
+  // Teardown while a frame is queued: the queued fit must not run afterwards.
+  q.later("c");
+  q.clear();
+  frames.splice(0).forEach((f) => f());
+  assert.deepEqual(ran, ["a", "b"]);
 });

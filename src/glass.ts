@@ -103,13 +103,34 @@ const SELECTOR = "dialog, .popover, .ctx, .toast, .card-body, .group, .prompt";
 const NS = "http://www.w3.org/2000/svg";
 let host: SVGDefsElement | null = null;
 let mo: MutationObserver | null = null;
-// One filter rebuild per element per frame, so dragging the window edge doesn't redraw maps every event.
-const dirty = new Set<HTMLElement>();
-let frame = 0;
-function later(el: HTMLElement) {
-  dirty.add(el);
-  if (!frame) frame = requestAnimationFrame(() => { frame = 0; const todo = [...dirty]; dirty.clear(); for (const e of todo) if (e.isConnected) fit(e); });
+/** The frame callbacks the queue needs: real `requestAnimationFrame` in the page, fakes in tests. */
+export type Frames = { request(cb: () => void): number; cancel(id: number): void };
+
+/**
+ * One filter rebuild per element per frame, so dragging the window edge doesn't redraw maps every event.
+ * `clear()` drops whatever is queued and cancels the pending frame, so nothing runs after teardown.
+ */
+export function makeFitQueue(run: (el: HTMLElement) => void, frames: Frames) {
+  const dirty = new Set<HTMLElement>();
+  let frame = 0;
+  return {
+    later(el: HTMLElement) {
+      dirty.add(el);
+      if (!frame) frame = frames.request(() => { frame = 0; const todo = [...dirty]; dirty.clear(); for (const e of todo) run(e); });
+    },
+    clear() {
+      if (frame) frames.cancel(frame);
+      frame = 0;
+      dirty.clear();
+    },
+  };
 }
+
+const queue = makeFitQueue((el) => { if (el.isConnected) fit(el); }, {
+  request: (cb) => requestAnimationFrame(cb),
+  cancel: (id) => cancelAnimationFrame(id),
+});
+const later = (el: HTMLElement) => queue.later(el);
 const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((es) => { for (const e of es) later(e.target as HTMLElement); });
 const seen = new WeakSet<Element>();
 let nextId = 0;
@@ -226,6 +247,7 @@ export function setGlass(on: boolean) {
   } else {
     mo?.disconnect(); mo = null;
     ro?.disconnect();
+    queue.clear();
     host?.replaceChildren();
     for (const el of document.querySelectorAll<HTMLElement>("[style*='--glass-filter']")) el.style.removeProperty("--glass-filter");
     document.querySelectorAll(SELECTOR).forEach((el) => seen.delete(el));
