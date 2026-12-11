@@ -1,0 +1,37 @@
+/* Shared design tokens for the canvas. Mirrors src/styles/tokens.css (the app's tokens); keep them in step.
+   Every artboard gets this inlined, so use var(--...) in boards. The theme colours default to wisteria. */
+:root {
+  --bg: #081a15;
+  --panel: #0b211a;
+  --surface: #102a22;
+  --border: #1f4036;
+  --fg: #e6ede4;
+  --dim: #8fa89c;
+  --accent: #c9a7f0;
+  --accent2: #f3e9ff;
+  --ok: #6fcb8e;
+  --warn: #e8b84f;
+  --err: #f27d72;
+  --font: -apple-system, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif;
+  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --display: var(--mono);
+
+  --hl: color-mix(in srgb, var(--fg) 6%, var(--bg));
+  --fill: color-mix(in srgb, var(--fg) 9%, transparent);
+  --fill-strong: color-mix(in srgb, var(--fg) 16%, transparent);
+  --sep: var(--border);
+  --on-accent: #ffffff;
+  --shadow: 0 12px 32px rgb(0 0 0 / 0.28), 0 2px 6px rgb(0 0 0 / 0.18);
+  --shadow-sm: 0 1px 3px rgb(0 0 0 / 0.3);
+  --shadow-md: 0 1px 2px rgb(0 0 0 / 0.25);
+  --scrim: rgb(0 0 0 / 0.45);
+  --focus-ring: var(--accent);
+
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-6: 24px; --s-8: 32px;
+  --fs-xs: 11px; --fs-sm: 12px; --fs-md: 13px; --fs-lg: 15px; --fs-xl: 20px; --fs-2xl: 28px;
+  --r-sm: 8px; --r: 12px; --r-lg: 16px; --r-pill: 999px;
+  --dur-fast: 120ms; --dur-base: 160ms; --dur-med: 200ms; --dur-slow: 240ms; --dur-long: 300ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: var(--fs-md)/1.5 var(--font); -webkit-font-smoothing: antialiased; }
