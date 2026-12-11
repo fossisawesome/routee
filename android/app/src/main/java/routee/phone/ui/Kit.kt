@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import routee.phone.logic.pillUsesGlass
 
 // ---------- text and icons ----------
 
@@ -207,7 +208,7 @@ fun Pill(label: String, modifier: Modifier = Modifier, kind: Kind = Kind.QUIET, 
             .press(source)
             .clip(CircleShape)
             .then(
-                if (LocalGlass.current != null && (kind == Kind.QUIET || kind == Kind.DANGER)) Modifier.surface(100.dp, c.surface, null)
+                if (pillUsesGlass(LocalGlass.current != null, kind == Kind.QUIET || kind == Kind.DANGER, enabled)) Modifier.surface(100.dp, c.surface, null)
                 else Modifier.background(background),
             )
             .clickable(source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
