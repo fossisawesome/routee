@@ -199,7 +199,7 @@ object Composer {
         val files = Phone.readyFiles(key)
         // Only files: the prompt says what to do with them.
         val prompt = text.ifBlank { if (files.size == 1) "Look at the attached file." else "Look at the attached files." }
-        val req = Phone.sendPrompt(id, prompt, modes[key] ?: "default", models[key], efforts[key], files)
+        val req = Phone.sendPrompt(id, prompt, modes[key] ?: "auto", models[key], efforts[key], files)
         sending = Sending(key, req, creating = false, text = text, files = files.isNotEmpty())
     }
 }

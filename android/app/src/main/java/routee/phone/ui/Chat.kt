@@ -100,7 +100,7 @@ import uniffi.routee_phone.SessionInfo
 
 /** routee's modes: the wire name, what to call it, and what it does. */
 private val MODES = listOf(
-    Triple("default", "Default", "Asks before every change"),
+    Triple("manual", "Manual", "Asks before every change"),
     Triple("plan", "Plan", "Reads and plans, changes nothing"),
     Triple("accept-edits", "Accept edits", "Edits in the project, asks for commands"),
     Triple("auto", "Auto", "Decides itself, asks only for risky steps"),
@@ -561,9 +561,9 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
             }
             // A side chat only reads, whatever the mode.
             if (Nav.side == null) {
-                val mode = Composer.modes[key] ?: "default"
+                val mode = Composer.modes[key] ?: "auto"
                 Picker("Mode", MODES.first { it.first == mode }.second, MODES.map { Choice(it.first, it.second, it.third) }, mode) {
-                    Composer.modes[key] = it ?: "default"
+                    Composer.modes[key] = it ?: "auto"
                 }
             }
             if (state.pcNew && state.models.isNotEmpty()) {
