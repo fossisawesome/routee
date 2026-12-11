@@ -53,7 +53,7 @@
 }
 [data-ui="glass"] .dlg-code, [data-ui="glass"] .md pre { background: color-mix(in srgb, var(--bg) 40%, transparent); }
 
-[data-ui="glass"] .seg button[aria-pressed="true"] { background: rgb(255 255 255 / 0.22); box-shadow: inset 1px 1px 0 var(--glass-rim), var(--shadow-md); }
+[data-ui="glass"] .seg button[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 22%, transparent); box-shadow: inset 1px 1px 0 var(--glass-rim), var(--shadow-md); }
 
 /* Without backdrop-filter support the fills need to stay readable. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {

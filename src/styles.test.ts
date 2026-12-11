@@ -133,6 +133,14 @@ test("the glass fallback query accepts Safari's -webkit- prefixed backdrop-filte
   assert.match(rest, /@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\)/);
 });
 
+test("the glass selected segment takes its fill from the theme, not a fixed white", () => {
+  // White reads as nothing on a light theme; the fill must follow --fg like the selected session row does.
+  const rule = rest.match(/\[data-ui="glass"\] \.seg button\[aria-pressed="true"\]\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.ok(rule, "missing glass selected-segment rule");
+  assert.doesNotMatch(rule, /rgb\(255 255 255/);
+  assert.match(rule, /background:\s*color-mix\(in srgb, var\(--fg\)/);
+});
+
 test("layout helpers use their current names (.hstack, .list-item), not the old ones", () => {
   assert.match(css, /\.hstack\s*\{/);
   assert.match(css, /\.list-item\s*\{/);
