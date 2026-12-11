@@ -70,13 +70,13 @@ internal fun ArtifactsSheet(view: ArtifactsView?) {
                         .riseIn(wait = minOf(i, 8) * 25L)
                         .clickable(role = Role.Button) { Phone.openArtifact(item.id, item.name, item.kind) }
                         .heightIn(min = 56.dp)
-                        .padding(horizontal = 22.dp, vertical = 8.dp),
+                        .padding(horizontal = 22.dp, vertical = Space.s2),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Icon(Icons.file, null, Modifier.size(20.dp), tint = c.dim)
                     Text(item.name, Modifier.weight(1f), fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(item.kind, color = c.dim, fontSize = 12.sp)
+                    Text(item.kind, color = c.dim, fontSize = TypeScale.fsSm)
                 }
             }
         }
@@ -97,7 +97,7 @@ private fun ArtifactSheet(open: OpenArtifact?, visible: Boolean) {
     Sheet(visible, { Phone.closeArtifact() }, open?.name ?: "") {
         val c = LocalColors.current
         val text = open?.text
-        Row(Modifier.padding(horizontal = 18.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.padding(horizontal = 18.dp, vertical = Space.s1), horizontalArrangement = Arrangement.spacedBy(Space.s2)) {
             Pill("Back", Modifier.weight(1f)) { Phone.closeArtifact() }
             Pill("Copy", Modifier.weight(1f), enabled = text != null) {
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(open?.name ?: "artifact", text ?: ""))
@@ -109,15 +109,15 @@ private fun ArtifactSheet(open: OpenArtifact?, visible: Boolean) {
             open.trouble != null -> Text(open.trouble, Modifier.padding(22.dp), color = c.warn, fontSize = 14.sp)
             text == null -> Box(Modifier.padding(22.dp)) { Working("Loading") }
             showsAsPage(open.kind, open.trusted) -> WalledPage(open.kind, text)
-            open.kind == "md" -> Box(Modifier.padding(horizontal = 22.dp, vertical = 8.dp)) { Reply(text) }
+            open.kind == "md" -> Box(Modifier.padding(horizontal = 22.dp, vertical = Space.s2)) { Reply(text) }
             else -> {
                 if (open.kind != "md") {
                     Text(
                         "This folder isn't trusted, so the page isn't run. Its code:",
-                        Modifier.padding(horizontal = 22.dp, vertical = 8.dp), color = c.dim, fontSize = 13.sp,
+                        Modifier.padding(horizontal = 22.dp, vertical = Space.s2), color = c.dim, fontSize = TypeScale.fsMd,
                     )
                 }
-                Box(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
+                Box(Modifier.padding(horizontal = 18.dp, vertical = Space.s1)) {
                     Code(if (text.length > CODE_SHOWN) text.take(CODE_SHOWN) + "\n…" else text, c.fg)
                 }
             }
