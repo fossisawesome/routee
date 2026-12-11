@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -42,8 +41,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import routee.phone.UiStyle
+import routee.phone.logic.GlassMode
 import routee.phone.logic.Look
 import routee.phone.logic.Lens
+import routee.phone.logic.cornerRadii
+import routee.phone.logic.glassMode
+import kotlin.math.max
 import kotlin.math.min
 
 /** Something glass can see through to: a recorded layer, and where it sits on screen. [below] is drawn first. */
@@ -94,16 +97,17 @@ fun GlassBackdrop(content: @Composable () -> Unit) {
 fun Modifier.surface(corner: Dp, fill: Color, edge: Color?, strong: Boolean = false, topOnly: Boolean = false): Modifier {
     val source = LocalGlass.current
     val shape = if (topOnly) RoundedCornerShape(topStart = corner, topEnd = corner) else RoundedCornerShape(corner)
-    if (source != null) return glass(source, corner, shape, fill, strong)
+    if (source != null) return glass(source, corner, shape, fill, strong, topOnly)
     return clip(shape).background(fill).then(if (edge == null) Modifier else Modifier.border(1.dp, edge, shape))
 }
 
 @Composable
-private fun Modifier.glass(source: GlassSource, corner: Dp, shape: androidx.compose.ui.graphics.Shape, fill: Color, strong: Boolean): Modifier {
+private fun Modifier.glass(source: GlassSource, corner: Dp, shape: androidx.compose.ui.graphics.Shape, fill: Color, strong: Boolean, topOnly: Boolean): Modifier {
     val layer = rememberGraphicsLayer()
     val cache = remember { EffectCache() }
     var at by remember { mutableStateOf(Offset.Zero) }
     val tint = fill.copy(alpha = if (strong) 0.62f else 0.34f)
+    val mode = glassMode(Build.VERSION.SDK_INT)
     return this
         .onGloballyPositioned { at = it.positionInRoot() }
         .clip(shape)
@@ -111,26 +115,38 @@ private fun Modifier.glass(source: GlassSource, corner: Dp, shape: androidx.comp
             val w = size.width.toInt()
             val h = size.height.toInt()
             if (w < 2 || h < 2) return@drawBehind
-            val radius = min(corner.toPx(), min(size.width, size.height) / 2f)
-            layer.renderEffect = cache.effect(size.width, size.height, radius, density)
-            layer.record(this, layoutDirection, IntSize(w, h)) {
-                val chain = generateSequence(source) { it.below }.toList().reversed()
-                for (s in chain) translate(s.origin.x - at.x, s.origin.y - at.y) { drawLayer(s.layer) }
+            val radii = cornerRadii(corner.toPx(), size.width, size.height, topOnly)
+            // Below Android 12 nothing is recorded or blurred, so the backdrop is not drawn at all: tint only.
+            if (mode != GlassMode.TINT) {
+                layer.renderEffect = cache.effect(size.width, size.height, radii, density)
+                layer.record(this, layoutDirection, IntSize(w, h)) {
+                    val chain = generateSequence(source) { it.below }.toList().reversed()
+                    for (s in chain) translate(s.origin.x - at.x, s.origin.y - at.y) { drawLayer(s.layer) }
+                }
+                drawLayer(layer)
             }
-            drawLayer(layer)
             drawRect(tint)
-            // The shader draws its own rim on Android 13+; this edge is for the rest, and holds the shape.
-            val path = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radius))) }
-            clipPath(path) {
-                drawPath(
-                    path,
-                    Brush.linearGradient(
-                        listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.3f)),
-                        Offset.Zero, Offset(size.width, size.height),
+            // The shader draws its own rim on Android 13+; this edge is for the rest. It is inset by half its
+            // width so the whole stroke is inside the shape (clipping the path used to cut away its outer half).
+            val stroke = 1.5f * density
+            val inset = stroke / 2f
+            val rimPath = Path().apply {
+                addRoundRect(
+                    RoundRect(
+                        inset, inset, size.width - inset, size.height - inset,
+                        CornerRadius(max(radii[0] - inset, 0f)), CornerRadius(max(radii[1] - inset, 0f)),
+                        CornerRadius(max(radii[2] - inset, 0f)), CornerRadius(max(radii[3] - inset, 0f)),
                     ),
-                    style = Stroke(1.5f * density),
                 )
             }
+            drawPath(
+                rimPath,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.3f)),
+                    Offset.Zero, Offset(size.width, size.height),
+                ),
+                style = Stroke(stroke),
+            )
         }
 }
 
@@ -139,24 +155,24 @@ private class EffectCache {
     private var key = ""
     private var value: androidx.compose.ui.graphics.RenderEffect? = null
 
-    fun effect(w: Float, h: Float, radius: Float, density: Float): androidx.compose.ui.graphics.RenderEffect? {
+    fun effect(w: Float, h: Float, radii: FloatArray, density: Float): androidx.compose.ui.graphics.RenderEffect? {
         if (Build.VERSION.SDK_INT < 31) return null
-        val k = "$w $h $radius $density"
+        val k = "$w $h ${radii.joinToString()} $density"
         if (k != key) {
             key = k
-            value = build(w, h, radius, density)
+            value = build(w, h, radii, density)
         }
         return value
     }
 
     @androidx.annotation.RequiresApi(31)
-    private fun build(w: Float, h: Float, radius: Float, density: Float): androidx.compose.ui.graphics.RenderEffect {
+    private fun build(w: Float, h: Float, radii: FloatArray, density: Float): androidx.compose.ui.graphics.RenderEffect {
         val blur = RenderEffect.createBlurEffect(3f * density, 3f * density, Shader.TileMode.CLAMP)
         if (Build.VERSION.SDK_INT < 33) return blur.asComposeRenderEffect()
         val bezel = Lens.bezelPx(w, h, density)
         val shader = RuntimeShader(LENS)
         shader.setFloatUniform("size", w, h)
-        shader.setFloatUniform("radius", radius)
+        shader.setFloatUniform("radii", radii[0], radii[1], radii[2], radii[3])
         shader.setFloatUniform("bezel", bezel)
         shader.setFloatUniform("scale", Lens.scalePx(bezel))
         shader.setFloatUniform("ior", Lens.IOR)
@@ -167,11 +183,14 @@ private class EffectCache {
     }
 }
 
-/** The same lens as src/glass.ts: convex bezel, Snell's law, dispersion, rim light from the top left. */
+/**
+ * The same lens as src/glass.ts: convex bezel, Snell's law, dispersion, rim light from the top left.
+ * Mirrors logic/Glass.kt (cornerRadii, rimLight, sampleClamp). Change both together.
+ */
 private const val LENS = """
 uniform shader content;
 uniform float2 size;
-uniform float radius;
+uniform float4 radii; // top-left, top-right, bottom-right, bottom-left
 uniform float bezel;
 uniform float scale;
 uniform float ior;
@@ -188,6 +207,7 @@ half4 main(float2 p) {
   float2 c = size * 0.5;
   float2 d = p - c;
   float2 s = float2(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0);
+  float radius = d.y < 0.0 ? (d.x < 0.0 ? radii.x : radii.y) : (d.x < 0.0 ? radii.w : radii.z);
   float2 q = abs(d) - (c - float2(radius));
   float2 n;
   float depth;
@@ -207,14 +227,14 @@ half4 main(float2 p) {
     m = min(1.0, rawBend(depth / bezel) / rawBend(0.0));
   }
   float2 shift = -n * m * scale;
-  half r = content.eval(p + shift).r;
-  half g = content.eval(p + shift * 0.93).g;
-  half b = content.eval(p + shift * 0.86).b;
+  half r = content.eval(clamp(p + shift, float2(0.0), size)).r;
+  half g = content.eval(clamp(p + shift * 0.93, float2(0.0), size)).g;
+  half b = content.eval(clamp(p + shift * 0.86, float2(0.0), size)).b;
   half3 col = half3(r, g, b);
   float luma = dot(col, half3(0.2126, 0.7152, 0.0722));
   col = mix(half3(luma), col, 1.6);
   float lit = dot(n, float2(-0.7071, -0.7071));
-  float spec = pow(abs(lit), 3.0) * (lit > 0.0 ? 1.0 : 0.55) * exp(-max(depth, 0.0) / rim) * 0.85;
+  float spec = pow(abs(lit), 3.0) * (lit > 0.0 ? 1.0 : 0.55) * exp(-max(depth, 0.0) / rim) * 0.85 * step(0.0, depth);
   col = col + half3(spec);
   return half4(col, 1.0);
 }

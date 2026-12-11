@@ -1,7 +1,10 @@
 package routee.phone.logic
 
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan
+import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -46,3 +49,38 @@ object Lens {
     /** The largest shift the edge applies, in pixels. */
     fun scalePx(bezel: Float): Float = bezel * 1.6f
 }
+
+/** What a glass surface does behind it: nothing but the tint, a blur, or the full lens. */
+enum class GlassMode { TINT, BLUR, LENS }
+
+/** Below Android 12 there is no render effect, so glass is the tint alone; 12 blurs; 13 and later add the lens. */
+fun glassMode(sdk: Int): GlassMode = when {
+    sdk < 31 -> GlassMode.TINT
+    sdk < 33 -> GlassMode.BLUR
+    else -> GlassMode.LENS
+}
+
+/**
+ * Corner radii in pixels, in the order top-left, top-right, bottom-right, bottom-left, clamped to half the
+ * short side. A top-only shape (the bottom sheet) keeps its bottom corners square. Mirrors `radii` in ui/Glass.kt.
+ */
+fun cornerRadii(radius: Float, w: Float, h: Float, topOnly: Boolean): FloatArray {
+    val r = radius.coerceIn(0f, min(w, h) / 2f)
+    return if (topOnly) floatArrayOf(r, r, 0f, 0f) else floatArrayOf(r, r, r, r)
+}
+
+/**
+ * Rim light at [depth] px inside the edge, for the lens shader's `spec` term (ui/Glass.kt). Outside the shape
+ * (depth < 0) there is no rim, so a square-cornered shape does not light the pixels past its edge.
+ */
+fun rimLight(depth: Float, rim: Float, lit: Float): Float {
+    if (depth < 0f) return 0f
+    val side = if (lit > 0f) 1f else 0.55f
+    return abs(lit).let { it * it * it } * side * exp(-max(depth, 0f) / rim) * 0.85f
+}
+
+/** A lens sample is clamped to the recorded layer, so its edge pixels don't depend on the tiling mode. Mirrors `clamp` in ui/Glass.kt. */
+fun sampleClamp(p: Float, size: Float): Float = p.coerceIn(0f, size)
+
+/** A pill keeps its glass only while enabled; a disabled glass pill takes the flat disabled fill, so it reads as off. */
+fun pillUsesGlass(glassLook: Boolean, glassKind: Boolean, enabled: Boolean): Boolean = glassLook && glassKind && enabled
