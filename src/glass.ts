@@ -204,6 +204,8 @@ function channel(scale: number, keep: string, out: string): string {
 function fit(el: HTMLElement) {
   const w = Math.round(el.offsetWidth), h = Math.round(el.offsetHeight);
   if (w < 8 || h < 8) return;
+  // Every glass surface has one radius on all four corners (checked for each selector in SELECTOR), so the
+  // top-left value stands for them all. An element with uneven corners would need each corner's radius.
   const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
   const { bezel, scale } = glassParams(w, h);
   let id = ids.get(el);
