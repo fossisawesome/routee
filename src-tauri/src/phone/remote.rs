@@ -291,7 +291,8 @@ pub struct Phone<'a> {
     pub seen: &'a HashSet<String>,
 }
 
-const MODES: &[&str] = &["plan", "default", "accept-edits", "auto"];
+/// "default" is the name older phone apps send for manual; it stays accepted.
+const MODES: &[&str] = &["manual", "plan", "default", "accept-edits", "auto"];
 
 fn done(req: u64, ok: bool, message: &str, session_id: Option<String>) -> Msg {
     Msg::Done { req, ok, message: message.into(), session_id }
@@ -1037,6 +1038,9 @@ mod tests {
         assert!(run(prompt(" run the tests ", "default", "s1"), true, &[], &mut d).0);
         assert!(run(prompt("plan it", "plan", "s1"), true, &[], &mut d).0);
         assert_eq!(d.sent, [("s1".into(), "run the tests".into(), "manual".into()), ("s1".into(), "plan it".into(), "plan".into())]);
+        // The app's own name for manual, as desktop has it.
+        assert!(run(prompt("manual one", "manual", "s1"), true, &[], &mut d).0);
+        assert_eq!(d.sent.last(), Some(&("s1".into(), "manual one".into(), "manual".into())));
         d.busy = true;
         assert!(!run(prompt("again", "default", "s1"), true, &[], &mut d).0);
         d.busy = false;
