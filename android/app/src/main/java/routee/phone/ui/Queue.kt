@@ -35,7 +35,7 @@ import routee.phone.Phone
 @Composable
 internal fun QueueStrip(items: List<String>) {
     val c = LocalColors.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).animateContentSize()) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Space.s3).animateContentSize()) {
         items.forEachIndexed { i, text ->
             Row(
                 Modifier
@@ -47,9 +47,9 @@ internal fun QueueStrip(items: List<String>) {
                     .padding(start = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Queued", color = c.accent, fontSize = 12.sp)
+                Text("Queued", color = c.accent, fontSize = TypeScale.fsSm)
                 Text(
-                    text.lines().first(), Modifier.weight(1f).padding(horizontal = 10.dp), color = c.dim, fontSize = 13.sp,
+                    text.lines().first(), Modifier.weight(1f).padding(horizontal = 10.dp), color = c.dim, fontSize = TypeScale.fsMd,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 IconTap(Icons.close, "Take it off the queue") { Phone.unqueue(i) }
@@ -69,7 +69,7 @@ internal fun CommandList(commands: List<String>, pick: (String) -> Unit) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp)
+                .padding(horizontal = Space.s3)
                 .padding(bottom = 6.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(c.surface)
@@ -78,7 +78,7 @@ internal fun CommandList(commands: List<String>, pick: (String) -> Unit) {
             for (cmd in last) {
                 Text(
                     cmd,
-                    Modifier.fillMaxWidth().clickable(role = Role.Button) { pick(cmd) }.heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+                    Modifier.fillMaxWidth().clickable(role = Role.Button) { pick(cmd) }.heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = Space.s3),
                     fontSize = 14.sp, fontFamily = FontFamily.Monospace,
                 )
             }

@@ -501,6 +501,42 @@ impl Engine {
         self.push(id, Entry::Notice { level: level.into(), text: text.into() });
     }
 
+    /// Writes the outcome row for the turn that started at entry `from`. It belongs to the last route
+    /// the turn took. A turn with no route (a clarifying question, say) writes nothing.
+    fn log_outcome(&self, session_id: &str, from: usize, clock: Instant, end: &str) {
+        let Ok(s) = self.session(session_id) else { return };
+        let new = &s.entries[from.min(s.entries.len())..];
+        let Some(id) = new.iter().rev().find_map(|e| match e {
+            Entry::Route { decision, .. } => decision.log_id.clone(),
+            _ => None,
+        }) else {
+            return;
+        };
+        let routes = new.iter().filter(|e| matches!(e, Entry::Route { .. })).count() as u32;
+        let (mut input_tokens, mut output_tokens) = (0u64, 0u64);
+        for e in new {
+            if let Entry::TurnDone { input_tokens: i, output_tokens: o, .. } = e {
+                input_tokens += i;
+                output_tokens += o;
+            }
+        }
+        let row = crate::router_log::OutcomeRow {
+            id,
+            outcome: crate::router_log::Outcome {
+                end: end.into(),
+                tool_calls: new.iter().filter(|e| matches!(e, Entry::ToolUse { .. })).count() as u32,
+                tool_errors: new.iter().filter(|e| matches!(e, Entry::ToolResult { is_error: true, .. })).count() as u32,
+                fallbacks_used: routes.saturating_sub(1),
+                elapsed_ms: clock.elapsed().as_millis() as u64,
+                input_tokens,
+                output_tokens,
+            },
+        };
+        if let Ok(line) = serde_json::to_string(&row) {
+            let _ = crate::router_log::append(&crate::router_log::log_path(), &line);
+        }
+    }
+
     /// Where the agent puts files for the user to download: one folder per session, outside the project.
     pub fn outputs_dir(session_id: &str) -> std::path::PathBuf {
         routee_home().join("outputs").join(session_id)
@@ -810,6 +846,8 @@ impl Engine {
             why = "no judge model can run".into();
             judge_error = Some(why.clone());
         }
+        let judged_pick = (level, effort);
+        let judge_ms = started.elapsed().as_millis() as u64;
         // The judge overestimates: an xhigh, max or frontier pick its own scores don't back up
         // comes down a step. What the user picks below is never tempered.
         if cfg.router.enabled {
@@ -864,6 +902,7 @@ impl Engine {
                 judged_by: None,
                 questions: vec![],
                 fallbacks: vec![],
+                log_id: None,
             });
         // Each model has its own effort levels: a pick it doesn't offer moves to the nearest one below.
         if let Some(m) = catalog.iter().find(|m| m.id == d.model) {
@@ -877,6 +916,37 @@ impl Engine {
         d.judged_by = judged_by;
         d.questions = questions;
         d.elapsed_ms = started.elapsed().as_millis() as u64;
+        // The route log: observation only. A failed write never stops a turn.
+        if let (true, Some(s)) = (cfg.router.enabled, session) {
+            let id = uuid::Uuid::new_v4().to_string();
+            let row = crate::router_log::DecisionRow {
+                id: id.clone(),
+                session: s.id.clone(),
+                ts: now(),
+                prompt_hash: crate::router_log::prompt_hash(&prompt),
+                prompt_chars: prompt.chars().count(),
+                history_msgs: history.len(),
+                attached: 0,
+                mode: mode.to_string(),
+                judged: d.judged_by.is_some(),
+                judge_model: d.judged_by.clone(),
+                judge_error: d.judge_error.clone(),
+                judge_ms,
+                judged_level: judged_pick.0.as_str().to_string(),
+                judged_effort: judged_pick.1.as_str().to_string(),
+                level: d.level.as_str().to_string(),
+                effort: d.effort.as_str().to_string(),
+                model: d.model.clone(),
+                source: format!("{:?}", d.source).to_lowercase(),
+                sticky: sticky.is_some(),
+                fallbacks: d.fallbacks.clone(),
+                prompt_version: crate::router_log::prompt_hash(&Self::judge_prompt()),
+            };
+            if let Ok(line) = serde_json::to_string(&row) {
+                let _ = crate::router_log::append(&crate::router_log::log_path(), &line);
+            }
+            d.log_id = Some(id);
+        }
         (d, full_prompt, ov.go)
     }
 
@@ -1090,12 +1160,22 @@ impl Engine {
         }
 
         let turn_started = std::time::SystemTime::now();
+        let turn_clock = Instant::now();
+        let entries_before = self.session(&session_id).map(|s| s.entries.len()).unwrap_or(0);
         let result = self.clone().turn(&session_id, &raw_prompt, &attached_text, &mode, first_turn, &opts, &cancelled).await;
         let failed = result.is_err();
         if let Err(e) = result {
             self.notice(&session_id, "err", e.to_string());
         }
         self.offer_outputs(&session_id, turn_started);
+        let end = if cancelled.load(Ordering::SeqCst) {
+            "stopped"
+        } else if failed {
+            "error"
+        } else {
+            "done"
+        };
+        self.log_outcome(&session_id, entries_before, turn_clock, end);
         self.drop_turn_images(&session_id);
         // The queue goes on only after a turn that ended normally. A stop, an error or a
         // clarifying question hands the waiting prompts back instead: they may no longer fit.

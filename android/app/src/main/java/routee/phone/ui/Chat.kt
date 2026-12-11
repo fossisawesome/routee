@@ -156,8 +156,8 @@ fun ColumnScope.ChatScreen(state: UiState, host: Host, menu: () -> Unit) {
 @Composable
 private fun NewChat(state: UiState, modifier: Modifier) {
     Column(
-        modifier.fillMaxWidth().padding(32.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        modifier.fillMaxWidth().padding(Space.s8),
+        verticalArrangement = Arrangement.spacedBy(Space.s3, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.popIn()) { Mark(120.dp) }
@@ -165,7 +165,7 @@ private fun NewChat(state: UiState, modifier: Modifier) {
         Text(
             if (state.folders.isEmpty() && state.listed) "Add a folder in routee on your PC first."
             else "Pick a folder and say what to do.",
-            Modifier.riseIn(wait = 160), color = LocalColors.current.dim, fontSize = 15.sp, textAlign = TextAlign.Center,
+            Modifier.riseIn(wait = 160), color = LocalColors.current.dim, fontSize = TypeScale.fsLg, textAlign = TextAlign.Center,
         )
     }
 }
@@ -236,9 +236,9 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
                         is ChatItem.Steps -> Steps(item, busy, item.n in open) { toggle(item.n) }
                         is ChatItem.Thought -> Thought(item.text, item.n in open) { toggle(item.n) }
                         is ChatItem.Picked -> Picked(item, item.n in open) { toggle(item.n) }
-                        is ChatItem.Footer -> Text(item.text, color = c.dim, fontSize = 12.sp)
+                        is ChatItem.Footer -> Text(item.text, color = c.dim, fontSize = TypeScale.fsSm)
                         is ChatItem.Problem -> Code(item.text.lines().take(8).joinToString("\n"), c.err)
-                        is ChatItem.Note -> Text(item.text, color = c.dim, fontSize = 13.sp)
+                        is ChatItem.Note -> Text(item.text, color = c.dim, fontSize = TypeScale.fsMd)
                     }
                 }
             }
@@ -267,7 +267,7 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
             held = null
             if (h != null) Phone.rewind(id, h.n, h.ts, choice.conversation, choice.code)
         }
-        JumpToNewest(away, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
+        JumpToNewest(away, Modifier.align(Alignment.BottomCenter).padding(bottom = Space.s2)) {
             scope.launch { list.animateScrollToItem(0) }
         }
     }
@@ -327,11 +327,11 @@ internal fun Code(text: AnnotatedString, color: Color) {
             text,
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(Radius.rMd))
                 .background(LocalColors.current.bg)
-                .border(1.dp, LocalColors.current.border, RoundedCornerShape(12.dp))
+                .border(1.dp, LocalColors.current.border, RoundedCornerShape(Radius.rMd))
                 .padding(10.dp),
-            color = color, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+            color = color, fontSize = TypeScale.fsSm, fontFamily = FontFamily.Monospace,
         )
     }
 }
@@ -349,7 +349,7 @@ fun ApprovalCard(p: PendingInfo, state: UiState, named: Boolean = false) {
     val fresh = remember(p.requestId) { popped.add(p.requestId) }
     LaunchedEffect(p.requestId) { if (fresh) haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
     Panel(Modifier.popIn(fresh), edge = c.accent) {
-        Text(if (named) "${p.toolName} · ${p.sessionTitle}" else p.toolName, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Text(if (named) "${p.toolName} · ${p.sessionTitle}" else p.toolName, fontWeight = FontWeight.SemiBold, fontSize = TypeScale.fsLg)
         Text(p.summary, color = c.dim, fontSize = 14.sp)
         if (flagged) Text("Look first: ${p.flags.joinToString(", ")}", color = c.warn, fontSize = 14.sp)
         // The whole input: a flagged one counts as seen once this is on screen.
@@ -360,14 +360,14 @@ fun ApprovalCard(p: PendingInfo, state: UiState, named: Boolean = false) {
                 Pill("Show details", Modifier.fillMaxWidth()) { Phone.lookedAt(p.requestId) }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.s2)) {
             Pill("Deny", Modifier.weight(1f), Kind.DANGER, enabled = state.connected) { Phone.decide(p.requestId, false) }
             Pill("Approve once", Modifier.weight(1f), Kind.OK, enabled = state.connected && state.unlocked && (!flagged || seen)) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 Phone.decide(p.requestId, true)
             }
         }
-        if (!state.unlocked) Text("Unlock the phone to approve.", color = c.dim, fontSize = 13.sp)
+        if (!state.unlocked) Text("Unlock the phone to approve.", color = c.dim, fontSize = TypeScale.fsMd)
     }
 }
 
@@ -383,17 +383,16 @@ private fun InputBox(text: String, onText: (String) -> Unit, controls: @Composab
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-            .clip(shape)
-            .background(c.surface)
-            .border(1.dp, edge, shape)
+            .padding(horizontal = 10.dp, vertical = Space.s2)
+            .surface(28.dp, c.surface, edge)
+            .then(if (LocalGlass.current != null && focused) Modifier.border(1.dp, edge, shape) else Modifier)
             .animateContentSize()
-            .padding(start = 8.dp, end = 6.dp, top = 14.dp, bottom = 4.dp),
+            .padding(start = Space.s2, end = 6.dp, top = 14.dp, bottom = Space.s1),
     ) {
         BasicTextField(
             value = text,
             onValueChange = onText,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).onFocusChanged { focused = it.isFocused },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.s2).onFocusChanged { focused = it.isFocused },
             textStyle = TextStyle(color = c.fg, fontSize = 16.sp),
             cursorBrush = SolidColor(c.accent),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -466,7 +465,7 @@ private fun Picker(title: String, label: String, choices: List<Choice>, picked: 
             .clip(CircleShape)
             .clickable(source, LocalIndication.current, role = Role.DropdownList) { open = true }
             .heightIn(min = 48.dp)
-            .padding(horizontal = 8.dp)
+            .padding(horizontal = Space.s2)
             .animateContentSize(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -474,7 +473,7 @@ private fun Picker(title: String, label: String, choices: List<Choice>, picked: 
             Icon(icon, null, Modifier.size(16.dp), tint = c.dim)
             Spacer(Modifier.width(4.dp))
         }
-        Text(label, Modifier.widthIn(max = 130.dp), color = c.dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, Modifier.widthIn(max = 130.dp), color = c.dim, fontSize = TypeScale.fsMd, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     Sheet(open, { open = false }, title) {
         choices.forEachIndexed { i, choice ->
@@ -489,12 +488,12 @@ private fun Picker(title: String, label: String, choices: List<Choice>, picked: 
                     }
                     .semantics { selected = current }
                     .heightIn(min = 52.dp)
-                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                    .padding(horizontal = 22.dp, vertical = Space.s2),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(choice.name, fontSize = 16.sp)
-                    choice.note?.let { Text(it, color = c.dim, fontSize = 13.sp) }
+                    choice.note?.let { Text(it, color = c.dim, fontSize = TypeScale.fsMd) }
                 }
                 if (current) Icon(Icons.check, null, Modifier.size(20.dp).popIn(), tint = c.accent)
             }
@@ -509,7 +508,7 @@ private fun Warning(text: String?, color: Color) {
     var last by remember { mutableStateOf("") }
     if (text != null) last = text
     AnimatedVisibility(text != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-        Text(last, Modifier.padding(horizontal = 18.dp, vertical = 2.dp), color = color, fontSize = 13.sp)
+        Text(last, Modifier.padding(horizontal = 18.dp, vertical = 2.dp), color = color, fontSize = TypeScale.fsMd)
     }
 }
 

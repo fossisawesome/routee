@@ -12,6 +12,25 @@
   import { toast } from "../toasts.svelte";
   import { store } from "../state.svelte";
   import { applyTheme } from "../theme";
+  import { applyUiTheme, uiThemeName } from "../glass";
+
+  const UIS = [
+    { id: "routee", label: "Routee", blurb: "Flat, calm and minimal. The default." },
+    { id: "glass", label: "Glass", blurb: "Clear panes that refract what is behind them." },
+  ];
+  let ui = $state(uiThemeName(untrack(() => store.config.ui_theme)));
+  async function pickUi(id: string) {
+    if (id === ui) return;
+    ui = uiThemeName(id);
+    applyUiTheme(ui);
+    store.config.ui_theme = ui;
+    try {
+      await store.write(() => api.setUiTheme(ui));
+      store.config.ui_theme = ui;
+    } catch (e) {
+      toast(String(e), "err");
+    }
+  }
 
   const KEYS = "bg · panel · surface · border · fg · dim · accent · accent2 · ok · warn · err · font · mono · display";
 
@@ -69,6 +88,14 @@
     <Button onclick={newFromCurrent}>New from current</Button>
     <Button icon="folder" onclick={() => store.tools && api.openPath(`${store.tools.routee_home}/themes`)}>Open folder</Button>
   </PageHeader>
+  <Card title="Interface">
+    <div class="seg" style="align-self: flex-start" role="group" aria-label="Interface style">
+      {#each UIS as u (u.id)}
+        <button type="button" aria-pressed={ui === u.id} onclick={() => pickUi(u.id)}>{u.label}</button>
+      {/each}
+    </div>
+    <div class="dim t-small">{UIS.find((u) => u.id === ui)?.blurb} Colours below apply to either.</div>
+  </Card>
   <div class="theme-grid" role="radiogroup" aria-label="Themes">
     {#each themes as t, i (`${i} ${t.name}`)}
       <button class="theme-card" type="button" role="radio" aria-checked={t.name === current?.name} title={t.name} onclick={() => pick(t)}>

@@ -1,0 +1,13 @@
+/* ---------- accounts ---------- */
+.order { width: 18px; text-align: center; color: var(--dim); font-family: var(--display); font-weight: 600; }
+.row-trail .mono { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage { display: inline-flex; align-items: center; gap: var(--s-2); width: 140px; color: var(--dim); }
+.usage .meter { flex: 1 1 auto; }
+.reorder { display: inline-flex; }
+.reorder .btn.icon { width: 26px; min-height: 26px; }
+.field.inline { min-height: 28px; padding: 2px var(--s-2); max-width: 200px; background: transparent; font-weight: 500; }
+.field.inline:hover, .field.inline:focus { background: var(--fill); }
+.switch-row.grow { flex: 1 1 auto; }
+.prov-row { display: grid; grid-template-columns: auto minmax(120px, 160px) minmax(200px, 1fr) 180px minmax(140px, 200px) auto auto; align-items: center; gap: var(--s-3); padding: var(--s-2) var(--s-3) var(--s-2) var(--s-4); min-width: 960px; }
+.prov-state { display: flex; flex-direction: column; min-width: 0; }
+.prov-row .field { min-height: 30px; }

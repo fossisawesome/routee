@@ -33,7 +33,7 @@ export interface RowOpts {
 export function row(o: RowOpts): HTMLElement {
   const pressable = !!o.onclick;
   return h("div", {
-    class: "li",
+    class: "list-item",
     role: pressable ? "button" : undefined,
     tabindex: pressable ? "0" : undefined,
     title: o.title,

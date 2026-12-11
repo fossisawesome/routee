@@ -7,6 +7,7 @@ class RouteeApp : Application() {
         super.onCreate()
         // The theme routee sent last; "wisteria" until a PC has sent one.
         Palette.load(this)
+        UiStyle.load(this)
         Phone.init(this)
         Phone.notice = { Notifier.handle(this, it) }
         // Paired already: keep the link up from the start, so routee can notify you.

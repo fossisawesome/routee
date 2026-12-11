@@ -41,7 +41,7 @@ internal fun Reply(text: String) {
     }
     val typography = remember(c) {
         val body = TextStyle(color = c.fg, fontSize = 16.sp, lineHeight = 24.sp)
-        val code = body.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp)
+        val code = body.copy(fontFamily = FontFamily.Monospace, fontSize = TypeScale.fsMd, lineHeight = 19.sp)
         fun heading(size: Int) = body.copy(fontSize = size.sp, lineHeight = (size + 7).sp, fontWeight = FontWeight.SemiBold)
         val link = SpanStyle(color = c.accent, textDecoration = TextDecoration.Underline)
         DefaultMarkdownTypography(

@@ -19,3 +19,4 @@ docs/*
 !docs/relay.md
 !docs/screenshots/
 scripts/artifact-test.ps1
+shots/

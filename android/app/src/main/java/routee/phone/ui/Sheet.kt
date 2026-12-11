@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -83,8 +84,17 @@ fun SheetHost(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalSheets provides sheets) {
         Box(Modifier.fillMaxSize()) {
             val covered = sheets.entries.any { it.wanted }
-            Box(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) { content() }
-            for (entry in sheets.entries) key(entry) { SheetView(sheets, entry) }
+            // In the Glass look a sheet sees the screen behind it, not just the backdrop.
+            val outer = LocalGlass.current
+            val screen = outer?.let { o -> val l = rememberGraphicsLayer(); remember(l, o) { GlassSource(l, o) } }
+            Box(
+                Modifier.fillMaxSize()
+                    .then(if (screen != null) Modifier.glassSource(screen) else Modifier)
+                    .then(if (covered) Modifier.clearAndSetSemantics {} else Modifier),
+            ) { content() }
+            CompositionLocalProvider(LocalGlass provides (screen ?: outer)) {
+                for (entry in sheets.entries) key(entry) { SheetView(sheets, entry) }
+            }
         }
     }
 }
@@ -166,8 +176,7 @@ private fun SheetView(sheets: Sheets, entry: SheetEntry) {
                     alpha = if (height == 0) 0f else 1f
                     translationY = (1f - shown.value) * height
                 }
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(c.surface)
+                .surface(28.dp, c.surface, null, strong = true, topOnly = true)
                 // Taps on the sheet itself don't fall through to the shade behind. Not `clickable`:
                 // that would read the whole sheet out as one button.
                 .pointerInput(Unit) { detectTapGestures { } }
@@ -184,12 +193,12 @@ private fun SheetView(sheets: Sheets, entry: SheetEntry) {
                 .then(if (entry.wanted) Modifier else Modifier.deaf()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.padding(top = 10.dp, bottom = 8.dp).width(36.dp).height(4.dp).clip(CircleShape).background(c.border))
+            Box(Modifier.padding(top = 10.dp, bottom = Space.s2).width(36.dp).height(4.dp).clip(CircleShape).background(c.border))
             entry.title?.let {
                 Text(it, Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 6.dp), fontSize = 18.sp)
             }
             Column(
-                Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+                Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = Space.s3),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) { entry.content(this) }
         }

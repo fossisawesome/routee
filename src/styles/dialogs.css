@@ -1,0 +1,44 @@
+/* ---------- dialogs ---------- */
+dialog.approve { width: min(640px, calc(100vw - 48px)); display: flex; flex-direction: column; }
+dialog.approve:not([open]) { display: none; }
+.dlg-head { padding: 18px 20px 10px; display: flex; flex-direction: column; gap: var(--s-1); min-width: 0; }
+.dlg-code {
+  margin: 0 20px; padding: var(--s-3) 14px; border-radius: var(--r-sm); background: var(--bg); border: 1px solid var(--sep);
+  white-space: pre-wrap; max-height: 46vh; overflow: auto; color: var(--fg);
+}
+.dlg-actions { display: flex; align-items: center; gap: var(--s-2); padding: 14px 20px 18px; flex-wrap: wrap; }
+dialog.palette { margin-top: 12vh; width: min(560px, calc(100vw - 48px)); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+dialog.palette:not([open]) { display: none; }
+.pal-input { border: 0; outline: none; background: transparent; color: var(--fg); font-size: var(--fs-lg); padding: var(--s-4) 18px; border-bottom: 1px solid var(--sep); }
+.pal-input::placeholder { color: var(--dim); }
+.pal-list { overflow: auto; max-height: 52vh; padding: 6px; display: flex; flex-direction: column; }
+.pal-group { font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); padding: 10px 10px var(--s-1); }
+.pal-item { display: flex; gap: 10px; align-items: center; min-height: 34px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--fg); text-align: left; min-width: 0; }
+.pal-item[aria-selected="true"] { background: var(--fill); }
+.pal-none { padding: 18px; color: var(--dim); text-align: center; }
+@media (prefers-reduced-motion: no-preference) {
+  /* Dialogs scale in from centre; the approval only fades (it can't be missed, and must not be slow). */
+  :where(#layers) dialog:not(.palette, .approve)[open] { transition: opacity var(--dur-med) var(--ease-out), transform var(--dur-med) var(--ease-out); }
+  @starting-style { :where(#layers) dialog:not(.palette, .approve)[open] { opacity: 0; transform: scale(0.96); } }
+  dialog.approve[open] { transition: opacity var(--dur-med) var(--ease-out); }
+  @starting-style { dialog.approve[open] { opacity: 0; } }
+  .backdrop.fade { transition: opacity var(--dur-med) ease; }
+  @starting-style { .backdrop.fade { opacity: 0; } }
+
+  /* The thinking box folds open and shut instead of jumping. */
+  :root { interpolate-size: allow-keywords; }
+  .msg-thinking::details-content { block-size: 0; overflow: clip; transition: block-size var(--dur-med) var(--ease-out), content-visibility var(--dur-med) allow-discrete; }
+  .msg-thinking[open]::details-content { block-size: auto; }
+
+  /* Presses: every pressable thing gives way a little under the finger. Icon buttons give more. */
+  :is(.tb-btn, .chip-x, .proj-add, .proj-toggle, .sess-item, .sess-more, .folder-chip, .trust-pill, .folder-btn,
+      .pal-item, .folder-opt, .slash-item, .rewind-choice, .side-notice, .more-row) {
+    transition: transform var(--dur-base) var(--ease-out), background-color var(--dur-base) ease, color var(--dur-base) ease;
+  }
+  :is(.tb-btn, .chip-x, .proj-add):active { transform: scale(0.92); }
+  :is(.proj-toggle, .sess-item, .sess-more, .folder-chip, .trust-pill, .pal-item, .folder-opt, .slash-item, .rewind-choice, .side-notice, .more-row):active:not(:disabled) { transform: scale(0.97); }
+  /* The switch's thumb stretches as it is pressed, the way iOS does. */
+  .switch::after { transition: transform var(--dur-med) var(--ease-out), width var(--dur-base) var(--ease-out); }
+  .switch:active::after { width: 22px; }
+  .switch[aria-checked="true"]:active::after { transform: translateX(12px); }
+}

@@ -24,6 +24,7 @@ mod phone;
 mod proc_util;
 mod ranking;
 mod router;
+mod router_log;
 mod seal;
 mod skills;
 mod store;
@@ -464,6 +465,12 @@ fn set_theme(e: Eng, p: Ph, name: String) -> Res<()> {
     e.update_cfg(|c| c.theme = name).map_err(err)?;
     // Paired phones follow the desktop's theme.
     p.push_theme(None);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_ui_theme(e: Eng, name: String) -> Res<()> {
+    e.update_cfg(|c| c.ui_theme = name).map_err(err)?;
     Ok(())
 }
 
@@ -1050,6 +1057,7 @@ pub fn run() {
             skills_dir,
             list_themes,
             set_theme,
+            set_ui_theme,
             save_theme,
             provider_status,
             test_provider,

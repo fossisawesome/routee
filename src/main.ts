@@ -13,6 +13,7 @@ import { activeView, initShell, onEvent, renderChrome, restoreSide, show, showSe
 import { sidebar } from "./sidebar-state.svelte";
 import { store } from "./state.svelte";
 import { applyTheme } from "./theme";
+import { applyUiTheme } from "./glass";
 import { toast } from "./toasts.svelte";
 import { DesignView } from "./views/design";
 import { SessionView } from "./chat.svelte";
@@ -48,6 +49,12 @@ async function boot() {
   const devParams = import.meta.env.DEV ? new URLSearchParams(location.search) : null;
   const devTheme = devParams?.get("theme");
   applyTheme(store.themes.find((t) => t.name === (devTheme || store.config.theme)) ?? store.themes[0]);
+  applyUiTheme(devParams?.get("ui") ?? store.config.ui_theme);
+  // Dev only: ?view=gallery shows every shared component (src/dev/Gallery.svelte).
+  if (import.meta.env.DEV && devParams?.get("view") === "gallery") {
+    mount((await import("./dev/Gallery.svelte")).default, { target: app });
+    return;
+  }
   mount(App, { target: app });
   mount(Layers, { target: layer() });
   api.configWarning().then((w) => w && toast(w, "err")).catch(() => {});

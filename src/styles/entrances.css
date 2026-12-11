@@ -1,0 +1,30 @@
+/* ---------- entrances ---------- */
+/* Opacity and transform only, and nothing here delays input. */
+.chat, .settings, .design-view { transition: opacity var(--dur-fast) var(--ease-out); }
+@starting-style { .chat, .settings, .design-view { opacity: 0; } }
+
+/* Only what is new in a turn. A finished reply or thinking block replaces its live element, so those
+   must not fade again. */
+.thread :is(.msg-user, .msg-ai.live, .msg-thinking.live, .tool, .notice, .clarify) { transition: opacity var(--dur-base) var(--ease-out); }
+@starting-style { .thread :is(.msg-user, .msg-ai.live, .msg-thinking.live, .tool, .notice, .clarify) { opacity: 0; } }
+
+.meter > i { transform-origin: left; transition: width var(--dur-long) var(--ease-out), transform var(--dur-long) var(--ease-out); }
+@starting-style { .meter > i { transform: scaleX(0); } }
+.dots > i { transition: background-color var(--dur-med) ease; }
+
+.trust-note, .pair-qr { transition: opacity var(--dur-med) var(--ease-out), transform var(--dur-med) var(--ease-out); }
+@starting-style {
+  .trust-note { opacity: 0; transform: translateY(-4px); }
+  .pair-qr { opacity: 0; transform: scale(0.97); }
+}
+
+.comment-pop { --origin: top left; }
+.proj-toggle .icon { transition: transform var(--dur-fast) var(--ease-out); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(#layers) dialog.palette[open] { transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+  @starting-style { :where(#layers) dialog.palette[open] { opacity: 0; transform: scale(0.98); } }
+  .tasks::details-content { block-size: 0; overflow: clip; transition: block-size var(--dur-med) var(--ease-out), content-visibility var(--dur-med) allow-discrete; }
+  .tasks[open]::details-content { block-size: auto; }
+  .design-world.gliding { transition: transform var(--dur-slow) var(--ease-in-out); }
+}

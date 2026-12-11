@@ -1,0 +1,13 @@
+/* ---------- settings pages (shared) ---------- */
+.stack-lg { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
+.part { min-width: 0; }
+.form { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: var(--s-2) 14px; align-items: center; }
+.form > label { color: var(--dim); }
+.form > .field { justify-self: start; max-width: 100%; }
+.form > select.field { width: 100%; }
+.label.sub { margin: 10px 0 0; }
+.hstack.wrap { flex-wrap: wrap; }
+.scroll-x { overflow-x: auto; min-width: 0; }
+.more-row { color: var(--dim); justify-content: center; }
+.tag { display: inline-block; margin-left: var(--s-2); font-size: var(--fs-xs); font-weight: 600; padding: 1px var(--s-2); border-radius: var(--r-pill); background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); vertical-align: middle; letter-spacing: 0; }
+@media (hover: hover) and (pointer: fine) { .more-row:hover { background: var(--fill); color: var(--fg); } }

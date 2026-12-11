@@ -206,13 +206,16 @@ fun Pill(label: String, modifier: Modifier = Modifier, kind: Kind = Kind.QUIET, 
         modifier
             .press(source)
             .clip(CircleShape)
-            .background(background)
+            .then(
+                if (LocalGlass.current != null && (kind == Kind.QUIET || kind == Kind.DANGER)) Modifier.surface(100.dp, c.surface, null)
+                else Modifier.background(background),
+            )
             .clickable(source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
             .heightIn(min = 48.dp)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = Space.s3),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (enabled) ink else c.dim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = if (enabled) ink else c.dim, fontSize = TypeScale.fsLg, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -221,18 +224,22 @@ fun Pill(label: String, modifier: Modifier = Modifier, kind: Kind = Kind.QUIET, 
 /** A quiet box with a hairline border. */
 @Composable
 fun Panel(modifier: Modifier = Modifier, edge: Color = LocalColors.current.border, content: @Composable () -> Unit) {
+    val c = LocalColors.current
     val shape = RoundedCornerShape(18.dp)
     Column(
-        modifier.fillMaxWidth().clip(shape).background(LocalColors.current.surface).border(1.dp, edge, shape).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier.fillMaxWidth().surface(18.dp, c.surface, edge)
+            // Glass has no hairline, but a warning edge must still show.
+            .then(if (LocalGlass.current != null && edge != c.border) Modifier.border(1.dp, edge, shape) else Modifier)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(Space.s2),
     ) { content() }
 }
 
 @Composable
 fun TopBar(title: String, left: @Composable () -> Unit, right: @Composable () -> Unit = { Box(Modifier.size(48.dp)) }) {
-    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = Space.s1), verticalAlignment = Alignment.CenterVertically) {
         left()
-        Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, Modifier.weight(1f).padding(horizontal = Space.s2), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         right()
     }
 }
@@ -244,7 +251,7 @@ fun Field(value: String, onValue: (String) -> Unit, hint: String, modifier: Modi
     var focused by remember { mutableStateOf(false) }
     val edge by animateColorAsState(if (focused) c.accent else c.border, label = "edge")
     val lift by animateFloatAsState(if (focused) 1.015f else 1f, label = "lift")
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(Radius.rLg)
     BasicTextField(
         value,
         onValue,

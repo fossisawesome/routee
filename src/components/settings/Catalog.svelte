@@ -71,7 +71,7 @@
 </script>
 
 <Card title="Model catalog">
-  <div class="row-flex wrap">
+  <div class="hstack wrap">
     <Button disabled={ranking} onclick={rank}>{ranking ? "Ranking…" : "Rank now"}</Button>
     <span class="dim t-small">Checks opencode Zen for new or retired free models, then the judge ranks every automatic level. Every</span>
     <input class="field" type="number" min="0" value={String(c.router.rank_every_hours)} aria-label="Re-rank every N hours" style:width="70px" onchange={(e) => { const v = e.currentTarget.value; store.saveConfig((x) => (x.router.rank_every_hours = Math.max(0, Math.round(Number(v)) || 0))); }} />
@@ -106,13 +106,13 @@
             <Button kind="plain" icon="close" title="Remove {m.alias}" onclick={() => remove(m.id)} />
           </div>
         {/each}
-        {#if shown.length < all.length}<button class="li more-row" onclick={onshowall}>Show all ({all.length})</button>{/if}
+        {#if shown.length < all.length}<button class="list-item more-row" onclick={onshowall}>Show all ({all.length})</button>{/if}
       </Group>
     </div>
   {:else}
     <Empty title="No models yet" hint="Add one below: a Claude alias, an opencode model or an API model." />
   {/if}
-  <div class="row-flex">
+  <div class="hstack">
     <input id="add-model" class="field" placeholder="claude alias · opencode/model · codex/model · anthropic/claude-opus-5-5 · openrouter/vendor/model" list="oc-models" aria-label="Model to add" bind:value={adding} />
     <datalist id="oc-models">{#each suggestions as m}<option value={m}></option>{/each}</datalist>
     <Button kind="primary" icon="plus" onclick={add}>Add</Button>

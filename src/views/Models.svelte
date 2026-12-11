@@ -70,7 +70,7 @@
     <div class="stack-lg">
       <div class="part">
         <Card title="Test a prompt">
-          <div class="row-flex">
+          <div class="hstack">
             <input id="test-prompt" class="field" placeholder="Type a prompt to see where it routes" aria-label="Prompt to test" bind:value={testText} onkeydown={(e) => e.key === "Enter" && run()} />
             <Button kind="primary" disabled={judging} onclick={run}>{judging ? "Judging…" : "Test"}</Button>
           </div>
@@ -156,7 +156,7 @@
   <Card title="Judge prompt">
     <div class="dim t-small">~/.routee/router/judge.md · the judge scores six axes and replies with JSON: axes, level, effort, why, questions.</div>
     <textarea id="judge-prompt" class="field mono" rows="14" spellcheck="false" aria-label="Judge system prompt" bind:value={judgePrompt}></textarea>
-    <div class="row-flex">
+    <div class="hstack">
       <Button kind="primary" onclick={savePrompt}>Save</Button>
       <Button onclick={resetPrompt}>Reset to default</Button>
     </div>

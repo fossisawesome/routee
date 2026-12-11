@@ -83,6 +83,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     codex: { enabled: true, path: "codex", accounts: [{ id: "default", name: "Codex", home: null, enabled: true }] },
     default_cwd: "C:/Users/sam/projects/shop-api",
     theme: "wisteria",
+    ui_theme: "routee",
     accounts: [],
     failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, opencode_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
     router: {

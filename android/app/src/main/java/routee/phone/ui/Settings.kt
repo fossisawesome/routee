@@ -1,5 +1,8 @@
 package routee.phone.ui
 
+import routee.phone.UiStyle
+import routee.phone.logic.Look
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -40,7 +43,7 @@ interface Host {
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, Modifier.padding(start = 4.dp), color = LocalColors.current.dim, fontSize = 13.sp)
+        Text(title, Modifier.padding(start = Space.s1), color = LocalColors.current.dim, fontSize = TypeScale.fsMd)
         Panel { content() }
     }
 }
@@ -59,7 +62,7 @@ fun ColumnScope.SettingsScreen(saved: SecureStore.Saved, state: UiState, host: H
     var forgetting by remember { mutableStateOf(false) }
     TopBar("Settings", left = { IconTap(Icons.menu, "Chats", onClick = menu) })
     Column(
-        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Space.s3, vertical = Space.s2),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Section("Connection") {
@@ -79,6 +82,15 @@ fun ColumnScope.SettingsScreen(saved: SecureStore.Saved, state: UiState, host: H
             if (!host.notifications) Pill("Allow", Modifier.fillMaxWidth(), Kind.SOLID) { host.allow() }
             Pill("Android settings for routee", Modifier.fillMaxWidth()) { host.appSettings() }
         }
+        Section("Interface") {
+            val look = UiStyle.look
+            val context = LocalContext.current
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.s2)) {
+                Pill("Routee", Modifier.weight(1f), if (look == Look.ROUTEE) Kind.SOLID else Kind.QUIET) { UiStyle.set(context, Look.ROUTEE) }
+                Pill("Glass", Modifier.weight(1f), if (look == Look.GLASS) Kind.SOLID else Kind.QUIET) { UiStyle.set(context, Look.GLASS) }
+            }
+            Text("Glass bends and blurs what is behind it. Needs Android 13 for the full effect.", color = c.dim, fontSize = 14.sp)
+        }
         Section("This phone") {
             Fact("Name", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim())
         }
@@ -96,7 +108,7 @@ fun ColumnScope.SettingsScreen(saved: SecureStore.Saved, state: UiState, host: H
             Panel(edge = c.err) {
                 Text("Forget this PC?", fontWeight = FontWeight.SemiBold)
                 Text("The phone deletes its key and stops connecting. Revoke it in routee as well.", fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.s2)) {
                     Pill("Cancel", Modifier.weight(1f)) { forgetting = false }
                     Pill("Forget", Modifier.weight(1f), Kind.DANGER) { host.forget() }
                 }
@@ -110,7 +122,7 @@ fun ColumnScope.SettingsScreen(saved: SecureStore.Saved, state: UiState, host: H
 fun Setup(host: Host) {
     val c = LocalColors.current
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Space.s6),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         Text("Pair with routee", fontSize = 26.sp, fontWeight = FontWeight.SemiBold)

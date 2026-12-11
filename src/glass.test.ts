@@ -1,0 +1,70 @@
+// Run with `npm test`. The pure maths behind the liquid-glass UI (src/glass.ts).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { bend, displacementMap, specularMap, glassParams, roundedRectEdge, uiThemeName } from "./glass.ts";
+
+test("ui theme names: routee is the default, unknown names fall back to it", () => {
+  assert.equal(uiThemeName(undefined), "routee");
+  assert.equal(uiThemeName(""), "routee");
+  assert.equal(uiThemeName("nope"), "routee");
+  assert.equal(uiThemeName("glass"), "glass");
+  assert.equal(uiThemeName("routee"), "routee");
+});
+
+test("bend: strongest at the edge, none where the surface is flat, never rising inward", () => {
+  assert.equal(bend(0), 1);
+  assert.equal(bend(1), 0);
+  assert.equal(bend(2), 0);
+  let prev = 1;
+  for (let t = 0.05; t < 1; t += 0.05) {
+    const b = bend(t);
+    assert.ok(b <= prev + 1e-9 && b >= 0, `bend(${t.toFixed(2)}) = ${b}`);
+    prev = b;
+  }
+});
+
+test("a higher refractive index bends more at mid-bezel", () => {
+  assert.ok(bend(0.5, 1.2) !== bend(0.5, 1.8));
+});
+
+test("roundedRectEdge: depth and outward normal", () => {
+  const left = roundedRectEdge(2, 50, 100, 100, 10);
+  assert.equal(left.depth, 2);
+  assert.deepEqual([left.nx, left.ny], [-1, 0]);
+  const centre = roundedRectEdge(50, 50, 100, 100, 10);
+  assert.equal(centre.depth, 50);
+  const corner = roundedRectEdge(1, 1, 100, 100, 20);
+  assert.ok(corner.depth < 2 && corner.nx < 0 && corner.ny < 0);
+});
+
+test("displacementMap: neutral in the middle, pulls inward at the edges", () => {
+  const w = 60, h = 40;
+  const m = displacementMap(w, h, 12, 10);
+  const px = (x: number, y: number) => { const i = (y * w + x) * 4; return [m[i], m[i + 1], m[i + 3]]; };
+  assert.deepEqual(px(30, 20), [128, 128, 255]);
+  const left = px(0, 20), right = px(w - 1, 20), top = px(30, 0), bottom = px(30, h - 1);
+  assert.ok(left[0] > 200 && left[1] === 128, `left ${left}`);
+  assert.ok(right[0] < 56, `right ${right}`);
+  assert.ok(top[1] > 200 && bottom[1] < 56, `top/bottom ${top} ${bottom}`);
+});
+
+test("glassParams: bezel stays within bounds and scales the displacement", () => {
+  assert.equal(glassParams(1000, 1000).bezel, 28);
+  assert.equal(glassParams(20, 20).bezel, 7);
+  assert.equal(glassParams(10, 10).bezel, 4);
+  const a = glassParams(100, 100), b = glassParams(20, 20);
+  assert.ok(a.scale > b.scale);
+});
+
+test("specularMap: only a thin rim, brightest facing the light", () => {
+  const w = 80, h = 60;
+  const m = specularMap(w, h, 14);
+  const a = (x: number, y: number) => m[(y * w + x) * 4 + 3];
+  assert.equal(a(40, 30), 0);
+  assert.equal(a(40, 20), 0);
+  assert.ok(a(40, 0) > 40, "top edge is lit");
+  assert.ok(a(0, 30) > 40, "left edge is lit");
+  assert.ok(a(40, 0) > a(40, h - 1), "far side is dimmer than the lit side");
+  assert.ok(a(40, h - 1) > 0, "far side still catches some light");
+  assert.ok(a(40, 0) > a(40, 3), "fades inward");
+});

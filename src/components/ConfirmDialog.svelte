@@ -33,7 +33,7 @@
 <dialog bind:this={dialog} class="confirm-dialog" aria-label={title || message}>
   {#if title}<h2 class="t-head">{title}</h2>{/if}
   <p class="confirm-msg" dir="auto">{message}</p>
-  <div class="row-flex confirm-actions">
+  <div class="hstack confirm-actions">
     <span class="spacer"></span>
     <Button onclick={() => finish(false)}>{cancelLabel}</Button>
     <Button kind={kind === "warning" ? "danger" : "primary"} onclick={() => finish(true)}>{okLabel}</Button>
