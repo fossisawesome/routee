@@ -690,6 +690,7 @@ impl Phone {
         match &ev {
             UiEvent::Sessions | UiEvent::Trust | UiEvent::PermissionResolved { .. } => self.push_lists_soon(),
             UiEvent::Queue { session_id, .. } => self.push_queue(session_id),
+            UiEvent::Accounts => self.push_usage(None),
             UiEvent::Busy { session_id, .. } => {
                 self.push_lists_soon();
                 self.push_checkpoints(session_id);
@@ -828,6 +829,20 @@ impl Phone {
                 }
                 c.post(Msg::Sessions { items: remote::list_for_app(all.clone(), c.app), folders: folders.clone() });
                 c.post(pending.clone());
+            }
+        }
+        self.push_usage(only);
+    }
+
+    /// The usage rings, to one app or every subscribed one.
+    fn push_usage(&self, only: Option<&str>) {
+        let (cfg, st) = (self.engine.cfg(), self.engine.state());
+        let msg = Msg::Usage { tabs: crate::usage::tabs(&cfg, &st, crate::store::now()) };
+        let tokens = Msg::Tokens { sources: crate::usage::token_sources(&st.output_log) };
+        for (id, c) in self.rt.lock().unwrap().conns.iter_mut() {
+            if c.subscribed && only.is_none_or(|o| o == id) {
+                c.post(msg.clone());
+                c.post(tokens.clone());
             }
         }
     }

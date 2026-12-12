@@ -223,6 +223,38 @@ pub struct ArtifactInfo {
     pub name: String,
 }
 
+/// `proto::RingItem`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RingInfo {
+    pub label: String,
+    pub pct: Option<u8>,
+    pub text: String,
+    pub reset: i64,
+    pub tone: String,
+}
+
+/// `proto::UsageTab`: one account's rings.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct UsageTabInfo {
+    pub name: String,
+    pub active: bool,
+    pub rings: Vec<RingInfo>,
+}
+
+/// `proto::TokenDay`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TokenDayInfo {
+    pub day: String,
+    pub tokens: u64,
+}
+
+/// `proto::TokenSource`: one account's output tokens by day.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TokenSourceInfo {
+    pub name: String,
+    pub days: Vec<TokenDayInfo>,
+}
+
 /// `proto::ModelItem`.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ModelInfo {
@@ -298,6 +330,8 @@ pub enum Message {
     Search { req: u64, query: String },
     Found { req: u64, ids: Vec<String> },
     Queue { session_id: String, items: Vec<String>, returned: Vec<String> },
+    Usage { tabs: Vec<UsageTabInfo> },
+    Tokens { sources: Vec<TokenSourceInfo> },
     Unqueue { req: u64, session_id: String, index: u32 },
     Side { req: u64, session_id: String, open: bool },
     Artifacts { req: u64, session_id: String },
@@ -403,6 +437,22 @@ impl From<Msg> for Message {
             Msg::Search { req, query } => Message::Search { req, query },
             Msg::Found { req, ids } => Message::Found { req, ids },
             Msg::Queue { session_id, items, returned } => Message::Queue { session_id, items, returned },
+            Msg::Usage { tabs } => Message::Usage {
+                tabs: tabs
+                    .into_iter()
+                    .map(|t| UsageTabInfo {
+                        name: t.name,
+                        active: t.active,
+                        rings: t.rings.into_iter().map(|r| RingInfo { label: r.label, pct: r.pct, text: r.text, reset: r.reset, tone: r.tone }).collect(),
+                    })
+                    .collect(),
+            },
+            Msg::Tokens { sources } => Message::Tokens {
+                sources: sources
+                    .into_iter()
+                    .map(|s| TokenSourceInfo { name: s.name, days: s.days.into_iter().map(|d| TokenDayInfo { day: d.day, tokens: d.tokens }).collect() })
+                    .collect(),
+            },
             Msg::Unqueue { req, session_id, index } => Message::Unqueue { req, session_id, index },
             Msg::Side { req, session_id, open } => Message::Side { req, session_id, open },
             Msg::Artifacts { req, session_id } => Message::Artifacts { req, session_id },
@@ -508,6 +558,22 @@ impl TryFrom<Message> for Msg {
             Message::Search { req, query } => Msg::Search { req, query },
             Message::Found { req, ids } => Msg::Found { req, ids },
             Message::Queue { session_id, items, returned } => Msg::Queue { session_id, items, returned },
+            Message::Usage { tabs } => Msg::Usage {
+                tabs: tabs
+                    .into_iter()
+                    .map(|t| proto::UsageTab {
+                        name: t.name,
+                        active: t.active,
+                        rings: t.rings.into_iter().map(|r| proto::RingItem { label: r.label, pct: r.pct, text: r.text, reset: r.reset, tone: r.tone }).collect(),
+                    })
+                    .collect(),
+            },
+            Message::Tokens { sources } => Msg::Tokens {
+                sources: sources
+                    .into_iter()
+                    .map(|s| proto::TokenSource { name: s.name, days: s.days.into_iter().map(|d| proto::TokenDay { day: d.day, tokens: d.tokens }).collect() })
+                    .collect(),
+            },
             Message::Unqueue { req, session_id, index } => Msg::Unqueue { req, session_id, index },
             Message::Side { req, session_id, open } => Msg::Side { req, session_id, open },
             Message::Artifacts { req, session_id } => Msg::Artifacts { req, session_id },
@@ -687,6 +753,23 @@ impl Drop for Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_converts_both_ways() {
+        let ring = proto::RingItem { label: "5h".into(), pct: Some(40), text: "40%".into(), reset: 99, tone: "ok".into() };
+        let m = Msg::Usage { tabs: vec![proto::UsageTab { name: "work".into(), active: true, rings: vec![ring] }] };
+        let mine: Message = m.clone().into();
+        assert!(matches!(&mine, Message::Usage { tabs } if tabs[0].name == "work" && tabs[0].rings[0].pct == Some(40)));
+        assert_eq!(Msg::try_from(mine).unwrap(), m);
+    }
+
+    #[test]
+    fn tokens_convert_both_ways() {
+        let m = Msg::Tokens { sources: vec![proto::TokenSource { name: "work".into(), days: vec![proto::TokenDay { day: "2026-12-12".into(), tokens: 9 }] }] };
+        let mine: Message = m.clone().into();
+        assert!(matches!(&mine, Message::Tokens { sources } if sources[0].days[0].tokens == 9));
+        assert_eq!(Msg::try_from(mine).unwrap(), m);
+    }
 
     #[test]
     fn theme_converts_both_ways() {

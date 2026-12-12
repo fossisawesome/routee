@@ -74,6 +74,7 @@ fun ColumnScope.SettingsScreen(saved: SecureStore.Saved, state: UiState, host: H
             Fact("Key", saved.credentials.serverFingerprint.take(16).chunked(4).joinToString(" ") + " …")
             if (lost) Pill("Pair again", Modifier.fillMaxWidth(), Kind.SOLID) { host.scan() }
         }
+        if (state.usage.isNotEmpty() || state.tokens.isNotEmpty()) Section("Usage") { UsagePanel(state.usage, state.tokens) }
         Section("Notifications") {
             Fact("Notifications", if (host.notifications) "Allowed" else "Off: routee can't tell you when a chat needs you")
             if (!host.notifications) Pill("Allow", Modifier.fillMaxWidth(), Kind.SOLID) { host.allow() }

@@ -29,6 +29,7 @@ mod seal;
 mod skills;
 mod store;
 mod themes;
+mod usage;
 mod trust;
 
 use config::{Account, Config, McpServer};
