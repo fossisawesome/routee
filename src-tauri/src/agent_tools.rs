@@ -183,6 +183,9 @@ pub fn gate(name: &str, args: &Value, mode: &str, cwd: &str, trusted: bool) -> G
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
         "Read" | "Grep" | "Glob" | "LS" | "TodoWrite" | "design_overview" | "design_read" | "memory_read" => Gate::Allow,
+        // A question asks the user for a decision; it isn't a permission check, so every mode
+        // and folder may ask (auto mode included).
+        routee_phone_core::question::TOOL => Gate::Allow,
         _ if !trusted => Gate::Deny(
             "This folder isn't trusted, so this session is read-only: no edits, commands or subagents. Describe what you would do instead; the user can trust the folder to allow changes."
                 .into(),
@@ -623,6 +626,16 @@ mod tests {
                 ("some_future_tool", json!({})),
             ] {
                 assert!(matches!(gate(name, &args, mode, cwd, false), Gate::Deny(_)), "{name} in {mode}");
+            }
+        }
+    }
+
+    #[test]
+    fn questions_are_asked_in_every_mode_and_folder() {
+        let q = json!({"questions": []});
+        for mode in ["manual", "accept-edits", "plan", "auto"] {
+            for trusted in [true, false] {
+                assert_eq!(gate("ask_user_question", &q, mode, "C:/proj", trusted), Gate::Allow, "{mode} trusted={trusted}");
             }
         }
     }

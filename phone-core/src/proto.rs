@@ -4,6 +4,7 @@
 //! After that, both sides exchange [`Msg`]s.
 
 use crate::approval::Flag;
+use crate::question::{Question, Reply};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,8 @@ pub enum NotifyReason {
     TurnFinished,
     TurnFailed,
     Clarify,
+    /// An agent asked the user a question ([`Msg::Questions`]). Only for an app that says 4.
+    Question,
 }
 
 /// One session, for the app's sessions list.
@@ -140,6 +143,17 @@ pub struct PendingItem {
     pub detail: String,
     /// When not empty, routee takes a yes only after [`Msg::Seen`].
     pub flags: Vec<Flag>,
+}
+
+/// A question an agent asked, waiting for the user's answer. Only for an app that says 4.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionItem {
+    pub request_id: String,
+    pub session_id: String,
+    pub session_title: String,
+    pub questions: Vec<Question>,
+    /// When it times out (unix seconds).
+    pub expires: i64,
 }
 
 /// A page or document of a chat the app can open: a long HTML or SVG block of a reply, or an
@@ -351,6 +365,14 @@ pub enum Msg {
     /// [`Msg::Seen`] first for a flagged one), is only ever once, and is refused for untrusted
     /// folders. Denying always works.
     Decide { req: u64, request_id: String, allow: bool },
+    /// routee → phone: every question an agent is waiting on, sent like [`Msg::Pending`] (on
+    /// subscribing, so a phone that was away gets them when it's back). Only to an app that says 4.
+    Questions { items: Vec<QuestionItem> },
+    /// phone → routee: the answer to a question: one [`Reply`] per question, in order. None
+    /// dismisses it. Answering needs the phone unlocked; dismissing always works.
+    Answer { req: u64, request_id: String, replies: Option<Vec<Reply>> },
+    /// routee → phone: a question was answered (here, at the PC), dismissed or timed out.
+    QuestionResolved { request_id: String },
     /// routee → phone: how request `req` went. `session_id` is the session it made or used.
     Done { req: u64, ok: bool, message: String, session_id: Option<String> },
     /// routee → phone: the desktop's theme, so the phone looks the same. Colours only, as
@@ -475,6 +497,30 @@ mod tests {
         let j = serde_json::to_string(&m).unwrap();
         assert!(j.starts_with(r#"{"t":"tokens","sources":[{"name":"work","days":[{"day":"2026-12-12","tokens":9}"#), "{j}");
         assert_eq!(serde_json::from_str::<Msg>(&j).unwrap(), m);
+    }
+
+    #[test]
+    fn questions_and_answers_round_trip() {
+        let qs: Vec<Question> = serde_json::from_value(serde_json::json!([
+            {"question": "Which one?", "header": "Pick", "multiSelect": false, "options": [{"label": "A", "description": "first"}, {"label": "B"}]}
+        ]))
+        .unwrap();
+        let m = Msg::Questions { items: vec![QuestionItem { request_id: "q1".into(), session_id: "s".into(), session_title: "t".into(), questions: qs, expires: 9 }] };
+        let j = serde_json::to_string(&m).unwrap();
+        assert!(j.starts_with(r#"{"t":"questions","items":[{"request_id":"q1""#), "{j}");
+        assert!(j.contains(r#""multiSelect":false"#), "{j}");
+        assert_eq!(serde_json::from_str::<Msg>(&j).unwrap(), m);
+        for m in [
+            Msg::Answer { req: 2, request_id: "q1".into(), replies: Some(vec![Reply { selected: vec!["A".into()], text: String::new() }]) },
+            Msg::Answer { req: 3, request_id: "q1".into(), replies: None },
+            Msg::QuestionResolved { request_id: "q1".into() },
+            Msg::Notify { reason: NotifyReason::Question, session_id: "s".into(), title: "t".into() },
+        ] {
+            assert_eq!(serde_json::from_str::<Msg>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
+        }
+        assert_eq!(serde_json::to_string(&Msg::Answer { req: 3, request_id: "q".into(), replies: None }).unwrap(), r#"{"t":"answer","req":3,"request_id":"q","replies":null}"#);
+        // An app that predates questions skips them rather than dropping the link.
+        assert!(is_unknown_kind(j.as_bytes()));
     }
 
     #[test]

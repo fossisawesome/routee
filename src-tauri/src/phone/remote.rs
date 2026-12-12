@@ -18,6 +18,7 @@
 use crate::router::Effort;
 use crate::store::{clip, Entry};
 use routee_phone_core::proto::{EntryItem, ModelItem, Msg, PendingItem, SessionItem};
+use routee_phone_core::question::Reply;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -89,6 +90,10 @@ pub trait Desk {
     fn rename(&mut self, session_id: &str, title: &str) -> Result<(), String>;
     fn delete(&mut self, session_id: &str) -> Result<(), String>;
     fn decide(&mut self, request_id: &str, allow: bool) -> Resolved;
+    /// The session of a question still waiting.
+    fn question_session(&self, request_id: &str) -> Option<String>;
+    /// Answers a question (None dismisses it). Err says why the replies weren't taken.
+    fn answer_question(&mut self, request_id: &str, replies: Option<&[Reply]>) -> Result<(), String>;
     /// Puts a prompt behind the chat's running turn.
     fn queue(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<Effort>) -> Result<(), String>;
     /// Takes the queued prompt at `index` off; false when there is none.
@@ -464,6 +469,20 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
                 Err(e) => done(req, false, &e, Some(s.id)),
             }
         }
+        Msg::Answer { req, request_id, replies } => {
+            let req = *req;
+            let Some(session_id) = desk.question_session(request_id) else {
+                return Some(done(req, false, "That question isn't waiting any more.", None));
+            };
+            // An answer is input to the agent, like a prompt; closing it always works.
+            if replies.is_some() && !phone.unlocked {
+                return Some(done(req, false, "Unlock your phone to answer.", Some(session_id)));
+            }
+            match desk.answer_question(request_id, replies.as_deref()) {
+                Ok(()) => done(req, true, if replies.is_some() { "Answered." } else { "Dismissed." }, Some(session_id)),
+                Err(why) => done(req, false, &why, Some(session_id)),
+            }
+        }
         Msg::Decide { req, request_id, allow } => {
             let (req, allow) = (*req, *allow);
             let Some(p) = desk.pending().into_iter().find(|p| &p.request_id == request_id) else {
@@ -718,6 +737,7 @@ mod tests {
         found: Vec<String>,
         sides: Vec<(String, bool)>,
         files_sent: Vec<String>,
+        answered: Vec<(String, Option<Vec<Reply>>)>,
     }
 
     impl Desk for FakeDesk {
@@ -778,6 +798,16 @@ mod tests {
         fn decide(&mut self, request_id: &str, allow: bool) -> Resolved {
             self.decided.push((request_id.into(), allow));
             self.answer.unwrap_or(Resolved::Done)
+        }
+        fn question_session(&self, request_id: &str) -> Option<String> {
+            (request_id == "q1").then(|| "s1".into())
+        }
+        fn answer_question(&mut self, request_id: &str, replies: Option<&[Reply]>) -> Result<(), String> {
+            if replies.is_some_and(|r| r.is_empty()) {
+                return Err("expected 1 answers, got 0".into());
+            }
+            self.answered.push((request_id.into(), replies.map(|r| r.to_vec())));
+            Ok(())
         }
         fn queue(&mut self, session_id: &str, text: &str, _: &str, _: Option<&str>, _: Option<Effort>) -> Result<(), String> {
             self.queued.push((session_id.into(), text.into()));
@@ -1077,6 +1107,22 @@ mod tests {
         // routee's own refusal (an untrusted folder) is passed on.
         d.answer = Some(Resolved::Refused("That folder isn't trusted, so it can only be approved at the PC."));
         assert!(run(decide("r1", true), true, &[], &mut d).1.contains("isn't trusted"));
+    }
+
+    #[test]
+    fn questions_are_answered_unlocked_and_dismissed_any_time() {
+        let mut d = FakeDesk::default();
+        let pick = Some(vec![Reply { selected: vec!["A".into()], text: String::new() }]);
+        let ans = |replies: Option<Vec<Reply>>| Msg::Answer { req: 1, request_id: "q1".into(), replies };
+        // Locked: an answer waits, closing it doesn't.
+        assert_eq!(run(ans(pick.clone()), false, &[], &mut d), (false, "Unlock your phone to answer.".into()));
+        assert_eq!(run(ans(None), false, &[], &mut d), (true, "Dismissed.".into()));
+        assert_eq!(run(ans(pick.clone()), true, &[], &mut d), (true, "Answered.".into()));
+        // routee's reason for refusing the replies is passed on.
+        assert_eq!(run(ans(Some(vec![])), true, &[], &mut d), (false, "expected 1 answers, got 0".into()));
+        let gone = Msg::Answer { req: 1, request_id: "old".into(), replies: None };
+        assert_eq!(run(gone, true, &[], &mut d), (false, "That question isn't waiting any more.".into()));
+        assert_eq!(d.answered, [("q1".to_string(), None), ("q1".to_string(), pick)]);
     }
 
     #[test]

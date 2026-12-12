@@ -19,6 +19,7 @@ class NoticesTest {
         assertEquals("Finished", noticeLine("turn_finished"))
         assertEquals("Failed", noticeLine("turn_failed"))
         assertEquals("Has a question", noticeLine("clarify"))
+        assertEquals("Has a question for you", noticeLine("question"))
         // A reason from a newer routee.
         assertEquals("Needs you", noticeLine("something_else"))
     }

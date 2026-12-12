@@ -52,6 +52,8 @@ const MAX_HANDSHAKES: usize = 8;
 const RELAY_RETRY: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(60));
 /// A failure reported this soon after a turn ended still counts as that turn failing.
 const FAILED_WITHIN: Duration = Duration::from_secs(10);
+/// The first app (`Msg::Hello`) that shows questions.
+const QUESTIONS_APP: u32 = 4;
 
 struct Core {
     server: Arc<PhoneServer>,
@@ -636,7 +638,7 @@ impl Phone {
                     None => {}
                 }
             }
-            m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Rename { .. } | Msg::Delete { .. } | Msg::Decide { .. } | Msg::Mark { .. } | Msg::Unqueue { .. } | Msg::Side { .. }) => {
+            m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Rename { .. } | Msg::Delete { .. } | Msg::Decide { .. } | Msg::Answer { .. } | Msg::Mark { .. } | Msg::Unqueue { .. } | Msg::Side { .. }) => {
                 self.on_request(device_id, m);
             }
             // routee → phone messages coming from a phone are ignored.
@@ -688,7 +690,7 @@ impl Phone {
             return;
         }
         match &ev {
-            UiEvent::Sessions | UiEvent::Trust | UiEvent::PermissionResolved { .. } => self.push_lists_soon(),
+            UiEvent::Sessions | UiEvent::Trust | UiEvent::PermissionResolved { .. } | UiEvent::QuestionResolved { .. } => self.push_lists_soon(),
             UiEvent::Queue { session_id, .. } => self.push_queue(session_id),
             UiEvent::Accounts => self.push_usage(None),
             UiEvent::Busy { session_id, .. } => {
@@ -724,6 +726,18 @@ impl Phone {
                 let from_phone = self.from_phone.lock().unwrap().contains(&session_id);
                 self.notify(NotifyReason::Approval, &session_id, from_phone);
                 self.push_lists_soon();
+            }
+            UiEvent::Question { session_id, .. } => {
+                let from_phone = self.from_phone.lock().unwrap().contains(&session_id);
+                self.notify(NotifyReason::Question, &session_id, from_phone);
+                self.push_lists_soon();
+            }
+            UiEvent::QuestionResolved { request_id } => {
+                for c in self.rt.lock().unwrap().conns.values_mut() {
+                    if c.app >= QUESTIONS_APP {
+                        c.post(Msg::QuestionResolved { request_id: request_id.clone() });
+                    }
+                }
             }
             UiEvent::PermissionResolved { request_id } => {
                 let answered = {
@@ -789,8 +803,10 @@ impl Phone {
             return;
         }
         let m = Msg::Notify { reason, session_id: s.id, title: crate::store::clip(&s.title, 120) };
+        // An app that can't show questions can't read their notification either.
+        let min = if reason == NotifyReason::Question { QUESTIONS_APP } else { 2 };
         for c in self.rt.lock().unwrap().conns.values_mut() {
-            if c.app >= 2 {
+            if c.app >= min {
                 c.post(m.clone());
             }
         }
@@ -820,6 +836,7 @@ impl Phone {
         let all = remote::Desk::sessions(&desk);
         let folders = remote::Desk::folders(&desk);
         let pending = Msg::Pending { items: remote::Desk::pending(&desk) };
+        let questions = Msg::Questions { items: self.question_items() };
         let commands = phone_commands(Engine::claude_commands());
         let catalog = Msg::Catalog { models: remote::Desk::models(&desk), commands, pc: remote::PC_LEVEL };
         for (id, c) in self.rt.lock().unwrap().conns.iter_mut() {
@@ -829,9 +846,34 @@ impl Phone {
                 }
                 c.post(Msg::Sessions { items: remote::list_for_app(all.clone(), c.app), folders: folders.clone() });
                 c.post(pending.clone());
+                // Every time, so a phone that was away when one was asked gets it on return.
+                if c.app >= QUESTIONS_APP {
+                    c.post(questions.clone());
+                }
             }
         }
         self.push_usage(only);
+    }
+
+    /// The questions agents wait on, with their chats' names.
+    fn question_items(&self) -> Vec<routee_phone_core::proto::QuestionItem> {
+        self.engine
+            .pending_questions()
+            .into_iter()
+            .map(|a| routee_phone_core::proto::QuestionItem {
+                session_title: self.session_title(&a.session_id),
+                request_id: a.request_id,
+                session_id: a.session_id,
+                questions: a.questions,
+                expires: a.expires,
+            })
+            .collect()
+    }
+
+    /// Whether a phone could answer a question: the phone link is on and one is paired. It
+    /// needn't be connected now; it gets the question when it is.
+    pub fn can_ask(&self) -> bool {
+        self.engine.cfg().phone.enabled && self.core().is_ok_and(|c| !c.store.list().is_empty())
     }
 
     /// The usage rings, to one app or every subscribed one.
@@ -1322,6 +1364,14 @@ impl remote::Desk for RemoteDesk<'_> {
             let _ = engine.clear_side_chat(&parent).await;
         });
         Ok(String::new())
+    }
+
+    fn question_session(&self, request_id: &str) -> Option<String> {
+        self.engine.pending_questions().into_iter().find(|q| q.request_id == request_id).map(|q| q.session_id)
+    }
+
+    fn answer_question(&mut self, request_id: &str, replies: Option<&[routee_phone_core::question::Reply]>) -> Result<(), String> {
+        self.engine.answer_question(request_id, replies.map(|r| r.to_vec()))
     }
 
     fn decide(&mut self, request_id: &str, allow: bool) -> Resolved {

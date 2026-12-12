@@ -9,5 +9,6 @@ fun noticeLine(reason: String): String = when (reason) {
     "turn_finished" -> "Finished"
     "turn_failed" -> "Failed"
     "clarify" -> "Has a question"
+    "question" -> "Has a question for you"
     else -> "Needs you"
 }

@@ -16,6 +16,8 @@ use crate::opencode;
 use crate::trust;
 use crate::optimize;
 use crate::proc_util;
+use crate::questions::{self, Asked, Questions};
+use routee_phone_core::question::{self as question, Outcome as Answer, Reply};
 use crate::ranking;
 use crate::router::{self, ChooseOpts, Decision, Effort, Level, ModelEntry, RouteContext, Source};
 use crate::skills;
@@ -32,6 +34,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 pub const EVENT: &str = "routee://event";
+
+/// Claude Code's built-in question tool, answered through routee's question popup.
+const CLAUDE_QUESTION_TOOL: &str = "AskUserQuestion";
 
 /// The error `send` gives when the session already has a turn running.
 const ALREADY_RUNNING: &str = "this chat is already running";
@@ -59,6 +64,11 @@ pub enum UiEvent {
     Queue { session_id: String, items: Vec<String>, returned: usize },
     Permission { request_id: String, session_id: String, tool_name: String, input: Value },
     PermissionResolved { request_id: String },
+    /// An agent asked the user a question (`ask_user_question`); windows show it until
+    /// `QuestionResolved`. A window that opens later gets it with `pending_questions`.
+    Question { request_id: String, session_id: String, questions: Vec<question::Question>, expires: i64 },
+    /// The question was answered, dismissed or timed out.
+    QuestionResolved { request_id: String },
     Sessions,
     Accounts,
     Themes,
@@ -158,6 +168,8 @@ pub struct Engine {
     turn_images: Mutex<HashMap<String, Vec<std::path::PathBuf>>>,
     pending: Mutex<HashMap<String, (String, oneshot::Sender<PermReply>)>>,
     always_allow: Mutex<HashMap<String, HashSet<String>>>,
+    /// Questions agents are waiting on. Kept here, not in a window, so a reload shows them again.
+    questions: Questions,
     pub bridge_port: Mutex<u16>,
     pub bridge_token: String,
     /// This Claude Code rejected `--thinking-display`, so it isn't passed again until restart.
@@ -288,6 +300,7 @@ impl Engine {
             turn_images: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             always_allow: Mutex::new(HashMap::new()),
+            questions: Questions::default(),
             bridge_port: Mutex::new(0),
             bridge_token: uuid::Uuid::new_v4().to_string(),
             thinking_unsupported: AtomicBool::new(false),
@@ -300,7 +313,7 @@ impl Engine {
             let _ = tap.send(ev.clone());
         }
         // Not run here: it takes locks that a caller of `emit` may be holding.
-        if matches!(ev, UiEvent::Permission { .. } | UiEvent::Busy { busy: false, .. }) {
+        if matches!(ev, UiEvent::Permission { .. } | UiEvent::Question { .. } | UiEvent::Busy { busy: false, .. }) {
             let (app, ev) = (self.app.clone(), ev.clone());
             tauri::async_runtime::spawn(async move {
                 if let Some(e) = app.try_state::<Arc<Engine>>() {
@@ -605,7 +618,7 @@ impl Engine {
         if !self.is_busy(id) {
             return None;
         }
-        let waiting = self.pending.lock().unwrap().values().any(|(sid, _)| sid == id);
+        let waiting = self.pending.lock().unwrap().values().any(|(sid, _)| sid == id) || !self.questions.of_session(id).is_empty();
         Some(if waiting { "waiting" } else { "running" })
     }
 
@@ -1677,6 +1690,11 @@ impl Engine {
         for rid in waiting {
             self.resolve_permission(&rid, PermReply { allow: false, always: false, message: "stopped by user".into() });
         }
+        for rid in self.questions.of_session(session_id) {
+            if self.questions.close(&rid, Answer::Dismissed) {
+                self.emit(UiEvent::QuestionResolved { request_id: rid });
+            }
+        }
     }
 
     /// Marks the turn cancelled and returns the process still to be killed.
@@ -1979,7 +1997,7 @@ impl Engine {
         let trusted = self.turn_rules(session_id).1;
         let subagent = trusted && cfg.opencode.enabled && cfg.opencode.allow_subagent && self.opencode_available(&cfg);
         let (tools, system) = (
-            agent_tools::defs(&[mcp_server::design_tool_defs(), mcp_server::memory_tool_defs()].concat(), subagent, &shell.label),
+            agent_tools::defs(&[mcp_server::design_tool_defs(), mcp_server::memory_tool_defs(), mcp_server::question_tool_defs()].concat(), subagent, &shell.label),
             self.agent_system(&cfg, &cwd, mode, &shell.label, subagent, trusted),
         );
         let mut quirks = llm::Quirks::default();
@@ -2107,6 +2125,7 @@ impl Engine {
                 out
             }
             "opencode_task" => self.subagent(session_id, call.args.clone()).await,
+            question::TOOL => self.ask_question(session_id, &call.args).await.map(|o| o.to_json().to_string()),
             n if n.starts_with(memory::TOOL_PREFIX) => memory::run(n, cwd, &call.args),
             _ => agent_tools::run(&call.name, &call.args, cwd, cfg.agent.bash_timeout_secs, cfg.agent.max_tool_output, cancelled).await,
         };
@@ -2389,7 +2408,14 @@ impl Engine {
         let bin = proc_util::resolve_program(&cfg.codex.path)
             .ok_or_else(|| anyhow::anyhow!("Codex CLI not found. Install it or set its path under accounts › tools."))?;
         let cwd = self.session(session_id)?.cwd;
-        let mut app = match codex::App::start(&bin, acct.home.as_deref(), Some(&cwd)).await {
+        // routee's MCP server with only the question tool, so Codex can ask the user.
+        let config = std::env::current_exe()
+            .map(|exe| {
+                let port = *self.bridge_port.lock().unwrap();
+                codex::question_server_config(&exe.to_string_lossy(), port, &self.bridge_token, session_id, cfg.questions.timeout().as_secs())
+            })
+            .unwrap_or_default();
+        let mut app = match codex::App::start(&bin, acct.home.as_deref(), Some(&cwd), &config).await {
             Ok(a) => a,
             Err(e) => {
                 self.notice(session_id, "dim", format!("codex app-server didn't start ({}) · using codex exec, which can't ask for approval", clip(&e.to_string(), 160)));
@@ -2948,12 +2974,12 @@ impl Engine {
         (None, has_history)
     }
 
-    fn write_run_files(&self, session_id: &str, cfg: &Config) -> anyhow::Result<(String, Option<String>)> {
+    fn write_run_files(&self, session_id: &str, cfg: &Config, mode: &str) -> anyhow::Result<(String, Option<String>)> {
         let dir = routee_home().join("run");
         std::fs::create_dir_all(&dir)?;
         let exe = std::env::current_exe()?;
         let port = *self.bridge_port.lock().unwrap();
-        let routee = json!({
+        let mut routee = json!({
             "type": "stdio",
             "command": exe.to_string_lossy(),
             "args": ["mcp-serve"],
@@ -2963,6 +2989,9 @@ impl Engine {
                 "ROUTEE_SESSION": session_id
             }
         });
+        // Modes without an approval prompt can't answer Claude's own question tool, so they get
+        // routee's instead (see `claude::build_args`).
+        routee["env"][mcp_server::ENV_QUESTIONS] = json!(if claude::asks_through_prompt_tool(mode) { "0" } else { "1" });
         let mcp_cfg = mcp::claude_config(&cfg.mcp_servers, Some((mcp_server::SERVER_NAME.to_string(), routee)));
         let mcp_file = dir.join(format!("{session_id}.mcp.json"));
         std::fs::write(&mcp_file, serde_json::to_vec_pretty(&mcp_cfg)?)?;
@@ -3059,7 +3088,7 @@ impl Engine {
         // the UI hides it while `show_thinking` is off.
         let thinking_display = !self.thinking_unsupported.load(Ordering::SeqCst);
         let spec = {
-            let (mcp_file, sys_file) = self.write_run_files(session_id, &cfg)?;
+            let (mcp_file, sys_file) = self.write_run_files(session_id, &cfg, mode)?;
             let plugin = skills::sync_plugin(&cfg, account.config_dir.is_some());
             RunSpec {
                 model: d.model.clone(),
@@ -3417,6 +3446,8 @@ impl Engine {
         let read_only = !trusted || mode == "plan";
         match tool {
             "approve" => Ok(self.approve(session_id, args).await.to_string()),
+            // A question isn't a permission: it is asked in every mode and folder.
+            question::TOOL => self.ask_question(session_id, &args).await.map(|o| o.to_json().to_string()),
             "opencode_task" if !trusted => Err("opencode subagents don't run in a folder the user hasn't trusted".into()),
             "opencode_task" if read_only => Err("plan mode: opencode subagents can change files, so they don't run now".into()),
             "opencode_task" => self.subagent(session_id, args).await,
@@ -3455,6 +3486,14 @@ impl Engine {
         if tool_name.starts_with("mcp__routee__design_") || tool_name.starts_with("mcp__routee__memory_") {
             return json!({"behavior": "allow", "updatedInput": input});
         }
+        // Claude Code's own question tool asks through here. It gets routee's question popup, not
+        // an approval prompt, and its answers go back in the tool's input.
+        if tool_name == CLAUDE_QUESTION_TOOL {
+            return match self.ask_question(session_id, &input).await {
+                Ok(outcome) => questions::claude_reply(&input, &outcome),
+                Err(why) => json!({"behavior": "deny", "message": format!("ask_user_question: {why}")}),
+            };
+        }
         let reply = self.ask_user(session_id, &tool_name, input.clone()).await;
         if reply.allow {
             json!({"behavior": "allow", "updatedInput": input})
@@ -3462,6 +3501,39 @@ impl Engine {
             let msg = if reply.message.is_empty() { "The user denied this action.".to_string() } else { reply.message };
             json!({"behavior": "deny", "message": msg})
         }
+    }
+
+    /// Whether anyone could answer a question now: a routee window is open, or a phone is paired
+    /// (a phone that is away gets it when it reconnects).
+    fn user_reachable(&self) -> bool {
+        !self.app.webview_windows().is_empty() || self.app.try_state::<Arc<crate::phone::Phone>>().is_some_and(|p| p.can_ask())
+    }
+
+    /// Asks the user an agent's questions and waits for the answer, the timeout, or the turn
+    /// stopping. Err when the call breaks the tool's contract (the agent should fix and retry).
+    pub async fn ask_question(&self, session_id: &str, input: &Value) -> Result<Answer, String> {
+        if self.running.lock().unwrap().get(session_id).is_some_and(|h| h.cancelled.load(Ordering::SeqCst)) {
+            return Ok(Answer::Dismissed);
+        }
+        let timeout = self.cfg().questions.timeout();
+        let shown = |a: &Asked| {
+            self.emit(UiEvent::Question { request_id: a.request_id.clone(), session_id: a.session_id.clone(), questions: a.questions.clone(), expires: a.expires });
+        };
+        let ended = |id: &str| self.emit(UiEvent::QuestionResolved { request_id: id.into() });
+        questions::ask(&self.questions, session_id, input, self.user_reachable(), timeout, shown, ended).await
+    }
+
+    /// The user's answer from a window or the phone; None dismisses. Err (and the question
+    /// keeps waiting) when the replies don't answer every question.
+    pub fn answer_question(&self, request_id: &str, replies: Option<Vec<Reply>>) -> Result<(), String> {
+        self.questions.answer(request_id, replies.as_deref())?;
+        self.emit(UiEvent::QuestionResolved { request_id: request_id.into() });
+        Ok(())
+    }
+
+    /// Questions waiting, oldest first.
+    pub fn pending_questions(&self) -> Vec<Asked> {
+        self.questions.list()
     }
 
     /// Shows the approval prompt (unless the user already chose "always allow" for this tool in

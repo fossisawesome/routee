@@ -24,6 +24,7 @@ mod optimize;
 mod phone;
 mod proc_util;
 mod judge_eval;
+mod questions;
 mod ranking;
 mod router;
 mod redact;
@@ -244,6 +245,18 @@ fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let window = window.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
     window.build()?;
     Ok(())
+}
+
+/// Questions agents are waiting on, for a window that opens or reloads while one waits.
+#[tauri::command]
+fn pending_questions(e: Eng) -> Vec<questions::Asked> {
+    e.pending_questions()
+}
+
+/// The user's answer to a question: one reply per question, in order. None dismisses it.
+#[tauri::command]
+fn answer_question(e: Eng, request_id: String, replies: Option<Vec<routee_phone_core::question::Reply>>) -> Res<()> {
+    e.answer_question(&request_id, replies)
 }
 
 #[tauri::command]
@@ -949,7 +962,10 @@ fn open_path(path: String) -> Res<()> {
 
 // ---------- phone ----------
 
-type Ph<'a> = State<'a, Arc<phone::Phone>>;
+/// What the app manages for the phone. Every lookup names this type: `state::<T>()` panics when
+/// `T` isn't the managed type, so `Phone` alone (without the `Arc`) crashed the theme watcher.
+type PhoneState = Arc<phone::Phone>;
+type Ph<'a> = State<'a, PhoneState>;
 
 #[tauri::command]
 fn phone_status(p: Ph) -> phone::Status {
@@ -1000,7 +1016,7 @@ fn phone_revoke(p: Ph, id: String) -> Res<bool> {
 
 /// Joins a relay (docs/relay.md) with an invite from its admin page, then connects to it.
 #[tauri::command]
-async fn phone_relay_join(e: State<'_, Arc<Engine>>, p: State<'_, Arc<phone::Phone>>, url: String, invite: String) -> Res<()> {
+async fn phone_relay_join(e: State<'_, Arc<Engine>>, p: State<'_, PhoneState>, url: String, invite: String) -> Res<()> {
     let url = p.join_relay(&url, &invite).await?;
     e.update_cfg(|c| c.phone.relay_url = url).map_err(err)?;
     p.apply();
@@ -1090,7 +1106,7 @@ pub fn run() {
                         last = now;
                         e3.emit(UiEvent::Themes);
                         // An edit to the active custom theme reaches paired phones too.
-                        h3.state::<phone::Phone>().push_theme(None);
+                        h3.state::<PhoneState>().push_theme(None);
                     }
                 }
             });
@@ -1128,6 +1144,8 @@ pub fn run() {
             take_returned,
             new_window,
             respond_permission,
+            pending_questions,
+            answer_question,
             route_preview,
             get_judge_prompt,
             save_judge_prompt,

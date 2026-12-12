@@ -13,6 +13,7 @@ import type { SettingsPage } from "./projects";
 import { activeView, initShell, onEvent, renderChrome, restoreSide, show, showSettings } from "./shell.svelte";
 import { sidebar } from "./sidebar-state.svelte";
 import { store } from "./state.svelte";
+import { questions } from "./questions.svelte";
 import { applyTheme } from "./theme";
 import { toast } from "./toasts.svelte";
 import { DesignView } from "./views/design";
@@ -66,6 +67,8 @@ async function boot() {
   const devView = devParams?.get("view");
   show(devView === "design" || devView === "settings" ? devView : "chat", (devParams?.get("page") as SettingsPage | null) ?? undefined);
   await subscribe(onEvent);
+  // A question asked before this window opened (or before it reloaded) shows again.
+  await questions.load();
   // Prompts handed back from a queue while this window was in the background come back on focus.
   window.addEventListener("focus", () => {
     if (activeView() === "chat") session.takeReturned();

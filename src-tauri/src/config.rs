@@ -55,6 +55,29 @@ pub struct Config {
     pub auto_title: bool,
     /// The phone companion app. Only the phone commands change this.
     pub phone: PhoneConfig,
+    /// Questions agents ask the user (`ask_user_question`).
+    pub questions: QuestionsConfig,
+}
+
+/// How long an agent waits for the user to answer a question.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct QuestionsConfig {
+    /// Seconds before an unanswered question returns `{"timed_out": true}` to the agent.
+    pub timeout_secs: u64,
+}
+
+impl Default for QuestionsConfig {
+    fn default() -> Self {
+        Self { timeout_secs: 600 }
+    }
+}
+
+impl QuestionsConfig {
+    /// The wait, kept between 10 seconds and a day whatever the file says.
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.timeout_secs.clamp(10, 24 * 60 * 60))
+    }
 }
 
 /// Settings for the phone companion app. Paired devices and their secrets are kept
@@ -110,6 +133,7 @@ impl Default for Config {
             notifications: true,
             auto_title: true,
             phone: PhoneConfig::default(),
+            questions: QuestionsConfig::default(),
         }
     }
 }
@@ -738,6 +762,17 @@ mod tests {
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back.accounts.len(), 1);
         assert!(back.router.catalog.iter().any(|m| m.id == "opus"));
+    }
+
+    #[test]
+    fn questions_wait_ten_minutes_unless_configured() {
+        assert_eq!(Config::default().questions.timeout(), std::time::Duration::from_secs(600));
+        let back: Config = toml::from_str("[questions]
+timeout_secs = 120").unwrap();
+        assert_eq!(back.questions.timeout(), std::time::Duration::from_secs(120));
+        let silly: Config = toml::from_str("[questions]
+timeout_secs = 0").unwrap();
+        assert_eq!(silly.questions.timeout(), std::time::Duration::from_secs(10));
     }
 
     #[test]

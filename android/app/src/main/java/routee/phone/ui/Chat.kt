@@ -179,6 +179,7 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
     val arrivals = remember(id) { Arrivals() }
     val items = remember(entries) { chatItems(entries).also { all -> arrivals.update(all.map { it.n }) }.asReversed() }
     val asking = state.pending.filter { it.sessionId == id }
+    val questioned = state.questions.filter { it.sessionId == id }
     val busy = session?.busy == true
     val list = remember(id) { LazyListState() }
     val open = remember(id) { mutableStateListOf<ULong>() }
@@ -197,8 +198,8 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
         if (list.firstVisibleItemIndex <= 2) list.scrollToItem(0)
     }
     // Something waiting for you comes into view wherever you were.
-    LaunchedEffect(asking.size) {
-        if (asking.isNotEmpty()) list.scrollToItem(0)
+    LaunchedEffect(asking.size, questioned.size) {
+        if (asking.isNotEmpty() || questioned.isNotEmpty()) list.scrollToItem(0)
     }
     val atTop by remember(list) {
         derivedStateOf {
@@ -221,9 +222,10 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
             verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
         ) {
             items(asking, key = { "a-${it.requestId}" }) { ApprovalCard(it, state) }
+            items(questioned, key = { "q-${it.requestId}" }) { QuestionCard(it) }
             if (live.isNotEmpty()) {
                 item(key = "live") { Box(Modifier.riseIn()) { Reply(live) } }
-            } else if (busy && asking.isEmpty()) {
+            } else if (busy && asking.isEmpty() && questioned.isEmpty()) {
                 item(key = "busy") { Box(Modifier.riseIn()) { Working() } }
             }
             items(items, key = { it.n.toLong() }) { item ->

@@ -14,6 +14,14 @@ pub fn permission_mode_flag(mode: &str) -> &'static str {
     }
 }
 
+/// Whether Claude Code's own `AskUserQuestion` can reach the user in this mode. It asks through
+/// the permission prompt tool, which only manual and accept-edits get (plan needs no approvals,
+/// auto has its classifier). In the other modes the built-in is swapped for routee's MCP
+/// `ask_user_question`, which opens the same popup.
+pub fn asks_through_prompt_tool(mode: &str) -> bool {
+    matches!(mode, "manual" | "accept-edits")
+}
+
 /// Flags for a folder the user hasn't trusted (checked against Claude Code 2.1.335):
 /// - `--restricted`: removes Bash, PowerShell, the other code-running tools and WebFetch, ignores
 ///   the user, project and local settings files, and keeps the file tools inside the folder.
@@ -37,6 +45,9 @@ pub fn extra_args(max_usd: f64, side_chat: bool) -> Vec<String> {
     }
     args
 }
+
+/// routee's question tool as Claude Code names it.
+pub const MCP_QUESTION_TOOL: &str = "mcp__routee__ask_user_question";
 
 pub struct RunSpec {
     pub model: String,
@@ -78,11 +89,15 @@ pub fn build_args(spec: &RunSpec) -> Vec<String> {
         a.push(f.clone());
     }
     // Plan mode never needs approvals; auto has its own classifier.
-    if matches!(spec.mode.as_str(), "manual" | "accept-edits") {
+    if asks_through_prompt_tool(&spec.mode) {
         if let Some(t) = &spec.permission_tool {
             a.push("--permission-prompt-tool".into());
             a.push(t.clone());
         }
+    } else if spec.mcp_config_file.is_some() {
+        // Without the prompt tool the built-in question tool would only be denied; routee's
+        // own, on the MCP server, is allowed without asking.
+        a.extend(["--disallowedTools".into(), "AskUserQuestion".into(), "--allowedTools".into(), MCP_QUESTION_TOOL.into()]);
     }
     for d in &spec.plugin_dirs {
         a.push("--plugin-dir".into());
@@ -349,6 +364,40 @@ mod tests {
             thinking_display: false,
         });
         assert!(!a.iter().any(|x| x.contains("bypass") || x == "--permission-prompt-tool"));
+    }
+
+    fn spec(mode: &str) -> RunSpec {
+        RunSpec {
+            model: "opus".into(),
+            effort: "high".into(),
+            mode: mode.into(),
+            resume: None,
+            mcp_config_file: Some("m.json".into()),
+            permission_tool: Some("mcp__routee__approve".into()),
+            plugin_dirs: vec![],
+            append_system_prompt_file: None,
+            thinking_display: false,
+        }
+    }
+
+    #[test]
+    fn questions_reach_the_user_in_every_mode_through_one_tool() {
+        // Manual and accept-edits: the built-in asks through the approval prompt.
+        for mode in ["manual", "accept-edits"] {
+            let s = build_args(&spec(mode)).join(" ");
+            assert!(s.contains("--permission-prompt-tool"), "{mode}");
+            assert!(!s.contains("AskUserQuestion"), "{mode}");
+        }
+        // Plan and auto have no prompt: the built-in goes, and routee's own is allowed.
+        for mode in ["plan", "auto"] {
+            let s = build_args(&spec(mode)).join(" ");
+            assert!(s.contains("--disallowedTools AskUserQuestion --allowedTools mcp__routee__ask_user_question"), "{mode}: {s}");
+            assert!(!s.contains("--permission-prompt-tool"), "{mode}");
+        }
+        // Without routee's MCP server there is nothing to swap in.
+        let mut bare = spec("plan");
+        bare.mcp_config_file = None;
+        assert!(!build_args(&bare).join(" ").contains("AskUserQuestion"));
     }
 
     /// One real turn; also returns the thinking that streamed (deltas) and the finished blocks.

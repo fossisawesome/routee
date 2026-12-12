@@ -9,6 +9,7 @@ use tauri_plugin_notification::NotificationExt;
 fn reason(ev: &UiEvent, last: &str) -> Option<&'static str> {
     match ev {
         UiEvent::Permission { .. } => Some("Needs your approval"),
+        UiEvent::Question { .. } => Some("Has a question for you"),
         UiEvent::Busy { busy: false, .. } => Some(match last {
             "error" => "The turn failed",
             "question" => "Has a question for you",
@@ -25,7 +26,7 @@ fn goes_on(ev: &UiEvent, busy: bool, queued: bool) -> bool {
 
 pub fn on_event(engine: &Engine, app: &AppHandle, ev: &UiEvent) {
     let session_id = match ev {
-        UiEvent::Permission { session_id, .. } | UiEvent::Busy { session_id, busy: false } => session_id,
+        UiEvent::Permission { session_id, .. } | UiEvent::Question { session_id, .. } | UiEvent::Busy { session_id, busy: false } => session_id,
         _ => return,
     };
     let windows = app.webview_windows();
@@ -56,6 +57,8 @@ mod tests {
         assert_eq!(reason(&done, "question"), Some("Has a question for you"));
         assert_eq!(reason(&UiEvent::Busy { session_id: "s".into(), busy: true }, ""), None);
         assert_eq!(reason(&UiEvent::Sessions, ""), None);
+        let asked = UiEvent::Question { request_id: "q".into(), session_id: "s".into(), questions: vec![], expires: 0 };
+        assert_eq!(reason(&asked, ""), Some("Has a question for you"));
     }
 
     #[test]

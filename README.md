@@ -100,6 +100,16 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 - **Queue and stop.** A prompt sent while a turn runs waits in a queue and runs next. Esc stops the
   turn (also while the judge is still deciding) and puts queued prompts back in the prompt box; a
   failed turn or a clarifying question does the same. Esc on an approval denies it and stops.
+- **Questions from the agent.** When a model needs a decision it calls `ask_user_question` (one to four
+  multiple-choice questions; the user can always type their own answer). routee shows a popup on the
+  desktop and a sheet on the phone, in every mode including auto, and the agent gets
+  `{"answers": {question: "label, label or typed text"}}`, `{"dismissed": true}`, `{"timed_out": true}`
+  (after 10 minutes; `[questions] timeout_secs` or Settings › Advanced) or, with no window open and no
+  phone paired, `{"unavailable": true, "reason": "no user connected"}`. routee's own loop has the tool;
+  Claude Code's built-in `AskUserQuestion` goes to the same popup (through the approval prompt in
+  manual and accept-edits, swapped for routee's MCP tool in plan and auto); Codex gets it from routee's
+  MCP server. The opencode CLI doesn't have it yet: its one shared server can't tell routee which chat
+  a call comes from.
 - **Layout.** The sidebar lists chats under the project folder they work in; the `+` beside a project
   starts another there. The folder button under the prompt offers recent folders, the system dialog or
   a new empty one in `~/routee-scratch`. Everything set once is in Settings (Ctrl+,).

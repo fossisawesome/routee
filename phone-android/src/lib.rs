@@ -19,6 +19,7 @@ use routee_phone_core::client::{self, Pairing};
 use routee_phone_core::frame::{read_frame, write_frame, Frame};
 use routee_phone_core::relay::{self, BoxIo};
 use routee_phone_core::proto::{self, Msg, NotifyReason};
+use routee_phone_core::question;
 use routee_phone_core::{Identity, PairingOffer, Secret};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -276,6 +277,89 @@ pub struct PendingInfo {
     pub flags: Vec<String>,
 }
 
+/// `question::QuestionOption`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct QuestionOptionInfo {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// `question::Question`: one multiple-choice question.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct QuestionInfo {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<QuestionOptionInfo>,
+    pub multi_select: bool,
+}
+
+/// `proto::QuestionItem`: an agent's questions waiting for an answer. `expires`: unix seconds.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct QuestionItemInfo {
+    pub request_id: String,
+    pub session_id: String,
+    pub session_title: String,
+    pub questions: Vec<QuestionInfo>,
+    pub expires: i64,
+}
+
+/// `question::Reply`: the options picked (by label) and anything typed, for one question.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ReplyInfo {
+    pub selected: Vec<String>,
+    pub text: String,
+}
+
+impl From<proto::QuestionItem> for QuestionItemInfo {
+    fn from(i: proto::QuestionItem) -> Self {
+        QuestionItemInfo {
+            request_id: i.request_id,
+            session_id: i.session_id,
+            session_title: i.session_title,
+            expires: i.expires,
+            questions: i
+                .questions
+                .into_iter()
+                .map(|q| QuestionInfo {
+                    question: q.question,
+                    header: q.header,
+                    multi_select: q.multi_select,
+                    options: q.options.into_iter().map(|o| QuestionOptionInfo { label: o.label, description: o.description }).collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<QuestionItemInfo> for proto::QuestionItem {
+    fn from(i: QuestionItemInfo) -> Self {
+        proto::QuestionItem {
+            request_id: i.request_id,
+            session_id: i.session_id,
+            session_title: i.session_title,
+            expires: i.expires,
+            questions: i
+                .questions
+                .into_iter()
+                .map(|q| question::Question {
+                    question: q.question,
+                    header: q.header,
+                    multi_select: q.multi_select,
+                    options: q.options.into_iter().map(|o| question::QuestionOption { label: o.label, description: o.description }).collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+fn replies_in(r: Option<Vec<question::Reply>>) -> Option<Vec<ReplyInfo>> {
+    r.map(|v| v.into_iter().map(|r| ReplyInfo { selected: r.selected, text: r.text }).collect())
+}
+
+fn replies_out(r: Option<Vec<ReplyInfo>>) -> Option<Vec<question::Reply>> {
+    r.map(|v| v.into_iter().map(|r| question::Reply { selected: r.selected, text: r.text }).collect())
+}
+
 /// `proto::EntryItem`: one transcript entry. `kind`: "you", "reply", "tool", "result",
 /// "notice", "done", "thinking" or "route".
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -350,7 +434,7 @@ pub enum Message {
     Rewind { req: u64, session_id: String, entry: u64, ts: i64, conversation: bool, code: bool },
     Step { session_id: String, n: u64 },
     StepDetail { session_id: String, n: u64, input: String, diff: String, output: String, error: bool, running: bool },
-    /// `reason`: "approval", "turn_finished", "turn_failed" or "clarify".
+    /// `reason`: "approval", "turn_finished", "turn_failed", "clarify" or "question".
     Notify { reason: String, session_id: String, title: String },
     Clear { session_id: String },
     /// `mode`: "plan", "default", "accept-edits" or "auto".
@@ -360,6 +444,11 @@ pub enum Message {
     Rename { req: u64, session_id: String, title: String },
     Delete { req: u64, session_id: String },
     Decide { req: u64, request_id: String, allow: bool },
+    /// Every question an agent waits on.
+    Questions { items: Vec<QuestionItemInfo> },
+    /// One reply per question, in order; None dismisses.
+    Answer { req: u64, request_id: String, replies: Option<Vec<ReplyInfo>> },
+    QuestionResolved { request_id: String },
     Done { req: u64, ok: bool, message: String, session_id: Option<String> },
     /// The desktop's theme colours, each `#rrggbb`.
     Theme {
@@ -494,6 +583,9 @@ impl From<Msg> for Message {
             Msg::Rename { req, session_id, title } => Message::Rename { req, session_id, title },
             Msg::Delete { req, session_id } => Message::Delete { req, session_id },
             Msg::Decide { req, request_id, allow } => Message::Decide { req, request_id, allow },
+            Msg::Questions { items } => Message::Questions { items: items.into_iter().map(QuestionItemInfo::from).collect() },
+            Msg::Answer { req, request_id, replies } => Message::Answer { req, request_id, replies: replies_in(replies) },
+            Msg::QuestionResolved { request_id } => Message::QuestionResolved { request_id },
             Msg::Done { req, ok, message, session_id } => Message::Done { req, ok, message, session_id },
             Msg::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err } => {
                 Message::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err }
@@ -615,6 +707,9 @@ impl TryFrom<Message> for Msg {
             Message::Rename { req, session_id, title } => Msg::Rename { req, session_id, title },
             Message::Delete { req, session_id } => Msg::Delete { req, session_id },
             Message::Decide { req, request_id, allow } => Msg::Decide { req, request_id, allow },
+            Message::Questions { items } => Msg::Questions { items: items.into_iter().map(proto::QuestionItem::from).collect() },
+            Message::Answer { req, request_id, replies } => Msg::Answer { req, request_id, replies: replies_out(replies) },
+            Message::QuestionResolved { request_id } => Msg::QuestionResolved { request_id },
             Message::Done { req, ok, message, session_id } => Msg::Done { req, ok, message, session_id },
             Message::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err } => {
                 Msg::Theme { name, bg, surface, border, fg, dim, accent, accent2, ok, warn, err }
@@ -769,6 +864,34 @@ mod tests {
         let mine: Message = m.clone().into();
         assert!(matches!(&mine, Message::Tokens { sources } if sources[0].days[0].tokens == 9));
         assert_eq!(Msg::try_from(mine).unwrap(), m);
+    }
+
+    #[test]
+    fn questions_and_answers_convert_both_ways() {
+        let q = question::Question {
+            question: "Which one?".into(),
+            header: "Pick".into(),
+            multi_select: true,
+            options: vec![
+                question::QuestionOption { label: "A".into(), description: Some("first".into()) },
+                question::QuestionOption { label: "B".into(), description: None },
+            ],
+        };
+        let m = Msg::Questions { items: vec![proto::QuestionItem { request_id: "q1".into(), session_id: "s".into(), session_title: "t".into(), questions: vec![q], expires: 9 }] };
+        let mine: Message = m.clone().into();
+        assert!(matches!(&mine, Message::Questions { items } if items[0].questions[0].multi_select && items[0].questions[0].options[1].description.is_none()));
+        assert_eq!(Msg::try_from(mine).unwrap(), m);
+        for m in [
+            Msg::Answer { req: 1, request_id: "q1".into(), replies: Some(vec![question::Reply { selected: vec!["A".into()], text: "and C".into() }]) },
+            Msg::Answer { req: 2, request_id: "q1".into(), replies: None },
+            Msg::QuestionResolved { request_id: "q1".into() },
+            Msg::Notify { reason: NotifyReason::Question, session_id: "s".into(), title: "t".into() },
+        ] {
+            let mine: Message = m.clone().into();
+            assert_eq!(Msg::try_from(mine).unwrap(), m);
+        }
+        let n: Message = Msg::Notify { reason: NotifyReason::Question, session_id: "s".into(), title: "t".into() }.into();
+        assert!(matches!(n, Message::Notify { reason, .. } if reason == "question"));
     }
 
     #[test]

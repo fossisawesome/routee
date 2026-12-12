@@ -111,6 +111,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     phone: {
       enabled: true, port: 7480, bind_addrs: ["100.101.102.103"], relay_url: "",
     },
+    questions: { timeout_secs: 600 },
   };
 }
 

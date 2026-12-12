@@ -7,6 +7,32 @@ dialog.approve:not([open]) { display: none; }
   white-space: pre-wrap; max-height: 46vh; overflow: auto; color: var(--fg);
 }
 .dlg-actions { display: flex; align-items: center; gap: var(--s-2); padding: 14px 20px 18px; flex-wrap: wrap; }
+/* An agent's questions: option cards (radio or checkbox) and a free answer per question. */
+dialog.question { width: min(620px, calc(100vw - 48px)); max-height: calc(100vh - 96px); display: flex; flex-direction: column; }
+dialog.question:not([open]) { display: none; }
+.q-head { flex-direction: row; align-items: flex-start; gap: var(--s-3); }
+.q-title { display: flex; flex-direction: column; gap: var(--s-1); flex: 1; min-width: 0; }
+.q-list { overflow: auto; padding: 0 20px; display: flex; flex-direction: column; gap: 18px; min-height: 0; }
+.q-item { display: flex; flex-direction: column; gap: var(--s-2); min-width: 0; }
+.q-top { display: flex; align-items: center; gap: var(--s-2); }
+.q-ask { margin: 0; font-size: var(--fs-lg); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.q-opts { display: flex; flex-direction: column; gap: 6px; }
+.q-opt {
+  display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 10px var(--s-3); text-align: left; color: var(--fg);
+  background: transparent; border: 1px solid var(--sep); border-radius: var(--r-sm); min-width: 0;
+}
+.q-opt:hover { background: var(--fill); }
+.q-opt:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.q-opt[aria-checked="true"] { border-color: color-mix(in srgb, var(--accent) 70%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.q-mark { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; border: 1.5px solid var(--dim); }
+.q-mark.box { border-radius: 4px; }
+.q-opt[aria-checked="true"] .q-mark { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--surface, var(--bg)); }
+.q-opt[aria-checked="true"] .q-mark.box { box-shadow: inset 0 0 0 2px var(--surface, var(--bg)); }
+.q-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.q-label { font-weight: 500; overflow-wrap: anywhere; }
+.q-desc { overflow-wrap: anywhere; }
+.q-free { width: 100%; }
+.q-error { color: var(--err); flex-basis: 100%; order: -1; }
 dialog.palette { margin-top: 12vh; width: min(560px, calc(100vw - 48px)); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
 dialog.palette:not([open]) { display: none; }
 .pal-input { border: 0; outline: none; background: transparent; color: var(--fg); font-size: var(--fs-lg); padding: var(--s-4) 18px; border-bottom: 1px solid var(--sep); }

@@ -17,6 +17,11 @@
       <Field id="cap-day" label="Most per day" get={(x) => x.safety.max_day_usd} save={(x, v) => (x.safety.max_day_usd = Math.max(0, Number(v) || 0))} type="number" width="120px" />
     </div>
   </Card>
+  <Card title="Agents' questions">
+    <div class="form">
+      <Field id="question-wait" label="Wait for an answer · minutes" get={(x) => Math.round(x.questions.timeout_secs / 60)} save={(x, v) => (x.questions.timeout_secs = Math.min(1440, Math.max(1, Math.round(Number(v) || 10))) * 60)} type="number" width="120px" />
+    </div>
+  </Card>
   <Card title="Safety filter">
     <Toggle label="Retry on the next model when a turn is declined" get={(x) => x.safety.fallback_on_refusal} set={(x, v) => (x.safety.fallback_on_refusal = v)} />
     <Toggle label="Allow that retry to go to opencode" get={(x) => x.safety.allow_opencode_downgrade} set={(x, v) => (x.safety.allow_opencode_downgrade = v)} />

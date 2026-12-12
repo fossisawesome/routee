@@ -14,6 +14,8 @@
 //! - [`frame`] / [`proto`]: the length-prefixed frames and JSON messages of the link.
 //! - [`approval`]: the summary of an approval, built from the raw tool input by code (never by
 //!   a model), with warnings for hidden characters, bidi controls and lookalike letters.
+//! - [`question`]: the multiple-choice questions an agent asks (`ask_user_question`), checked
+//!   and answered by the same rules on the desktop and the phone.
 
 pub mod approval;
 pub mod client;
@@ -22,6 +24,7 @@ pub mod frame;
 pub mod identity;
 pub mod pairing;
 pub mod proto;
+pub mod question;
 pub mod relay;
 pub mod server;
 pub mod store;

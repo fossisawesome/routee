@@ -464,6 +464,45 @@ pub fn prepare_home(home: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A TOML basic string.
+fn toml_str(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `-c` overrides that give a Codex turn routee's MCP server with only `ask_user_question` on
+/// it, so Codex asks the user through routee's question popup. Codex gives an MCP tool 60
+/// seconds by default; this one waits as long as routee waits for an answer, and a little more.
+pub fn question_server_config(exe: &str, port: u16, token: &str, session: &str, wait_secs: u64) -> Vec<String> {
+    let env = format!(
+        "{{ROUTEE_BRIDGE_PORT = {}, ROUTEE_BRIDGE_TOKEN = {}, ROUTEE_SESSION = {}, {} = {}}}",
+        toml_str(&port.to_string()),
+        toml_str(token),
+        toml_str(session),
+        crate::mcp_server::ENV_ONLY,
+        toml_str(routee_phone_core::question::TOOL),
+    );
+    let pre = format!("mcp_servers.{}", crate::mcp_server::SERVER_NAME);
+    [
+        format!("{pre}.command={}", toml_str(exe)),
+        format!("{pre}.args=[\"mcp-serve\"]"),
+        format!("{pre}.env={env}"),
+        format!("{pre}.tool_timeout_sec={}", wait_secs + 30),
+    ]
+    .into_iter()
+    .flat_map(|kv| ["-c".to_string(), kv])
+    .collect()
+}
+
 /// A running `codex app-server`.
 pub struct App {
     child: Child,
@@ -478,9 +517,10 @@ pub struct App {
 impl App {
     /// Starts app-server and does the handshake. An error here means this CLI can't be driven
     /// this way (too old, or broken), so callers fall back to `codex exec` or a terminal.
-    pub async fn start(bin: &PathBuf, home: Option<&str>, cwd: Option<&str>) -> anyhow::Result<App> {
+    /// `config`: `-c key=value` overrides, put before the subcommand.
+    pub async fn start(bin: &PathBuf, home: Option<&str>, cwd: Option<&str>, config: &[String]) -> anyhow::Result<App> {
         let mut cmd = crate::proc_util::command(bin);
-        cmd.arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        cmd.args(config).arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         if let Some(h) = home {
             prepare_home(h)?;
             cmd.env("CODEX_HOME", h);
@@ -688,7 +728,7 @@ pub fn parse_models(v: &Value) -> Vec<CodexModel> {
 
 /// The models this Codex CLI offers, asked through app-server (paged by `nextCursor`).
 pub async fn list_models(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<Vec<CodexModel>> {
-    let mut app = App::start(bin, home, None).await?;
+    let mut app = App::start(bin, home, None, &[]).await?;
     let mut all: Vec<CodexModel> = vec![];
     let mut cursor: Option<String> = None;
     let result = async {
@@ -720,7 +760,7 @@ pub async fn list_models(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<Ve
 /// Reads sign-in and usage through app-server, or `codex login status` on older CLIs.
 pub async fn account_info(bin: &PathBuf, home: Option<&str>) -> AccountInfo {
     let mut info = AccountInfo::default();
-    match App::start(bin, home, None).await {
+    match App::start(bin, home, None, &[]).await {
         Ok(mut app) => {
             info.app_server = true;
             if let Ok(r) = app.call("account/read", json!({ "refreshToken": false }), Duration::from_secs(20)).await {
@@ -769,7 +809,7 @@ pub enum Login {
 /// user signs in in their browser, and Codex stores the result in the account's CODEX_HOME.
 /// app-server has to keep running until then, because it receives the browser's redirect.
 pub async fn login(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<Login> {
-    let mut app = match App::start(bin, home, None).await {
+    let mut app = match App::start(bin, home, None, &[]).await {
         Ok(a) => a,
         Err(_) => {
             open_login_terminal(bin, home)?;
@@ -801,7 +841,7 @@ pub async fn login(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<Login> {
 
 /// Signs an account out through app-server.
 pub async fn logout(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<()> {
-    let mut app = App::start(bin, home, None).await?;
+    let mut app = App::start(bin, home, None, &[]).await?;
     let r = app.call("account/logout", Value::Null, Duration::from_secs(30)).await;
     app.close().await;
     r.map(|_| ())
@@ -930,6 +970,31 @@ mod tests {
         assert_eq!(sandbox_for("manual"), "read-only");
         assert_eq!(sandbox_for("accept-edits"), "workspace-write");
         assert_eq!(sandbox_for("auto"), "workspace-write");
+    }
+
+    #[test]
+    fn codex_gets_routees_question_server_as_toml_overrides() {
+        let exe = r"C:\Program Files\routee\routee.exe";
+        let a = question_server_config(exe, 4711, "t\"k", "s1", 600);
+        assert_eq!(a.iter().filter(|x| *x == "-c").count(), 4);
+        let kv: Vec<&String> = a.iter().filter(|x| *x != "-c").collect();
+        assert_eq!(kv[0], r#"mcp_servers.routee.command="C:\\Program Files\\routee\\routee.exe""#);
+        assert_eq!(kv[1], r#"mcp_servers.routee.args=["mcp-serve"]"#);
+        assert_eq!(kv[3], "mcp_servers.routee.tool_timeout_sec=630");
+        // Each value is TOML that reads back as it was meant.
+        for v in &kv {
+            let (k, val) = v.split_once('=').unwrap();
+            let doc: toml::Value = toml::from_str(&format!("x = {val}")).unwrap_or_else(|e| panic!("{k}: {e}"));
+            if k.ends_with(".command") {
+                assert_eq!(doc["x"].as_str(), Some(exe));
+            }
+            if k.ends_with(".env") {
+                assert_eq!(doc["x"]["ROUTEE_BRIDGE_TOKEN"].as_str(), Some("t\"k"));
+                assert_eq!(doc["x"]["ROUTEE_BRIDGE_PORT"].as_str(), Some("4711"));
+                assert_eq!(doc["x"]["ROUTEE_SESSION"].as_str(), Some("s1"));
+                assert_eq!(doc["x"]["ROUTEE_MCP_ONLY"].as_str(), Some("ask_user_question"));
+            }
+        }
     }
 
     #[test]

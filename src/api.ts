@@ -1,5 +1,6 @@
 // Typed wrappers around the Rust commands and the event stream.
 import type { DirEntry } from "./pathpick";
+import type { Draft, Question } from "./question";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
@@ -253,6 +254,8 @@ export interface Config {
   auto_title: boolean;
   /** The phone link. Changed only through `api.phone.save`. */
   phone: PhoneConfig;
+  /** How long an agent waits for an answer to `ask_user_question`. */
+  questions: { timeout_secs: number };
 }
 
 export interface PhoneConfig {
@@ -408,6 +411,9 @@ export type UiEvent =
   | { type: "queue"; session_id: string; items: string[]; returned: number }
   | { type: "permission"; request_id: string; session_id: string; tool_name: string; input: any }
   | { type: "permission_resolved"; request_id: string }
+  /** An agent asked the user (`ask_user_question`); shown until `question_resolved`. */
+  | ({ type: "question" } & Asked)
+  | { type: "question_resolved"; request_id: string }
   | { type: "sessions" }
   | { type: "reload"; session_id: string }
   | { type: "accounts" }
@@ -416,6 +422,9 @@ export type UiEvent =
   | { type: "config"; summary: string }
   | { type: "trust" }
   | { type: "phone" };
+
+/** A question an agent is waiting on. `expires`: when it times out (unix seconds). */
+export interface Asked { request_id: string; session_id: string; questions: Question[]; expires: number }
 
 export interface FolderTrust {
   trusted: boolean;
@@ -473,6 +482,11 @@ export const api = {
   stopTurn: (sessionId: string) => invoke<void>("stop_turn", { sessionId }),
   respondPermission: (requestId: string, allow: boolean, always: boolean, message?: string) =>
     invoke<void>("respond_permission", { requestId, allow, always, message }),
+  /** Questions agents are waiting on, oldest first (for a window that opens while one waits). */
+  pendingQuestions: () => invoke<Asked[]>("pending_questions"),
+  /** One reply per question, in order; null dismisses. Rejects (and the question stays) when
+   * a question has no answer. */
+  answerQuestion: (requestId: string, replies: Draft[] | null) => invoke<void>("answer_question", { requestId, replies }),
 
   routePreview: (prompt: string, mode: Mode) => invoke<Decision>("route_preview", { prompt, mode }),
   getJudgePrompt: () => invoke<string>("get_judge_prompt"),

@@ -12,6 +12,8 @@ import uniffi.routee_phone.LinkListener
 import uniffi.routee_phone.Message
 import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
+import uniffi.routee_phone.QuestionItemInfo
+import uniffi.routee_phone.ReplyInfo
 import uniffi.routee_phone.TokenSourceInfo
 import uniffi.routee_phone.UsageTabInfo
 import uniffi.routee_phone.SessionInfo
@@ -73,8 +75,8 @@ data class Attachment(
  */
 object Phone : LinkListener {
     private const val TAG = "routee"
-    /** What this app understands, so routee sends it. */
-    private val APP_FEATURES = 3u
+    /** What this app understands, so routee sends it. 4: agents' questions. */
+    private val APP_FEATURES = 4u
     private const val TRANSCRIPT_KEPT = 2000
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
@@ -95,6 +97,14 @@ object Phone : LinkListener {
         private set
     var pending: List<PendingInfo> = emptyList()
         private set
+    /** Questions agents wait on, oldest first. routee sends them again whenever the app
+     *  subscribes, so one asked while the phone was away arrives when it's back. */
+    var questions: List<QuestionItemInfo> = emptyList()
+        private set
+    /** The question the sheet shows, and those it has popped up for by itself. */
+    var questionOpen: String? = null
+        private set
+    val questionsShown = HashSet<String>()
     /** Flagged approvals whose details were shown while unlocked ([lookedAt]). */
     val pendingSeen = HashSet<String>()
     /** The models routee offers. [pcNew] says this routee knows model choice, rename and delete. */
@@ -274,6 +284,16 @@ object Phone : LinkListener {
                 pending = m.items.map { it.copy(detail = visibleText(it.detail, "lookalike" in it.flags)) }
                 pendingSeen.retainAll(pending.map { it.requestId }.toSet())
             }
+            is Message.Questions -> {
+                questions = m.items
+                val ids = questions.map { it.requestId }.toSet()
+                questionsShown.retainAll(ids)
+                if (questionOpen?.let { it !in ids } == true) questionOpen = null
+            }
+            is Message.QuestionResolved -> {
+                questions = questions.filter { it.requestId != m.requestId }
+                if (questionOpen == m.requestId) questionOpen = null
+            }
             is Message.Transcript -> if (m.sessionId == watching) {
                 if (m.reset) {
                     // Entry numbers may mean other things now.
@@ -330,7 +350,7 @@ object Phone : LinkListener {
             // Sent by the phone, never received.
             is Message.ApprovalResolved, is Message.LockState, is Message.Seen,
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
-            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Hello,
+            is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Answer, is Message.Hello,
             is Message.Older, is Message.Rename, is Message.Delete, is Message.Step, is Message.Mark, is Message.Search,
             is Message.Unqueue, is Message.Side, is Message.Changes, is Message.Artifacts, is Message.ArtifactGet, is Message.Rewind, is Message.UploadStart,
             is Message.UploadChunk, is Message.UploadEnd, is Message.UploadDrop -> {}
@@ -433,6 +453,9 @@ object Phone : LinkListener {
         listed = false
         pending = emptyList()
         pendingSeen.clear()
+        questions = emptyList()
+        questionOpen = null
+        questionsShown.clear()
         models = emptyList()
         usage = emptyList()
         tokens = emptyList()
@@ -687,6 +710,16 @@ object Phone : LinkListener {
     fun delete(sessionId: String): ULong = request { Message.Delete(it, sessionId) }
 
     fun decide(requestId: String, allow: Boolean): ULong = request { Message.Decide(it, requestId, allow) }
+
+    /** Opens the question sheet on [requestId], or closes it (null). Closing doesn't answer. */
+    fun openQuestion(requestId: String?) {
+        questionOpen = requestId
+        requestId?.let { questionsShown.add(it) }
+        changed()
+    }
+
+    /** Answers a question: one reply per question, in order. null tells the agent it was dismissed. */
+    fun answer(requestId: String, replies: List<ReplyInfo>?): ULong = request { Message.Answer(it, requestId, replies) }
 
     /** The full detail of a flagged approval was on screen while unlocked. */
     fun lookedAt(requestId: String) {

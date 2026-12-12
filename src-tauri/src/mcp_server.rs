@@ -5,6 +5,8 @@
 //! - `opencode_task`: hands a side task to a free opencode model.
 //! - `design_*`: read and edit the project's routee design canvas (see `design.rs`).
 //! - `memory_*`: read and edit the notes kept between sessions (see `memory.rs`).
+//! - `ask_user_question`: multiple-choice questions for the user (see `questions.rs`). Codex gets
+//!   only this tool; Claude Code gets it in modes where its own `AskUserQuestion` can't ask.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -13,6 +15,23 @@ use std::sync::{Arc, Mutex};
 
 pub const SERVER_NAME: &str = "routee";
 pub const APPROVE_TOOL: &str = "mcp__routee__approve";
+/// "1" lists `ask_user_question` among the tools.
+pub const ENV_QUESTIONS: &str = "ROUTEE_MCP_QUESTIONS";
+/// When set, only these tools (comma-separated) are listed or run.
+pub const ENV_ONLY: &str = "ROUTEE_MCP_ONLY";
+
+/// Whether this server offers `name`, given its environment.
+fn offered(name: &str, only: Option<&str>, questions: bool) -> bool {
+    match only {
+        Some(list) => list.split(',').any(|t| t.trim() == name),
+        None => name != routee_phone_core::question::TOOL || questions,
+    }
+}
+
+fn offered_here(name: &str) -> bool {
+    let only = std::env::var(ENV_ONLY).ok();
+    offered(name, only.as_deref(), std::env::var(ENV_QUESTIONS).is_ok_and(|v| v == "1"))
+}
 
 /// The design tools, for routee's own agent loop (which calls them directly, not over MCP).
 pub fn design_tool_defs() -> Vec<crate::llm::ToolDef> {
@@ -22,6 +41,11 @@ pub fn design_tool_defs() -> Vec<crate::llm::ToolDef> {
 /// The memory tools, for routee's own agent loop.
 pub fn memory_tool_defs() -> Vec<crate::llm::ToolDef> {
     tool_defs_with_prefix(crate::memory::TOOL_PREFIX)
+}
+
+/// The question tool, for routee's own agent loop.
+pub fn question_tool_defs() -> Vec<crate::llm::ToolDef> {
+    tool_defs_with_prefix(routee_phone_core::question::TOOL)
 }
 
 fn tool_defs_with_prefix(prefix: &str) -> Vec<crate::llm::ToolDef> {
@@ -65,6 +89,13 @@ fn tools() -> Value {
                 },
                 "required": ["prompt"]
             }
+        },
+        {
+            "name": routee_phone_core::question::TOOL,
+            "description": routee_phone_core::question::DESCRIPTION,
+            "inputSchema": routee_phone_core::question::input_schema(),
+            // It changes nothing, so clients needn't ask before calling it.
+            "annotations": {"readOnlyHint": true}
         },
         {
             "name": "memory_read",
@@ -197,12 +228,23 @@ fn handle(msg: &Value) -> Option<Value> {
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools": tools()}),
+        "tools/list" => {
+            let list: Vec<Value> = tools().as_array().into_iter().flatten().filter(|t| offered_here(t["name"].as_str().unwrap_or(""))).cloned().collect();
+            json!({"tools": list})
+        }
         "tools/call" => {
             let name = msg.pointer("/params/name").and_then(|n| n.as_str()).unwrap_or("");
             let args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+            if !offered_here(name) {
+                return id.map(|id| json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": format!("unknown tool {name}")}], "isError": true}}));
+            }
             match call_bridge(name, &args) {
                 Ok(text) => json!({"content": [{"type": "text", "text": text}]}),
+                // Nobody to ask is an answer the agent can act on, in the same shape as the rest.
+                Err(text) if name == routee_phone_core::question::TOOL && text.starts_with("routee app not reachable") => {
+                    let out = routee_phone_core::question::Outcome::Unavailable(text).to_json().to_string();
+                    json!({"content": [{"type": "text", "text": out}]})
+                }
                 Err(text) => {
                     // A failed approval must still deny cleanly.
                     let text = if name == "approve" {
@@ -260,6 +302,21 @@ mod tests {
         assert_eq!(names.iter().filter(|n| n.starts_with("design_")).count(), 7);
         assert_eq!(names.iter().filter(|n| n.starts_with("memory_")).count(), 3);
         assert_eq!(memory_tool_defs().len(), 3);
+    }
+
+    #[test]
+    fn the_question_tool_is_offered_only_where_asked_for() {
+        let q = routee_phone_core::question::TOOL;
+        // Claude in manual and accept-edits has its own; plan and auto get routee's.
+        assert!(!offered(q, None, false));
+        assert!(offered(q, None, true));
+        assert!(offered("design_read", None, false));
+        // Codex gets the question tool and nothing else.
+        assert!(offered(q, Some("ask_user_question"), false));
+        assert!(!offered("approve", Some("ask_user_question"), false));
+        assert!(!offered("memory_write", Some("ask_user_question"), true));
+        assert_eq!(question_tool_defs().len(), 1);
+        assert_eq!(question_tool_defs()[0].schema["properties"]["questions"]["maxItems"], 4);
     }
 
     #[test]

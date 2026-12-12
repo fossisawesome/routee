@@ -75,6 +75,7 @@ import uniffi.routee_phone.EntryInfo
 import uniffi.routee_phone.Message
 import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
+import uniffi.routee_phone.QuestionItemInfo
 import uniffi.routee_phone.SessionInfo
 import uniffi.routee_phone.TokenSourceInfo
 import uniffi.routee_phone.UsageTabInfo
@@ -114,6 +115,10 @@ data class UiState(
     val artifactsOk: Boolean,
     val artifacts: ArtifactsView?,
     val done: Message.Done?,
+    /** Questions agents wait on; the one the sheet shows; those it has popped up for. */
+    val questions: List<QuestionItemInfo> = emptyList(),
+    val questionOpen: String? = null,
+    val questionsShown: Set<String> = emptySet(),
 )
 
 private fun snapshot() = UiState(
@@ -122,6 +127,7 @@ private fun snapshot() = UiState(
     Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.step,
     Phone.drives, Phone.commands, Phone.queue, Phone.returned, Phone.found, Phone.foundFor,
     Phone.files, Phone.attachments, Phone.checkpoints, Phone.changes, Phone.artifactsOk, Phone.artifacts, Phone.lastDone,
+    Phone.questions, Phone.questionOpen, Phone.questionsShown.toSet(),
 )
 
 @Composable
@@ -320,6 +326,8 @@ private fun Paired(saved: SecureStore.Saved, host: Host) {
             }
         }
     }
+    // Over every screen, as the desktop's popup is.
+    QuestionSheet(state)
 }
 
 @Composable

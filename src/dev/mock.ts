@@ -117,6 +117,19 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
     case "stop_turn":
     case "respond_permission":
       return null;
+    // The worst case opens on a full popup: four questions, long text, every option.
+    case "pending_questions":
+      return mode !== "worst" ? [] : [{
+        request_id: "q-worst", session_id: f.sessions[0]?.id ?? "", expires: Math.floor(Date.now() / 1000) + 600,
+        questions: [1, 2, 3, 4].map((n) => ({
+          question: `Should the migration for northwind-azure-openai-eastus2-prod-deployment-${n} run before or after the cache warm-up, given the replica lag we saw last week?`,
+          header: `Decision ${n}`.slice(0, 12), multiSelect: n % 2 === 0,
+          options: ["Before the warm-up", "After the warm-up", "Split it in two", "Skip it this release"].map((label) => ({
+            label, description: "Takes longer but keeps every replica consistent while the deployment rolls out across regions",
+          })),
+        })),
+      }];
+    case "answer_question": return null;
     case "side_chat":
       return {
         ...f.sessions[0], id: `side-${a.parent}`, entries: [

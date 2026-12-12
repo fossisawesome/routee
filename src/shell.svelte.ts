@@ -4,6 +4,7 @@ import { flushSync, mount } from "svelte";
 import { api, type UiEvent } from "./api";
 import { clear, h } from "./dom";
 import { phoneEvent } from "./phone-events.svelte";
+import { questions } from "./questions.svelte";
 import { SETTINGS_PAGES, type SettingsPage } from "./projects";
 import { rebuild } from "./rebuild";
 import { logRoute } from "./routes";
@@ -182,6 +183,19 @@ export function onEvent(e: UiEvent) {
       return;
     case "permission_resolved":
       if (shell.queue.some((q) => q.request_id === e.request_id)) closePermission(e.request_id);
+      session.refreshSoon();
+      return;
+    case "question": {
+      const { type: _, ...asked } = e;
+      questions.add(asked);
+      flushSync();
+      session.refreshSoon();
+      return;
+    }
+    case "question_resolved":
+      questions.remove(e.request_id);
+      flushSync();
+      if (!dialogOpen() && active === "chat") session.focus();
       session.refreshSoon();
       return;
     case "accounts":
