@@ -295,15 +295,20 @@ export class SessionView {
     return this.setFolder(picked, true, id);
   }
 
-  private async scratch() {
+  /** Gives the chat a scratch folder. Returns false if that didn't happen. */
+  private async scratch(): Promise<boolean> {
     const id = this.session?.id;
     // The engine won't move a running chat, and the new folder would be left behind, trusted.
-    if (this.busy) return toast("Stop the running turn first", "err");
+    if (this.busy) {
+      toast("Stop the running turn first", "err");
+      return false;
+    }
     try {
       // Not remembered as the folder to start browsing from: it's a one-off.
-      await this.setFolder(await api.newScratchFolder(), false, id);
+      return await this.setFolder(await api.newScratchFolder(), false, id);
     } catch (e) {
       toast(String(e), "err");
+      return false;
     }
   }
 
@@ -813,7 +818,8 @@ export class SessionView {
       await this.newSession();
       if (!this.session) return;
     }
-    if (!this.session.cwd && !(await this.pickFolder())) return;
+    // No folder chosen: the chat starts from a scratch folder, as a new chat does.
+    if (!this.session.cwd && !(await this.scratch())) return;
     if (!this.session) return;
     this.history.push(text);
     this.history = this.history.slice(-200);
