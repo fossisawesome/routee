@@ -691,6 +691,15 @@ pub fn last_route_level(entries: &[crate::store::Entry]) -> Option<Level> {
     })
 }
 
+/// The level and effort of the session's last routed turn: the pick for a prompt the judge
+/// couldn't judge (audit 4.3).
+pub fn last_route_pick(entries: &[crate::store::Entry]) -> Option<(Level, Effort)> {
+    entries.iter().rev().find_map(|e| match e {
+        crate::store::Entry::Route { decision, .. } => Some((decision.level, decision.effort)),
+        _ => None,
+    })
+}
+
 /// After a run of judge failures, stop asking for a while, so each prompt doesn't wait out a
 /// judge that is down.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -841,6 +850,13 @@ mod tests {
         assert_eq!(last_route_level(&[]), None);
         assert_eq!(last_route_level(&[user("hi")]), None);
         assert!(last_route_level(&[route_entry("sonnet", Effort::High)]).is_some());
+    }
+
+    #[test]
+    fn a_failed_judge_falls_back_to_the_last_turns_pick() {
+        assert_eq!(last_route_pick(&[]), None, "no earlier turn: the fixed default applies");
+        let picked = last_route_pick(&[route_entry("sonnet", Effort::High)]);
+        assert_eq!(picked, Some((Level::Strong, Effort::High)));
     }
 
     #[test]

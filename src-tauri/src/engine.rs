@@ -765,6 +765,15 @@ impl Engine {
         }
     }
 
+    /// The fixed strong/medium pick is replaced by the session's last routed turn when the judge
+    /// couldn't judge this prompt (audit 4.3). Without an earlier turn the fixed pick stays.
+    fn kept_last_pick(session: Option<&crate::store::Session>, level: Level, effort: Effort, why: String) -> (Level, Effort, String) {
+        match session.and_then(|s| router::last_route_pick(&s.entries)) {
+            Some((l, e)) => (l, e, format!("{why} · kept the last turn's {} {}", l.as_str(), e.as_str())),
+            None => (level, effort, why),
+        }
+    }
+
     fn learned_examples() -> Vec<String> {
         std::fs::read_to_string(Self::examples_path())
             .map(|t| t.lines().rev().take(12).map(String::from).collect::<Vec<_>>().into_iter().rev().collect())
@@ -859,6 +868,7 @@ impl Engine {
         } else if self.judge_breaker.lock().unwrap().is_open(now()) {
             why = "judge paused after repeated failures".into();
             judge_error = Some(why.clone());
+            (level, effort, why) = Self::kept_last_pick(session, level, effort, why);
         } else {
             let chain = self.judge_chain(&cfg);
             let current = last.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| format!("{} ({})", m.alias, m.level.as_str()));
@@ -894,9 +904,12 @@ impl Engine {
             }
             if !chain.is_empty() {
                 self.judge_breaker.lock().unwrap().record(answered, now());
-                if !answered {
+            }
+            if !answered {
+                if !chain.is_empty() {
                     why = "judge failed".into();
                 }
+                (level, effort, why) = Self::kept_last_pick(session, level, effort, why);
             }
         }
         let judged_pick = (level, effort);
