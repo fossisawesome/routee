@@ -25,6 +25,7 @@ mod proc_util;
 mod judge_eval;
 mod ranking;
 mod router;
+mod redact;
 mod router_log;
 mod seal;
 mod skills;
