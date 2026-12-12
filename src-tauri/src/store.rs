@@ -691,6 +691,24 @@ pub struct RuntimeState {
     /// opencode's usage limit, kept like an account's. While it's limited, routee doesn't call opencode.
     #[serde(default)]
     pub opencode: AccountState,
+    /// Output tokens per day (`YYYY-MM-DD`, local) for each account or API, by name. Kept for good,
+    /// for the token dashboard in Settings.
+    #[serde(default)]
+    pub output_log: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+impl RuntimeState {
+    /// Adds `tokens` output tokens to `source`'s count for `day`.
+    pub fn add_output(&mut self, source: &str, day: &str, tokens: u64) {
+        if tokens == 0 {
+            return;
+        }
+        *self.output_log.entry(source.to_string()).or_default().entry(day.to_string()).or_insert(0) += tokens;
+    }
+}
+
+pub fn today_key() -> String {
+    today()
 }
 
 fn state_path() -> PathBuf {
@@ -723,6 +741,22 @@ pub fn save_state(s: &RuntimeState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_tokens_add_up_per_source_and_day() {
+        let mut st = RuntimeState::default();
+        st.add_output("a", "2026-12-11", 10);
+        st.add_output("a", "2026-12-11", 5);
+        st.add_output("a", "2026-12-12", 1);
+        st.add_output("b", "2026-12-11", 7);
+        st.add_output("b", "2026-12-11", 0);
+        assert_eq!(st.output_log["a"]["2026-12-11"], 15);
+        assert_eq!(st.output_log["a"]["2026-12-12"], 1);
+        assert_eq!(st.output_log["b"].len(), 1);
+        let back: RuntimeState = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
+        assert_eq!(back.output_log["b"]["2026-12-11"], 7);
+        assert!(serde_json::from_str::<RuntimeState>("{}").unwrap().output_log.is_empty());
+    }
 
     #[test]
     fn search_reads_what_was_said_and_old_files_have_no_marks() {

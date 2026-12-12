@@ -448,6 +448,7 @@ export const api = {
   saveJudgePrompt: (text: string) => invoke<void>("save_judge_prompt", { text }),
   opencodeModels: () => invoke<string[]>("opencode_models"),
 
+  outputLog: () => invoke<Record<string, Record<string, number>>>("output_log"),
   listAccounts: () => invoke<AccountView[]>("list_accounts"),
   addAccount: (name: string, plan: string, tokenBudget5h: number) =>
     invoke<Account>("add_account", { name, plan, tokenBudget5h }),

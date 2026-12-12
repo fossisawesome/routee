@@ -340,6 +340,12 @@ struct AccountView {
     pct: Option<u8>,
 }
 
+/// Output tokens per day for each account or API, for the token dashboard.
+#[tauri::command]
+fn output_log(e: Eng) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>> {
+    e.state().output_log
+}
+
 #[tauri::command]
 fn list_accounts(e: Eng) -> Vec<AccountView> {
     let cfg = e.cfg();
@@ -1093,6 +1099,7 @@ pub fn run() {
             read_image_file,
             opencode_models,
             list_accounts,
+            output_log,
             add_account,
             update_account,
             remove_account,

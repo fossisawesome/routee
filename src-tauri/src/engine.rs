@@ -548,6 +548,12 @@ impl Engine {
     }
 
     fn push(&self, id: &str, entry: Entry) {
+        if let Entry::TurnDone { output_tokens, account, .. } = &entry {
+            if *output_tokens > 0 {
+                let name = account.clone().unwrap_or_else(|| "Other".into());
+                self.with_state(|s| s.add_output(&name, &store::today_key(), *output_tokens));
+            }
+        }
         self.edit(id, |s| s.entries.push(entry.clone()));
         self.emit(UiEvent::Entry { session_id: id.to_string(), entry });
     }
