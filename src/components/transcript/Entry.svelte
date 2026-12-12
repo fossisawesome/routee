@@ -13,7 +13,6 @@
   import ArtifactCard from "../ArtifactCard.svelte";
   import Button from "../Button.svelte";
   import Dot from "../Dot.svelte";
-  import ClarifyCard from "./ClarifyCard.svelte";
   import Collapsible from "./Collapsible.svelte";
 
   let { item, view }: { item: Extract<Item, { kind: "entry" }>; view: SessionView } = $props();
@@ -60,7 +59,15 @@
     <div class="notice {e.level}" dir="auto">{e.text}</div>
   {/if}
 {:else if e.kind === "clarify"}
-  <ClarifyCard prompt={e.prompt} questions={e.questions} {view} />
+  <div class="clarify">
+    <div class="bold">A few questions first</div>
+    <div class="dim">For the best result, answer these, or run it as it is.</div>
+    <ul>{#each e.questions as q}<li dir="auto">{q}</li>{/each}</ul>
+    <div class="hstack">
+      <Button kind="primary" onclick={() => view.answer(e.prompt, e.questions)}>Answer in prompt</Button>
+      <Button onclick={() => view.runAnyway(e.prompt)}>Run as is</Button>
+    </div>
+  </div>
 {:else if e.kind === "file"}
   <div class="file-card">
     <div class="file-name" dir="auto">{e.name}</div>
