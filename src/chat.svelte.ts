@@ -16,6 +16,7 @@ import { recentFolders, showContext, type SettingsPage } from "./projects";
 import { MODES, sessionKey, store } from "./state.svelte";
 import { toast } from "./toasts.svelte";
 import { designRequest } from "./tools";
+import { runAsIsText } from "./go-override";
 import { Transcript } from "./transcript.svelte";
 import Chat from "./views/Chat.svelte";
 
@@ -766,8 +767,7 @@ export class SessionView {
 
   async runAnyway(prompt: string) {
     if (!this.session || this.busy) return;
-    // Overrides are read from the request inside a design brief, so /go goes there.
-    const text = designRequest(prompt) !== null ? prompt.replace("\nRequest:\n", "\nRequest:\n!go ") : `/go ${prompt}`;
+    const text = runAsIsText(prompt);
     await api.sendPrompt(this.session.id, text, store.mode).catch((err) => toast(String(err), "err"));
   }
 
