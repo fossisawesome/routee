@@ -137,8 +137,27 @@ fn model_name(e: &ModelEntry) -> &str {
 /// Entries whose level comes from ranking (the judge or the metadata fallback).
 pub fn is_ranked(e: &ModelEntry) -> bool {
     // Codex's default model (`codex/default`, or the listed model Codex marks as its default) is
-    // its flagship: a fixed tier, like Claude's.
-    !e.pinned && claude_level(&e.id).is_none() && !(e.provider == "codex" && (e.id == "codex/default" || e.level_by == "codex"))
+    // its flagship: a fixed tier, like Claude's. A Claude family the table doesn't know yet is
+    // left out too: the judge must not rank a model whose tier routee hasn't been told.
+    !e.pinned
+        && claude_level(&e.id).is_none()
+        && !is_unknown_claude(&e.id)
+        && !(e.provider == "codex" && (e.id == "codex/default" || e.level_by == "codex"))
+}
+
+/// A Claude model whose family (opus, sonnet, haiku) isn't in the table, such as a new family name.
+pub fn is_unknown_claude(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    let last = id.rsplit('/').next().unwrap_or(&id);
+    last.contains("claude") && claude_level(&id).is_none()
+}
+
+/// Models ranked per judge call. A long catalog in one call can be cut off mid-reply, and then
+/// no model gets a ranking.
+pub const RANK_BATCH: usize = 8;
+
+pub fn rank_batches<T>(items: &[T]) -> Vec<&[T]> {
+    items.chunks(RANK_BATCH).collect()
 }
 
 /// A starting level for a listed Codex model that isn't Codex's default, until the judge ranks it.
@@ -384,6 +403,10 @@ pub fn apply_fixed(catalog: &mut [ModelEntry]) {
             e.level = Level::Frontier;
             e.level_by = "codex".into();
             e.level_note = "Codex's default model is its flagship".into();
+        } else if is_unknown_claude(&e.id) {
+            e.level = Level::Strong;
+            e.level_by = "unknown claude family".into();
+            e.level_note = "Claude family not in routee's table yet: kept at strong, and not ranked by the judge".into();
         }
     }
 }
@@ -497,6 +520,29 @@ mod tests {
 
     fn today() -> jiff::civil::Date {
         jiff::civil::date(2026, 12, 3)
+    }
+
+    #[test]
+    fn an_unknown_claude_family_is_not_judge_ranked_and_gets_a_fixed_level() {
+        let mut e = default_catalog().into_iter().find(|m| m.provider == "claude").unwrap();
+        e.id = "claude-fable-5-2".into();
+        e.pinned = false;
+        assert!(is_unknown_claude(&e.id));
+        assert!(!is_ranked(&e), "the judge must not rank a family routee doesn't know");
+        let mut cat = vec![e];
+        apply_fixed(&mut cat);
+        assert_eq!(cat[0].level, Level::Strong);
+        assert_eq!(cat[0].level_by, "unknown claude family");
+        let known = default_catalog().into_iter().find(|m| m.provider == "claude").unwrap();
+        assert!(!is_unknown_claude(&known.id) || claude_level(&known.id).is_none());
+    }
+
+    #[test]
+    fn ranking_goes_in_batches_of_eight() {
+        let items: Vec<u32> = (0..20).collect();
+        let sizes: Vec<usize> = rank_batches(&items).iter().map(|b| b.len()).collect();
+        assert_eq!(sizes, vec![8, 8, 4]);
+        assert!(rank_batches::<u32>(&[]).is_empty());
     }
 
     #[test]

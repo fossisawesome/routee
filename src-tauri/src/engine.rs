@@ -142,6 +142,8 @@ pub struct Engine {
     app: AppHandle,
     cfg: RwLock<Config>,
     state: Mutex<RuntimeState>,
+    /// Pauses judging after repeated judge failures (see `router::JudgeBreaker`).
+    judge_breaker: Mutex<router::JudgeBreaker>,
     sessions: Mutex<HashMap<String, Session>>,
     running: Mutex<HashMap<String, RunHandle>>,
     /// Prompts sent while a session was busy, run in order after it. Locked before `running`.
@@ -272,6 +274,7 @@ impl Engine {
             app,
             cfg: RwLock::new(config::load()),
             state: Mutex::new(store::load_state()),
+            judge_breaker: Mutex::new(router::JudgeBreaker::default()),
             sessions: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
             queue: Mutex::new(HashMap::new()),
@@ -673,9 +676,9 @@ impl Engine {
         }
     }
 
-    /// The model that judges right now: the chosen one, or while it can't run, Claude's Haiku,
-    /// then the Codex default, then a free opencode model.
-    fn judge_pick(&self, cfg: &Config) -> Option<String> {
+    /// The judges to try, in order: the chosen judge if it can run, then the backups that can run
+    /// (see `router::judge_order`).
+    fn judge_chain(&self, cfg: &Config) -> Vec<String> {
         let chosen = &cfg.router.judge_model;
         let runs = if Self::judges_on_opencode(cfg, chosen) {
             let paid_with_key = !Self::model_entry(cfg, chosen).free && opencode::api_key(cfg).is_some();
@@ -683,17 +686,12 @@ impl Engine {
         } else {
             self.can_ask(cfg, chosen)
         };
-        if runs {
-            Some(chosen.clone())
-        } else if self.claude_available(cfg) {
-            Some("haiku".into())
-        } else if self.codex_available(cfg) {
-            Some("codex/default".into())
-        } else if self.opencode_available(cfg) {
+        let free = if self.opencode_available(cfg) {
             cfg.router.catalog.iter().find(|m| m.enabled && m.free && m.provider == "opencode").map(|m| m.id.clone())
         } else {
             None
-        }
+        };
+        router::judge_order(chosen, runs, self.claude_available(cfg), self.codex_available(cfg), free)
     }
 
     /// One question to a judge model. A CLI takes a while to start, so Claude, Codex and API
@@ -773,15 +771,10 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    fn learn(prompt: &str, level: Level, effort: Effort) {
+    fn learn(prompt: &str, level: Option<Level>, effort: Option<Effort>) {
+        let Some(line) = router::learned_example(&clip(prompt, 200), level, effort) else { return };
         let p = Self::examples_path();
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let line = format!(
-            "{} -> {{\"level\":\"{}\",\"effort\":\"{}\",\"why\":\"user override\",\"questions\":[]}}",
-            serde_json::to_string(&clip(prompt, 200)).unwrap_or_default(),
-            level.as_str(),
-            effort.as_str()
-        );
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
             let _ = writeln!(f, "{line}");
@@ -835,6 +828,7 @@ impl Engine {
         };
         let opencode_ok = self.opencode_available(&cfg);
         let ctx = RouteContext {
+            trusted: session.is_some_and(|s| self.is_trusted(&s.cwd)),
             opencode_available: opencode_ok,
             claude_available: self.claude_available(&cfg),
             codex_available: self.codex_available(&cfg),
@@ -858,27 +852,52 @@ impl Engine {
             why = "judge off".into();
         } else if prompt.starts_with('/') {
             why = "slash command, not judged".into();
-        } else if prompt.chars().count() < cfg.router.skip_short_chars {
-            level = Level::Mid;
+        } else if router::is_trivial_prompt(&prompt, cfg.router.skip_short_chars) {
+            // A short follow-up ("yes, go ahead") keeps the level of the session's last turn.
+            level = session.and_then(|s| router::last_route_level(&s.entries)).unwrap_or(Level::Mid);
             why = "short prompt, not judged".into();
-        } else if let Some(model) = self.judge_pick(&cfg) {
+        } else if self.judge_breaker.lock().unwrap().is_open(now()) {
+            why = "judge paused after repeated failures".into();
+            judge_error = Some(why.clone());
+        } else {
+            let chain = self.judge_chain(&cfg);
             let current = last.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| format!("{} ({})", m.alias, m.level.as_str()));
-            let input = router::judge_input(&Self::judge_prompt(), &Self::learned_examples(), mode, &judged, &history, current.as_deref());
+            let input = router::judge_input(&Self::judge_prompt(), &Self::learned_examples(), &judged, &history, current.as_deref());
             let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
-            let asked = self.ask_judge(&cfg, &model, &input, timeout, 400).await;
-            match asked.map_err(|e| e.to_string()).and_then(|t| router::parse_judge(&t)) {
-                Ok(j) => {
-                    (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
-                    judged_by = Some(model);
-                }
-                Err(e) => {
-                    why = "judge failed".into();
-                    judge_error = Some(e);
+            // Each judge in the chain gets a try. A reply that doesn't parse gets one retry from the
+            // same judge; a judge that can't answer hands over to the next one.
+            let mut answered = false;
+            why = "judge failed".into();
+            if chain.is_empty() {
+                why = "no judge model can run".into();
+                judge_error = Some(why.clone());
+            }
+            'judges: for model in &chain {
+                for _attempt in 0..2 {
+                    match self.ask_judge(&cfg, model, &input, timeout, 400).await {
+                        Ok(text) => match router::parse_judge(&text) {
+                            Ok(j) => {
+                                (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
+                                judged_by = Some(model.clone());
+                                judge_error = None;
+                                answered = true;
+                                break 'judges;
+                            }
+                            Err(e) => judge_error = Some(e),
+                        },
+                        Err(e) => {
+                            judge_error = Some(e.to_string());
+                            break;
+                        }
+                    }
                 }
             }
-        } else {
-            why = "no judge model can run".into();
-            judge_error = Some(why.clone());
+            if !chain.is_empty() {
+                self.judge_breaker.lock().unwrap().record(answered, now());
+                if !answered {
+                    why = "judge failed".into();
+                }
+            }
         }
         let judged_pick = (level, effort);
         let judge_ms = started.elapsed().as_millis() as u64;
@@ -912,27 +931,36 @@ impl Engine {
             if let Some(e) = ov.effort {
                 effort = e;
             }
-            if cfg.router.learn_from_overrides && (ov.level.is_some() || ov.effort.is_some()) {
-                Self::learn(&prompt, level, effort);
+            if cfg.router.learn_from_overrides {
+                // A model-only override says the work needs that model's level; an effort or level
+                // override teaches only what the user set.
+                let model_level = ov.model.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| m.level);
+                let taught_level = ov.level.or(if ov.effort.is_none() { model_level } else { None });
+                Self::learn(&prompt, taught_level, ov.effort);
             }
             source = Source::Override;
             why = format!("override · {why}");
         }
 
+        if let Some(alias) = sticky.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| m.alias.clone()) {
+            why = format!("{why} · {}", router::sticky_note(&alias));
+        }
         let forced = ov.model.as_deref().or(sticky.as_deref());
+        // With no model that can run, the decision has no model: the turn says why and stops,
+        // rather than inventing a Sonnet that would fail later with a misleading error.
         let mut d = router::decide(level, effort, axes, why.clone(), source, catalog, &ctx, &opts, forced)
             .unwrap_or_else(|| Decision {
                 level,
                 effort,
-                model: "sonnet".into(),
-                alias: "sonnet".into(),
-                provider: "claude".into(),
+                model: String::new(),
+                alias: String::new(),
+                provider: String::new(),
                 free: false,
                 axes,
                 why,
                 source,
                 elapsed_ms: 0,
-                judge_error: None,
+                judge_error: Some(router::no_model_reasons(&ctx, catalog)),
                 judged_by: None,
                 questions: vec![],
                 fallbacks: vec![],
@@ -946,7 +974,9 @@ impl Engine {
                 d.why = format!("{} · {} has no {} effort, using {}", d.why, d.alias, wanted.as_str(), d.effort.as_str());
             }
         }
-        d.judge_error = judge_error;
+        if !d.model.is_empty() {
+            d.judge_error = judge_error;
+        }
         d.judged_by = judged_by;
         d.questions = questions;
         d.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -1270,6 +1300,9 @@ impl Engine {
                 }
             }
         };
+        if decision.model.is_empty() {
+            anyhow::bail!("{}", decision.judge_error.clone().unwrap_or_else(|| "no model can run this".into()));
+        }
         if let Some(err) = &decision.judge_error {
             self.notice(session_id, "dim", format!("judge unavailable ({}), used {} · {}", clip(err, 120), decision.level.as_str(), decision.effort.as_str()));
         }
@@ -1435,6 +1468,7 @@ impl Engine {
                                 &cfg.router.catalog,
                                 decision.level,
                                 &RouteContext {
+                                    trusted: self.turn_rules(session_id).1,
                                     opencode_available: false,
                                     claude_available: !skipped.contains("claude") && self.claude_available(&cfg),
                                     codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
@@ -1462,6 +1496,7 @@ impl Engine {
                             &cfg.router.catalog,
                             decision.level,
                             &RouteContext {
+                                trusted: self.turn_rules(session_id).1,
                                 opencode_available: self.opencode_available(&cfg),
                                 claude_available: !skipped.contains("claude") && self.claude_available(&cfg),
                                 codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
@@ -3200,17 +3235,42 @@ impl Engine {
             .collect();
         if !to_rank.is_empty() {
             report.ranked = to_rank.len();
-            let judged = if !cfg.router.judge_enabled {
-                Err("the AI judge is off".to_string())
-            } else if let Some(model) = self.judge_pick(&cfg) {
-                let prompt = ranking::rank_prompt(&to_rank, &stats);
-                self.ask_judge(&cfg, &model, &prompt, Duration::from_secs(180), 3000)
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|t| ranking::parse_ranks(&t))
+            // Ranked in batches, so one long reply can't get cut off and lose every model. Each batch
+            // tries the judges in turn. A batch that fails keeps its models' levels; the rest apply.
+            let mut ranks: Vec<(String, Level, String)> = vec![];
+            let mut failed: Vec<String> = vec![];
+            if !cfg.router.judge_enabled {
+                failed.push("the AI judge is off".into());
             } else {
-                Err("no judge model can run".to_string())
-            };
+                let chain = self.judge_chain(&cfg);
+                if chain.is_empty() {
+                    failed.push("no judge model can run".into());
+                }
+                let batches = ranking::rank_batches(&to_rank);
+                for batch in &batches {
+                    let prompt = ranking::rank_prompt(batch, &stats);
+                    let mut got = None;
+                    let mut why = String::new();
+                    for model in &chain {
+                        let asked = self.ask_judge(&cfg, model, &prompt, Duration::from_secs(180), 3000).await;
+                        match asked.map_err(|e| e.to_string()).and_then(|t| ranking::parse_ranks(&t)) {
+                            Ok(r) => {
+                                got = Some(r);
+                                break;
+                            }
+                            Err(e) => why = e,
+                        }
+                    }
+                    match got {
+                        Some(r) => ranks.extend(r),
+                        None => failed.push(why),
+                    }
+                }
+                if !ranks.is_empty() && !failed.is_empty() {
+                    report.problems.push(format!("{} of {} ranking batches failed ({}); those models keep their level", failed.len(), batches.len(), clip(&failed.join("; "), 120)));
+                }
+            }
+            let judged = if ranks.is_empty() { Err(failed.join("; ")) } else { Ok(ranks) };
             let result = match judged {
                 Ok(ranks) => self.update_cfg(|c| {
                     report.changed = ranking::apply_ranks(&mut c.router.catalog, &ranks, "judge");
