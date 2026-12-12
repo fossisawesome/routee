@@ -674,6 +674,10 @@ pub fn judge_input(system: &str, examples: &[String], prompt: &str, history: &[H
 /// no code, path or identifier in it. Such a prompt ("yes, go ahead") takes its level from the
 /// conversation, not a judgment of its own.
 pub fn is_trivial_prompt(prompt: &str, skip_chars: usize) -> bool {
+    // Scripts without spaces (CJK, Hangul, kana) make one "word" of a whole paragraph: judge them.
+    if prompt.chars().any(|c| c as u32 >= 0x2E80) {
+        return false;
+    }
     let words: Vec<&str> = prompt.split_whitespace().collect();
     prompt.chars().count() < skip_chars && words.len() <= 3 && !words.iter().any(|w| looks_like_code(w))
 }
@@ -803,6 +807,72 @@ pub fn sticky_note(alias: &str) -> String {
     format!("stayed on {alias} to keep the conversation cached")
 }
 
+/// One prompt's walk through the judge chain. A judge whose reply doesn't parse gets one retry
+/// before the next judge; a judge that can't answer at all hands over at once. The first reply
+/// that parses is the judgment.
+#[derive(Default)]
+pub struct JudgeRun {
+    chain: Vec<String>,
+    at: usize,
+    tries: u8,
+    /// The judge that answered, and its judgment.
+    pub answered: Option<(String, Judged)>,
+    /// The last failure, for the notice when nobody answered.
+    pub last_error: Option<String>,
+}
+
+impl JudgeRun {
+    pub fn new(chain: Vec<String>) -> JudgeRun {
+        JudgeRun { chain, ..Default::default() }
+    }
+
+    /// The judge to ask next, or None once one has answered or every judge has been tried.
+    pub fn next(&self) -> Option<&str> {
+        if self.answered.is_some() {
+            return None;
+        }
+        self.chain.get(self.at).map(String::as_str)
+    }
+
+    /// Records the reply from `next()`. `Err` means the judge couldn't answer at all.
+    pub fn record(&mut self, reply: Result<String, String>) {
+        let Some(model) = self.next().map(str::to_string) else { return };
+        match reply {
+            Err(e) => {
+                self.last_error = Some(e);
+                self.hand_over();
+            }
+            Ok(text) => match parse_judge(&text) {
+                Ok(j) => {
+                    self.answered = Some((model, j));
+                    self.last_error = None;
+                }
+                Err(e) => {
+                    self.last_error = Some(e);
+                    self.tries += 1;
+                    if self.tries >= 2 {
+                        self.hand_over();
+                    }
+                }
+            },
+        }
+    }
+
+    fn hand_over(&mut self) {
+        self.at += 1;
+        self.tries = 0;
+    }
+}
+
+/// The fixed strong/medium pick is replaced by the session's last routed turn when the judge
+/// couldn't judge this prompt (audit 4.3). Without an earlier turn the fixed pick stays.
+pub fn kept_last_pick(entries: &[crate::store::Entry], level: Level, effort: Effort, why: String) -> (Level, Effort, String) {
+    match last_route_pick(entries) {
+        Some((l, e)) => (l, e, format!("{why} · kept the last turn's {} {}", l.as_str(), e.as_str())),
+        None => (level, effort, why),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -842,6 +912,7 @@ mod tests {
         assert!(is_trivial_prompt("continue", 40));
         assert!(!is_trivial_prompt("fix auth race in login()", 40), "a call is code");
         assert!(!is_trivial_prompt("rename src/app.rs", 40), "a path is code");
+        assert!(!is_trivial_prompt("what does this do exactly", 40), "more than three words is judged, under the character limit too");
         assert!(!is_trivial_prompt("what does this do exactly for the user today", 40), "more than three words is judged");
     }
 
@@ -850,6 +921,59 @@ mod tests {
         assert_eq!(last_route_level(&[]), None);
         assert_eq!(last_route_level(&[user("hi")]), None);
         assert!(last_route_level(&[route_entry("sonnet", Effort::High)]).is_some());
+    }
+
+    #[test]
+    fn a_judge_run_takes_the_first_judge_that_answers() {
+        let mut run = JudgeRun::new(vec!["a".into(), "b".into()]);
+        assert_eq!(run.next(), Some("a"));
+        run.record(Ok("{\"level\":\"mid\",\"effort\":\"low\"}".into()));
+        assert_eq!(run.answered.as_ref().map(|(m, _)| m.as_str()), Some("a"));
+        assert_eq!(run.next(), None, "no more asks once one has answered");
+    }
+
+    #[test]
+    fn a_judge_run_retries_an_unparseable_reply_once_then_moves_on() {
+        let mut run = JudgeRun::new(vec!["a".into(), "b".into()]);
+        run.record(Ok("junk".into()));
+        assert_eq!(run.next(), Some("a"), "one retry from the same judge");
+        run.record(Ok("junk".into()));
+        assert_eq!(run.next(), Some("b"), "then the next judge");
+        assert!(run.last_error.is_some());
+    }
+
+    #[test]
+    fn a_judge_that_cannot_answer_hands_over_at_once() {
+        let mut run = JudgeRun::new(vec!["a".into(), "b".into()]);
+        run.record(Err("timed out".into()));
+        assert_eq!(run.next(), Some("b"));
+    }
+
+    #[test]
+    fn a_judge_run_with_no_answer_ends_with_the_last_error() {
+        let mut run = JudgeRun::new(vec!["a".into()]);
+        run.record(Err("down".into()));
+        assert_eq!(run.next(), None);
+        assert!(run.answered.is_none());
+        assert_eq!(run.last_error.as_deref(), Some("down"));
+        assert_eq!(JudgeRun::new(vec![]).next(), None, "an empty chain asks nobody");
+    }
+
+    #[test]
+    fn a_failed_judge_keeps_the_last_turns_pick_and_says_so() {
+        let (l, e, why) = kept_last_pick(&[], Level::Strong, Effort::Medium, "judge failed".into());
+        assert_eq!((l, e, why.as_str()), (Level::Strong, Effort::Medium, "judge failed"));
+        let entries = [route_entry("sonnet", Effort::High)];
+        let (l, e, why) = kept_last_pick(&entries, Level::Light, Effort::Low, "judge failed".into());
+        assert_eq!((l, e), (Level::Strong, Effort::High));
+        assert!(why.contains("kept the last turn's strong high"), "{why}");
+    }
+
+    #[test]
+    fn scripts_without_spaces_are_judged_however_short() {
+        assert!(!is_trivial_prompt("继续", 40), "two CJK characters are a request, not a follow-up");
+        assert!(!is_trivial_prompt(&"修复".repeat(10), 40), "a CJK paragraph is judged");
+        assert!(is_trivial_prompt("yes", 40));
     }
 
     #[test]

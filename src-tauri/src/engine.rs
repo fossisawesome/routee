@@ -765,15 +765,6 @@ impl Engine {
         }
     }
 
-    /// The fixed strong/medium pick is replaced by the session's last routed turn when the judge
-    /// couldn't judge this prompt (audit 4.3). Without an earlier turn the fixed pick stays.
-    fn kept_last_pick(session: Option<&crate::store::Session>, level: Level, effort: Effort, why: String) -> (Level, Effort, String) {
-        match session.and_then(|s| router::last_route_pick(&s.entries)) {
-            Some((l, e)) => (l, e, format!("{why} · kept the last turn's {} {}", l.as_str(), e.as_str())),
-            None => (level, effort, why),
-        }
-    }
-
     fn learned_examples() -> Vec<String> {
         std::fs::read_to_string(Self::examples_path())
             .map(|t| t.lines().rev().take(12).map(String::from).collect::<Vec<_>>().into_iter().rev().collect())
@@ -868,7 +859,7 @@ impl Engine {
         } else if self.judge_breaker.lock().unwrap().is_open(now()) {
             why = "judge paused after repeated failures".into();
             judge_error = Some(why.clone());
-            (level, effort, why) = Self::kept_last_pick(session, level, effort, why);
+            (level, effort, why) = router::kept_last_pick(session.map(|s| s.entries.as_slice()).unwrap_or(&[]), level, effort, why);
         } else {
             let chain = self.judge_chain(&cfg);
             let current = last.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| format!("{} ({})", m.alias, m.level.as_str()));
@@ -876,42 +867,32 @@ impl Engine {
             let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
             // Each judge in the chain gets a try. A reply that doesn't parse gets one retry from the
             // same judge; a judge that can't answer hands over to the next one.
-            let mut answered = false;
             why = "judge failed".into();
+            let mut run = router::JudgeRun::new(chain.clone());
+            while let Some(model) = run.next().map(str::to_string) {
+                let reply = self.ask_judge(&cfg, &model, &input, timeout, 400).await.map_err(|e| e.to_string());
+                run.record(reply);
+            }
             if chain.is_empty() {
                 why = "no judge model can run".into();
                 judge_error = Some(why.clone());
+            } else {
+                self.judge_breaker.lock().unwrap().record(run.answered.is_some(), now());
             }
-            'judges: for model in &chain {
-                for _attempt in 0..2 {
-                    match self.ask_judge(&cfg, model, &input, timeout, 400).await {
-                        Ok(text) => match router::parse_judge(&text) {
-                            Ok(j) => {
-                                (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
-                                judged_by = Some(model.clone());
-                                judge_error = None;
-                                answered = true;
-                                break 'judges;
-                            }
-                            Err(e) => judge_error = Some(e),
-                        },
-                        Err(e) => {
-                            judge_error = Some(e.to_string());
-                            break;
-                        }
+            match run.answered.take() {
+                Some((model, j)) => {
+                    (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
+                    judged_by = Some(model);
+                }
+                None => {
+                    if !chain.is_empty() {
+                        why = "judge failed".into();
+                        judge_error = run.last_error.take();
                     }
+                    let entries: &[crate::store::Entry] = session.map(|s| s.entries.as_slice()).unwrap_or(&[]);
+                    (level, effort, why) = router::kept_last_pick(entries, level, effort, why);
                 }
-            }
-            if !chain.is_empty() {
-                self.judge_breaker.lock().unwrap().record(answered, now());
-            }
-            if !answered {
-                if !chain.is_empty() {
-                    why = "judge failed".into();
-                }
-                (level, effort, why) = Self::kept_last_pick(session, level, effort, why);
-            }
-        }
+            }        }
         let judged_pick = (level, effort);
         let judge_ms = started.elapsed().as_millis() as u64;
         // The judge overestimates: an xhigh, max or frontier pick its own scores don't back up
@@ -3238,7 +3219,10 @@ impl Engine {
             report.sync.back.extend(cs.back);
         }
 
-        let stats = self.state().model_stats;
+        let unknown = ranking::unknown_claude_ids(&cfg.router.catalog);
+        if !unknown.is_empty() {
+            report.problems.push(format!("new Claude family in the catalog ({}): kept at strong until routee's Claude family table lists it", unknown.join(", ")));
+        }        let stats = self.state().model_stats;
         let to_rank: Vec<(&ModelEntry, Option<&ranking::ZenModel>)> = cfg
             .router
             .catalog
@@ -3250,40 +3234,36 @@ impl Engine {
             report.ranked = to_rank.len();
             // Ranked in batches, so one long reply can't get cut off and lose every model. Each batch
             // tries the judges in turn. A batch that fails keeps its models' levels; the rest apply.
-            let mut ranks: Vec<(String, Level, String)> = vec![];
-            let mut failed: Vec<String> = vec![];
+            let mut setup_error: Option<String> = None;
+            let mut batch_results: Vec<Result<Vec<(String, Level, String)>, String>> = vec![];
             if !cfg.router.judge_enabled {
-                failed.push("the AI judge is off".into());
+                setup_error = Some("the AI judge is off".into());
             } else {
                 let chain = self.judge_chain(&cfg);
                 if chain.is_empty() {
-                    failed.push("no judge model can run".into());
+                    setup_error = Some("no judge model can run".into());
                 }
-                let batches = ranking::rank_batches(&to_rank);
-                for batch in &batches {
+                for batch in ranking::rank_batches(&to_rank) {
                     let prompt = ranking::rank_prompt(batch, &stats);
-                    let mut got = None;
-                    let mut why = String::new();
+                    let mut got: Result<Vec<(String, Level, String)>, String> = Err("no judge answered".into());
                     for model in &chain {
                         let asked = self.ask_judge(&cfg, model, &prompt, Duration::from_secs(180), 3000).await;
-                        match asked.map_err(|e| e.to_string()).and_then(|t| ranking::parse_ranks(&t)) {
-                            Ok(r) => {
-                                got = Some(r);
-                                break;
-                            }
-                            Err(e) => why = e,
+                        got = asked.map_err(|e| e.to_string()).and_then(|t| ranking::parse_ranks(&t));
+                        if got.is_ok() {
+                            break;
                         }
                     }
-                    match got {
-                        Some(r) => ranks.extend(r),
-                        None => failed.push(why),
-                    }
-                }
-                if !ranks.is_empty() && !failed.is_empty() {
-                    report.problems.push(format!("{} of {} ranking batches failed ({}); those models keep their level", failed.len(), batches.len(), clip(&failed.join("; "), 120)));
+                    batch_results.push(got);
                 }
             }
-            let judged = if ranks.is_empty() { Err(failed.join("; ")) } else { Ok(ranks) };
+            let batches_total = batch_results.len();
+            let (ranks, mut failed) = ranking::collect_ranks(batch_results);
+            if let Some(e) = setup_error {
+                failed.insert(0, e);
+            }
+            if !ranks.is_empty() && !failed.is_empty() {
+                report.problems.push(format!("{} of {} ranking batches failed ({}); those models keep their level", failed.len(), batches_total, clip(&failed.join("; "), 120)));
+            }            let judged = if ranks.is_empty() { Err(failed.join("; ")) } else { Ok(ranks) };
             let result = match judged {
                 Ok(ranks) => self.update_cfg(|c| {
                     report.changed = ranking::apply_ranks(&mut c.router.catalog, &ranks, "judge");

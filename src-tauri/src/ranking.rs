@@ -160,6 +160,25 @@ pub fn rank_batches<T>(items: &[T]) -> Vec<&[T]> {
     items.chunks(RANK_BATCH).collect()
 }
 
+/// Folds the ranking batches: the ranks from every batch that answered, and one message for each
+/// batch that didn't. A failed batch leaves its models as they were.
+pub fn collect_ranks(batches: Vec<Result<Vec<(String, Level, String)>, String>>) -> (Vec<(String, Level, String)>, Vec<String>) {
+    let mut ranks = vec![];
+    let mut failed = vec![];
+    for batch in batches {
+        match batch {
+            Ok(r) => ranks.extend(r),
+            Err(e) => failed.push(e),
+        }
+    }
+    (ranks, failed)
+}
+
+/// The ids of Claude models whose family the table doesn't know, for the report.
+pub fn unknown_claude_ids(catalog: &[ModelEntry]) -> Vec<String> {
+    catalog.iter().filter(|m| is_unknown_claude(&m.id)).map(|m| m.id.clone()).collect()
+}
+
 /// A starting level for a listed Codex model that isn't Codex's default, until the judge ranks it.
 fn codex_estimate(id: &str) -> (Level, String) {
     let id = id.to_ascii_lowercase();
@@ -535,6 +554,22 @@ mod tests {
         assert_eq!(cat[0].level_by, "unknown claude family");
         let known = default_catalog().into_iter().find(|m| m.provider == "claude").unwrap();
         assert!(!is_unknown_claude(&known.id) || claude_level(&known.id).is_none());
+    }
+
+    #[test]
+    fn a_failed_batch_keeps_the_others_and_is_reported() {
+        let ok = Ok(vec![("a".to_string(), Level::Mid, "x".to_string())]);
+        let (ranks, failed) = collect_ranks(vec![ok.clone(), Err("bad JSON: cut off".into()), ok]);
+        assert_eq!(ranks.len(), 2, "the batches that answered still apply");
+        assert_eq!(failed, vec!["bad JSON: cut off".to_string()]);
+    }
+
+    #[test]
+    fn unknown_claude_families_are_listed_for_the_report() {
+        let mut e = default_catalog().into_iter().find(|m| m.provider == "claude").unwrap();
+        e.id = "claude-fable-5-2".into();
+        let known = default_catalog().into_iter().find(|m| m.provider == "claude" && claude_level(&m.id).is_some()).unwrap();
+        assert_eq!(unknown_claude_ids(&[e.clone(), known]), vec!["claude-fable-5-2".to_string()]);
     }
 
     #[test]
