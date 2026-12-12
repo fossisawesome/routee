@@ -838,8 +838,8 @@ pub fn open_login_terminal(codex: &PathBuf, home: Option<&str>) -> anyhow::Resul
     }
     #[cfg(not(windows))]
     {
-        let mut c = std::process::Command::new("x-terminal-emulator");
-        c.arg("-e").arg(codex).arg("login");
+        let mut c = crate::proc_util::terminal_command(codex)?;
+        c.arg("login");
         if let Some(h) = home {
             c.env("CODEX_HOME", h);
         }

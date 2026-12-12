@@ -192,9 +192,7 @@ pub fn open_login_terminal(cfg: &Config, account: &Account) -> anyhow::Result<()
     }
     #[cfg(not(windows))]
     {
-        std::process::Command::new("x-terminal-emulator")
-            .arg("-e")
-            .arg(&claude)
+        crate::proc_util::terminal_command(&claude)?
             .env("CLAUDE_CONFIG_DIR", &dir)
             .spawn()?;
     }

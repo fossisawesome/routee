@@ -160,3 +160,49 @@ mod tests {
         assert_eq!(super::strip_ansi("\x1b[32mok\x1b[0m done"), "ok done");
     }
 }
+
+/// Terminal emulators to try, with the args that precede the command to run.
+#[cfg(not(windows))]
+const TERMINALS: &[(&str, &[&str])] = &[
+    ("x-terminal-emulator", &["-e"]),
+    ("gnome-terminal", &["--"]),
+    ("kgx", &["--"]),
+    ("konsole", &["-e"]),
+    ("xfce4-terminal", &["-x"]),
+    ("mate-terminal", &["-x"]),
+    ("tilix", &["-e"]),
+    ("alacritty", &["-e"]),
+    ("kitty", &[]),
+    ("wezterm", &["start", "--"]),
+    ("foot", &[]),
+    ("xterm", &["-e"]),
+];
+
+/// First installed terminal emulator and its leading args. `avail` says whether a program exists.
+#[cfg(not(windows))]
+pub fn pick_terminal(avail: impl Fn(&str) -> bool) -> Option<(&'static str, &'static [&'static str])> {
+    TERMINALS.iter().find(|(n, _)| avail(n)).map(|(n, a)| (*n, *a))
+}
+
+/// A command that runs `program` in a visible terminal window (Linux/macOS-less unix).
+#[cfg(not(windows))]
+pub fn terminal_command(program: &std::path::Path) -> std::io::Result<std::process::Command> {
+    let (term, pre) = pick_terminal(|n| which::which(n).is_ok()).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "no terminal emulator found (install one such as xterm or gnome-terminal)")
+    })?;
+    let mut c = std::process::Command::new(term);
+    c.args(pre).arg(program);
+    Ok(c)
+}
+
+#[cfg(all(test, not(windows)))]
+mod terminal_tests {
+    use super::*;
+
+    #[test]
+    fn falls_back_when_x_terminal_emulator_is_missing() {
+        let t = pick_terminal(|n| n == "konsole" || n == "xterm").unwrap();
+        assert_eq!(t, ("konsole", &["-e"][..]));
+        assert!(pick_terminal(|_| false).is_none());
+    }
+}
