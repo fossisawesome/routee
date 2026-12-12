@@ -231,12 +231,32 @@ fn judge_eval() {
             c.notes.replace('|', "/"),
         ));
     }
-    let today = jiff::Zoned::now().date().to_string();
-    let safe_model: String = model.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let stamp = jiff::Zoned::now().strftime("%Y-%m-%d-%H%M%S").to_string();
     let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/judge-eval")).to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join(format!("{today}-{safe_model}-{}.md", &prompt_hash[7..19]));
+    let out = dir.join(report_name(&stamp, &model, &prompt_hash));
     std::fs::write(&out, md).unwrap();
     println!("\nlevel and effort in band: {}/{}  level in band: {}  effort in band: {}  errors: {errors}", both, results.len(), level_ok, effort_ok);
     println!("report: {}", out.display());
+}
+
+/// The report's file name. The time is in it, so two runs on the same day, model and prompt
+/// don't overwrite each other.
+fn report_name(stamp: &str, model: &str, prompt_hash: &str) -> String {
+    let safe_model: String = model.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    format!("{stamp}-{safe_model}-{}.md", &prompt_hash[7..19])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::report_name;
+
+    #[test]
+    fn two_runs_the_same_day_get_different_report_names() {
+        let hash = "sha256:0123456789abcdef";
+        let a = report_name("2026-12-12-100000", "haiku", hash);
+        let b = report_name("2026-12-12-100500", "haiku", hash);
+        assert_ne!(a, b, "a second run must not overwrite the first report");
+        assert_eq!(a, "2026-12-12-100000-haiku-0123456789ab.md");
+    }
 }
