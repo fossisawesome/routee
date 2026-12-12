@@ -669,16 +669,41 @@ pub fn last_model(entries: &[crate::store::Entry]) -> Option<String> {
     })
 }
 
-/// Stay on the session's model when it can still run, handles the judged level, and the work is
-/// at most one level lighter. Switching makes the new model re-read everything.
-pub fn keep_previous(judged: Level, prev: &ModelEntry, ctx: &RouteContext) -> bool {
-    prev.enabled && usable(prev, ctx) && judged <= prev.level && (prev.level as i32 - judged as i32) <= 1
+/// Rough size of the conversation in tokens (about four characters a token), from the text the
+/// model would re-read: user prompts and replies.
+pub fn conversation_tokens(entries: &[crate::store::Entry]) -> u64 {
+    use crate::store::Entry;
+    let chars: usize = entries
+        .iter()
+        .map(|e| match e {
+            Entry::User { text, .. } | Entry::Assistant { text, .. } => text.chars().count(),
+            _ => 0,
+        })
+        .sum();
+    (chars / 4) as u64
 }
 
-/// The previous model's id when routing should stay on it.
-pub fn sticky_pick(judged: Level, last: Option<&str>, catalog: &[ModelEntry], ctx: &RouteContext) -> Option<String> {
+/// How many levels lighter than the session's model a judged level may be and still stay on
+/// it. Switching costs the new model a re-read of the whole conversation, so the longer the
+/// conversation, the more it's worth staying: a short chat switches down at once.
+pub fn stick_tolerance(tokens: u64) -> i32 {
+    match tokens {
+        t if t < 8_000 => 0,
+        t if t < 100_000 => 1,
+        _ => 2,
+    }
+}
+
+/// Stay on the session's model when it can still run, handles the judged level, and the judged
+/// level is within `tolerance` steps lighter. Switching makes the new model re-read everything.
+pub fn keep_previous(judged: Level, prev: &ModelEntry, ctx: &RouteContext, tolerance: i32) -> bool {
+    prev.enabled && usable(prev, ctx) && judged <= prev.level && (prev.level as i32 - judged as i32) <= tolerance
+}
+
+/// The previous model's id when routing should stay on it, given the conversation's size.
+pub fn sticky_pick(judged: Level, last: Option<&str>, catalog: &[ModelEntry], ctx: &RouteContext, tokens: u64) -> Option<String> {
     let prev = catalog.iter().find(|m| Some(m.id.as_str()) == last)?;
-    keep_previous(judged, prev, ctx).then(|| prev.id.clone())
+    keep_previous(judged, prev, ctx, stick_tolerance(tokens)).then(|| prev.id.clone())
 }
 
 const STAY_NOTE: &str = "Switching models makes the new model re-read the whole conversation, which costs more than it saves. Use the recent conversation to judge the request in context, and keep the level of the model the session is on unless the request clearly needs more, or is far lighter.";
@@ -1419,23 +1444,45 @@ My own rule.")), "an edited copy stays");
     fn keep_previous_rules() {
         let cat = default_catalog();
         let sonnet = cat.iter().find(|m| m.id == "sonnet").unwrap().clone();
-        assert!(keep_previous(Level::Strong, &sonnet, &ctx()));
-        assert!(keep_previous(Level::Mid, &sonnet, &ctx()));
-        assert!(!keep_previous(Level::Light, &sonnet, &ctx()), "two levels lower switches");
-        assert!(!keep_previous(Level::Frontier, &sonnet, &ctx()), "needs more than it handles");
+        assert!(keep_previous(Level::Strong, &sonnet, &ctx(), 1));
+        assert!(keep_previous(Level::Mid, &sonnet, &ctx(), 1));
+        assert!(!keep_previous(Level::Light, &sonnet, &ctx(), 1), "two levels lower switches");
+        assert!(!keep_previous(Level::Frontier, &sonnet, &ctx(), 1), "needs more than it handles");
         let off = ModelEntry { enabled: false, ..sonnet.clone() };
-        assert!(!keep_previous(Level::Strong, &off, &ctx()));
+        assert!(!keep_previous(Level::Strong, &off, &ctx(), 1));
         let no_claude = RouteContext { claude_available: false, ..ctx() };
-        assert!(!keep_previous(Level::Strong, &sonnet, &no_claude));
+        assert!(!keep_previous(Level::Strong, &sonnet, &no_claude, 1));
+    }
+
+    #[test]
+    fn stickiness_depends_on_how_long_the_chat_is() {
+        assert_eq!(stick_tolerance(1_000), 0, "a short chat is cheap to move");
+        assert_eq!(stick_tolerance(50_000), 1);
+        assert_eq!(stick_tolerance(200_000), 2, "a long chat is worth staying on");
+        let cat = default_catalog();
+        // Sonnet is strong. A mid judgement is one level lighter.
+        assert_eq!(sticky_pick(Level::Mid, Some("sonnet"), &cat, &ctx(), 1_000), None, "short chat switches down to mid");
+        assert_eq!(sticky_pick(Level::Mid, Some("sonnet"), &cat, &ctx(), 50_000).as_deref(), Some("sonnet"));
+        // Light is two levels lighter: only a long chat stays.
+        assert_eq!(sticky_pick(Level::Light, Some("sonnet"), &cat, &ctx(), 50_000), None);
+        assert_eq!(sticky_pick(Level::Light, Some("sonnet"), &cat, &ctx(), 200_000).as_deref(), Some("sonnet"));
+    }
+
+    #[test]
+    fn conversation_size_counts_what_the_model_rereads() {
+        let big = "x".repeat(40_000);
+        let entries = vec![user(&big), reply("ok", "sonnet"), route_entry("sonnet", Effort::High)];
+        assert_eq!(conversation_tokens(&entries), 10_000, "40,002 characters, route rows don't count");
+        assert_eq!(conversation_tokens(&[]), 0);
     }
 
     #[test]
     fn sticky_pick_keeps_usable_previous_and_falls_back_otherwise() {
         let cat = default_catalog();
-        assert_eq!(sticky_pick(Level::Mid, Some("sonnet"), &cat, &ctx()).as_deref(), Some("sonnet"));
-        assert_eq!(sticky_pick(Level::Mid, Some("gone/model"), &cat, &ctx()), None);
-        assert_eq!(sticky_pick(Level::Mid, None, &cat, &ctx()), None);
-        assert_eq!(sticky_pick(Level::Frontier, Some("sonnet"), &cat, &ctx()), None);
+        assert_eq!(sticky_pick(Level::Mid, Some("sonnet"), &cat, &ctx(), 20_000).as_deref(), Some("sonnet"));
+        assert_eq!(sticky_pick(Level::Mid, Some("gone/model"), &cat, &ctx(), 20_000), None);
+        assert_eq!(sticky_pick(Level::Mid, None, &cat, &ctx(), 20_000), None);
+        assert_eq!(sticky_pick(Level::Frontier, Some("sonnet"), &cat, &ctx(), 20_000), None);
     }
 
     #[test]

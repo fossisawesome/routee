@@ -912,7 +912,9 @@ impl Engine {
         // re-read the whole conversation. Only for automatic picks, judged or not.
         let mut sticky: Option<String> = None;
         if cfg.router.enabled && !ov.any_choice() && ov.model.is_none() && pin.is_none() {
-            sticky = router::sticky_pick(level, last.as_deref(), catalog, &ctx);
+            // How long the chat is decides how hard to stay on its model (1.18).
+            let tokens = session.map(|s| router::conversation_tokens(&s.entries).max(s.context_tokens)).unwrap_or(0);
+            sticky = router::sticky_pick(level, last.as_deref(), catalog, &ctx, tokens);
         }
 
         // The effort picker: chosen, not learned from (a `/effort` in the prompt wins).
