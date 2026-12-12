@@ -20,6 +20,10 @@ pub enum Level {
 }
 
 impl Level {
+    fn from_index(i: usize) -> Level {
+        [Level::Light, Level::Mid, Level::Strong, Level::Frontier][i.min(3)]
+    }
+
     pub fn parse(s: &str) -> Option<Level> {
         match s.trim().to_ascii_lowercase().as_str() {
             "light" | "low" | "small" | "free" | "trivial" => Some(Level::Light),
@@ -110,9 +114,28 @@ pub struct ModelEntry {
     /// The effort levels this model offers, as its provider lists them (Codex's `model/list`,
     /// Zen's metadata). Empty: not known, so `effort_options` falls back to a guess by provider.
     pub efforts: Vec<String>,
+    /// Can read images. None: not known, so `sees_images` guesses by provider.
+    pub vision: Option<bool>,
+    /// Context window in tokens, from the provider's metadata. 0: not known.
+    pub context_tokens: u64,
+    /// A new level the last ranking gave this model, waiting for a second ranking that agrees
+    /// before it replaces `level` (audit 8.3).
+    pub pending_level: Option<Level>,
+    /// Recent ranking changes with their reasons, newest last.
+    pub rank_history: Vec<String>,
 }
 
 impl ModelEntry {
+    /// Whether an image attached to a prompt reaches this model. Claude does; Codex's `exec`
+    /// and the opencode CLI don't take images here; an API model does unless it says otherwise.
+    pub fn sees_images(&self) -> bool {
+        match self.provider.as_str() {
+            "claude" => true,
+            "codex" | "opencode" => self.vision.unwrap_or(false),
+            _ => self.vision.unwrap_or(true),
+        }
+    }
+
     /// The effort levels to offer for this model, lowest first.
     pub fn effort_options(&self) -> Vec<Effort> {
         let mut listed: Vec<Effort> = self.efforts.iter().filter_map(|e| Effort::parse(e)).collect();
@@ -144,6 +167,10 @@ impl Default for ModelEntry {
             level_note: String::new(),
             unlisted: false,
             efforts: vec![],
+            vision: None,
+            context_tokens: 0,
+            pending_level: None,
+            rank_history: vec![],
         }
     }
 }
@@ -238,6 +265,24 @@ pub struct Decision {
     /// This decision's id in the route log (`router_log`), for its outcome row.
     #[serde(default)]
     pub log_id: Option<String>,
+    /// How the pick was reached, step by step (audit 10.1).
+    #[serde(default)]
+    pub trace: Trace,
+}
+
+/// The steps behind a pick, kept as data. `why` stays the one-line summary.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Trace {
+    /// What the judge (or the fixed default) asked for, "level effort".
+    pub judged: Option<String>,
+    /// Set when tempering lowered the ask: the "level effort" it came down from.
+    pub eased_from: Option<String>,
+    /// Set when low confidence raised the level: the level it came up from.
+    pub raised_from: Option<String>,
+    /// Why the pick stayed on, or left, the session's model.
+    pub sticky: Option<String>,
+    /// Catalog models that were not candidates, each with the reason.
+    pub excluded: Vec<(String, String)>,
 }
 
 /// What the user asked for with `/alias`, `/level`, `/effort` and `/go` prefixes.
@@ -332,21 +377,79 @@ pub fn temper(level: Level, effort: Effort, axes: &Axes) -> (Level, Effort, bool
     (l, e, l != level || e != effort)
 }
 
+#[derive(Debug, Clone, Default)]
 pub struct ChooseOpts {
     pub prefer_free: bool,
     pub free_only: bool,
+    /// The prompt carries an image: models that can't see it come last (audit 1.4).
+    pub needs_vision: bool,
+    /// Rough tokens the model must hold (conversation plus prompt); 0 skips the check (5.5).
+    pub needs_tokens: u64,
+    /// Models that failed a moment ago: skipped unless nothing else can run (5.3).
+    pub cooling: Vec<String>,
+}
+
+/// Why a model is left out of `candidates`, if it is. The filters that only apply softly
+/// (cooldown, vision, context) are reported only when they matter, i.e. when others pass.
+fn skip_reason(m: &ModelEntry, ctx: &RouteContext, opts: &ChooseOpts) -> Option<&'static str> {
+    if !m.enabled {
+        return Some("turned off");
+    }
+    if !usable(m, ctx) {
+        return Some(if matches!(m.provider.as_str(), "codex" | "opencode") && !ctx.trusted { "folder not trusted" } else { "can't run now" });
+    }
+    if opts.free_only && !m.free {
+        return Some("not free");
+    }
+    None
+}
+
+/// Keeps `keep`-passing items, unless that leaves none: a soft preference never empties the list.
+fn soften<'a>(items: Vec<&'a ModelEntry>, keep: impl Fn(&ModelEntry) -> bool) -> Vec<&'a ModelEntry> {
+    let kept: Vec<&ModelEntry> = items.iter().copied().filter(|m| keep(m)).collect();
+    if kept.is_empty() { items } else { kept }
+}
+
+fn soft_filters<'a>(usable: Vec<&'a ModelEntry>, opts: &ChooseOpts) -> Vec<&'a ModelEntry> {
+    let usable = soften(usable, |m| !opts.cooling.contains(&m.id));
+    let usable = soften(usable, |m| !opts.needs_vision || m.sees_images());
+    soften(usable, |m| opts.needs_tokens == 0 || m.context_tokens == 0 || m.context_tokens >= opts.needs_tokens)
+}
+
+/// Every catalog model that isn't a candidate for `level`, with the reason (audit 10.1).
+pub fn exclusions(catalog: &[ModelEntry], level: Level, ctx: &RouteContext, opts: &ChooseOpts) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let mut passing: Vec<&ModelEntry> = vec![];
+    for m in catalog {
+        match skip_reason(m, ctx, opts) {
+            Some(why) => out.push((m.id.clone(), why.to_string())),
+            None => passing.push(m),
+        }
+    }
+    let kept = soft_filters(passing.clone(), opts);
+    for m in &passing {
+        if !kept.iter().any(|k| k.id == m.id) {
+            let why = if opts.cooling.contains(&m.id) {
+                "failed a moment ago"
+            } else if opts.needs_vision && !m.sees_images() {
+                "can't see images"
+            } else {
+                "context window too small"
+            };
+            out.push((m.id.clone(), why.to_string()));
+        } else if kept.iter().any(|k| k.level >= level) && m.level < level {
+            out.push((m.id.clone(), "below the level needed".to_string()));
+        }
+    }
+    out
 }
 
 /// Every usable model that reaches `level`, best pick first.
 /// Order: free first when preferred; then the lowest level that suffices (no frontier model
 /// for light work); then catalog order. If nothing reaches the level, the strongest models.
 pub fn candidates(catalog: &[ModelEntry], level: Level, ctx: &RouteContext, opts: &ChooseOpts) -> Vec<ModelEntry> {
-    let usable: Vec<&ModelEntry> = catalog
-        .iter()
-        .filter(|m| m.enabled)
-        .filter(|m| usable(m, ctx))
-        .filter(|m| !opts.free_only || m.free)
-        .collect();
+    let usable: Vec<&ModelEntry> = catalog.iter().filter(|m| skip_reason(m, ctx, opts).is_none()).collect();
+    let usable = soft_filters(usable, opts);
     let mut fit: Vec<(usize, &ModelEntry)> = usable.iter().copied().enumerate().filter(|(_, m)| m.level >= level).collect();
     if fit.is_empty() {
         let top = usable.iter().map(|m| m.level).max();
@@ -397,6 +500,7 @@ pub fn decide(
         questions: vec![],
         fallbacks: list.iter().skip(1).map(|m| m.id.clone()).collect(),
         log_id: None,
+        trace: Trace { excluded: exclusions(catalog, level, ctx, opts), ..Trace::default() },
     })
 }
 
@@ -415,13 +519,18 @@ struct JudgeOut {
     why: String,
     #[serde(default)]
     questions: Vec<String>,
+    #[serde(default)]
+    confidence: Option<f32>,
 }
 
+#[derive(Debug, Clone)]
 pub struct Judged {
     pub axes: Axes,
     pub level: Level,
     pub effort: Effort,
     pub why: String,
+    /// How sure the judge says it is, 0 to 1. None: it didn't say.
+    pub confidence: Option<f32>,
     pub questions: Vec<String>,
 }
 
@@ -453,6 +562,7 @@ fn judged_from(json: &str) -> Result<Judged, String> {
         level: level.unwrap_or(Level::Strong),
         effort: effort.unwrap_or(Effort::Medium),
         why: out.why.chars().take(200).collect(),
+        confidence: out.confidence.filter(|c| c.is_finite()).map(|c| c.clamp(0.0, 1.0)),
         questions: out.questions.into_iter().filter(|q| !q.trim().is_empty()).take(4).map(|q| q.chars().take(200).collect()).collect(),
     })
 }
@@ -650,6 +760,13 @@ pub fn history(entries: &[crate::store::Entry], max_msgs: usize, per_msg: usize,
             Entry::Assistant { text, .. } if !text.trim().is_empty() => {
                 out.push(HistLine { role: "assistant", text: clip_chars(text, per_msg), model: None, effort: None });
             }
+            // The judge asked questions instead of running: the request is asked again with the
+            // answers in it, so the unanswered copy is dropped rather than shown twice (audit 1.2).
+            Entry::Clarify { .. } => {
+                if let Some(i) = open_user.take() {
+                    out.remove(i);
+                }
+            }
             _ => {}
         }
     }
@@ -700,6 +817,47 @@ pub fn keep_previous(judged: Level, prev: &ModelEntry, ctx: &RouteContext, toler
     prev.enabled && usable(prev, ctx) && judged <= prev.level && (prev.level as i32 - judged as i32) <= tolerance
 }
 
+/// Claude's prompt cache lives about five minutes: after a longer pause a switch costs no more
+/// than staying (audit 1.17).
+pub const CACHE_WARM_SECS: i64 = 300;
+
+/// What routing knows about the conversation when it decides whether to stay on a model.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StickyCtx {
+    pub tokens: u64,
+    /// Seconds since the session's last prompt. None: no earlier prompt.
+    pub idle_secs: Option<i64>,
+    pub prefer_free: bool,
+}
+
+/// Seconds since the last user prompt before the one being routed.
+pub fn idle_secs(entries: &[crate::store::Entry], now: i64) -> Option<i64> {
+    entries.iter().rev().find_map(|e| match e {
+        crate::store::Entry::User { ts, .. } if *ts > 0 => Some((now - ts).max(0)),
+        _ => None,
+    })
+}
+
+/// Whether to stay on the session's model, with the reason either way (it goes in the trace).
+/// Staying saves the new model re-reading the conversation, which is only worth anything while
+/// the cache is warm and the model isn't free: after a pause, or on a free model, there is
+/// nothing to save, and `prefer_free` should not be overridden for a paid model.
+pub fn sticky_decision(judged: Level, last: Option<&str>, catalog: &[ModelEntry], ctx: &RouteContext, s: &StickyCtx) -> (Option<String>, String) {
+    let Some(prev) = last.and_then(|l| catalog.iter().find(|m| m.id == l)) else {
+        return (None, "no earlier model to stay on".into());
+    };
+    let cold = s.idle_secs.is_some_and(|i| i > CACHE_WARM_SECS);
+    if cold && s.prefer_free && !prev.free {
+        return (None, format!("left {}: cache is cold and free models are preferred", prev.alias));
+    }
+    let tolerance = if cold || prev.free { 0 } else { stick_tolerance(s.tokens) };
+    if keep_previous(judged, prev, ctx, tolerance) {
+        (Some(prev.id.clone()), format!("stayed on {} (room for {} level(s) lighter)", prev.alias, tolerance))
+    } else {
+        (None, format!("left {}: it can't take a {} request within {} level(s)", prev.alias, judged.as_str(), tolerance))
+    }
+}
+
 /// The previous model's id when routing should stay on it, given the conversation's size.
 pub fn sticky_pick(judged: Level, last: Option<&str>, catalog: &[ModelEntry], ctx: &RouteContext, tokens: u64) -> Option<String> {
     let prev = catalog.iter().find(|m| Some(m.id.as_str()) == last)?;
@@ -710,12 +868,39 @@ const STAY_NOTE: &str = "Switching models makes the new model re-read the whole 
 
 /// Wraps the user's prompt for the judge, with learned examples and recent conversation.
 pub fn judge_input(system: &str, examples: &[String], prompt: &str, history: &[HistLine], current: Option<&str>) -> String {
+    judge_system(system) + &judge_user(examples, prompt, history, current)
+}
+
+/// What the judge must always return, appended to the user's judge prompt whatever it says
+/// (audit 1.25): a judge.md edited under an older schema still gets the current output shape.
+pub const JUDGE_CORE: &str = r#"Output format (always applies; it replaces any earlier description of the reply):
+Reply with one JSON object and nothing else:
+{"axes":{"scope":0.0,"reasoning":0.0,"ambiguity":0.0,"risk":0.0,"context":0.0,"verify":0.0},"level":"strong","effort":"medium","confidence":0.8,"why":"one short sentence","questions":[]}
+"confidence" is how sure you are of level and effort, 0 to 1. Give less than 0.5 when the request could fairly be read two ways, or you can't tell how large the work is."#;
+
+/// The judge's standing instructions: the user's prompt plus the fixed output format. This is
+/// the system slot of the call, so it stays the same across prompts.
+pub fn judge_system(house: &str) -> String {
+    format!("{}\n\n{JUDGE_CORE}\n", house.trim_end())
+}
+
+/// Level a low-confidence judgment is raised to: the work may be bigger than it looks, and a
+/// too-small model fails where a bigger one doesn't. Returns the level and whether it moved.
+pub fn apply_confidence(level: Level, confidence: Option<f32>) -> (Level, bool) {
+    match confidence {
+        Some(c) if c < 0.5 && level < Level::Frontier => (Level::from_index(level as usize + 1), true),
+        _ => (level, false),
+    }
+}
+
+/// The per-prompt part of the judge call: learned examples, the recent conversation and the request.
+pub fn judge_user(examples: &[String], prompt: &str, history: &[HistLine], current: Option<&str>) -> String {
     // Everything the user typed goes to the judge model, so secrets are removed from it first (9.1).
     let history: Vec<HistLine> = history
         .iter()
         .map(|l| HistLine { role: l.role, text: crate::redact::redact(&l.text), model: l.model.clone(), effort: l.effort.clone() })
         .collect();
-    let mut s = String::from(system);
+    let mut s = String::new();
     if !examples.is_empty() {
         s.push_str("\nLearned from the user's own overrides:\n");
         for ex in examples {
@@ -965,6 +1150,259 @@ pub fn judged_with_attachments(judged: &str, notes: &[String]) -> String {
     }
 }
 
+/// Whether a model passes the soft filters of `candidates`: not cooling, can see the prompt's
+/// image, and has room for it. A model the router would stay on has to pass them too.
+pub fn fits_request(m: &ModelEntry, opts: &ChooseOpts) -> bool {
+    !opts.cooling.contains(&m.id)
+        && (!opts.needs_vision || m.sees_images())
+        && (opts.needs_tokens == 0 || m.context_tokens == 0 || m.context_tokens >= opts.needs_tokens)
+}
+
+/// Whether a runner error moves the turn to the next model. Only before the model has done any
+/// work: after that, trying elsewhere could repeat edits that already happened.
+pub fn falls_back_after_error(work_started: bool, models_left: usize) -> bool {
+    !work_started && models_left > 0
+}
+
+/// Models that failed a moment ago, skipped for a while so the next turn doesn't open on the
+/// same failure (audit 5.3).
+#[derive(Default)]
+pub struct Cooldowns {
+    until: std::collections::HashMap<String, i64>,
+}
+
+/// How long a failed model is skipped, in seconds.
+pub const COOLDOWN_SECS: i64 = 120;
+
+impl Cooldowns {
+    pub fn park(&mut self, id: &str, now: i64) {
+        self.until.insert(id.to_string(), now + COOLDOWN_SECS);
+    }
+
+    /// Ids still cooling at `now`. Expired ones are forgotten.
+    pub fn active(&mut self, now: i64) -> Vec<String> {
+        self.until.retain(|_, t| *t > now);
+        self.until.keys().cloned().collect()
+    }
+}
+
+/// A judgment kept for a repeat of the same request, so a re-send after a Clarify, a
+/// regenerate or `/go` doesn't pay for the judge twice (audit 6.2).
+#[derive(Default)]
+pub struct JudgeCache {
+    items: Vec<(String, i64, Judged, String)>,
+}
+
+const CACHE_TTL_SECS: i64 = 1800;
+const CACHE_MAX: usize = 32;
+
+/// The key for a cache entry: the request, the last turns the judge saw, and the model the
+/// session is on (the judge is told it, so it can change the answer).
+pub fn judge_cache_key(prompt: &str, history: &[HistLine], session_model: Option<&str>) -> String {
+    let tail: Vec<String> = history.iter().rev().take(4).map(|l| format!("{}:{}", l.role, l.text)).collect();
+    crate::router_log::prompt_hash(&format!("{prompt}\u{1}{}\u{1}{}", tail.join("\u{2}"), session_model.unwrap_or("")))
+}
+
+impl JudgeCache {
+    pub fn get(&mut self, key: &str, now: i64) -> Option<(Judged, String)> {
+        self.items.retain(|(_, t, _, _)| now - t < CACHE_TTL_SECS);
+        self.items.iter().find(|(k, ..)| k == key).map(|(_, _, j, by)| (j.clone(), by.clone()))
+    }
+
+    pub fn put(&mut self, key: String, now: i64, j: Judged, judged_by: String) {
+        self.items.retain(|(k, ..)| *k != key);
+        self.items.push((key, now, j, judged_by));
+        if self.items.len() > CACHE_MAX {
+            self.items.remove(0);
+        }
+    }
+}
+
+/// The rough size of a prompt plus the conversation behind it, in tokens, for the context-window
+/// check (audit 5.5): four characters a token, with room for the reply.
+pub fn needed_tokens(conversation: u64, prompt_chars: usize, attached_chars: usize) -> u64 {
+    conversation + ((prompt_chars + attached_chars) / 4) as u64 + 4_000
+}
+
+/// Whether any attachment note is an image (see `attachment_line`).
+pub fn notes_have_images(notes: &[String]) -> bool {
+    notes.iter().any(|n| n.ends_with("(image)]"))
+}
+
+#[cfg(test)]
+mod tier2_tests {
+    use super::*;
+    use crate::store::Entry;
+
+    fn ctx() -> RouteContext {
+        RouteContext { trusted: true, opencode_available: true, claude_available: true, codex_available: false, api_ready: vec![] }
+    }
+
+    fn entry(id: &str, provider: &str, level: Level, free: bool) -> ModelEntry {
+        ModelEntry { id: id.into(), alias: id.into(), provider: provider.into(), level, free, ..ModelEntry::default() }
+    }
+
+    #[test]
+    fn an_image_prompt_goes_to_a_model_that_can_see_it() {
+        let cat = vec![entry("opencode/free", "opencode", Level::Strong, true), entry("sonnet", "claude", Level::Strong, false)];
+        let text_only = candidates(&cat, Level::Strong, &ctx(), &ChooseOpts { prefer_free: true, ..ChooseOpts::default() });
+        assert_eq!(text_only[0].id, "opencode/free");
+        let with_image = candidates(&cat, Level::Strong, &ctx(), &ChooseOpts { prefer_free: true, needs_vision: true, ..ChooseOpts::default() });
+        assert_eq!(with_image[0].id, "sonnet", "the free model can't see the image");
+        // Nothing can see it: the prompt still runs somewhere (the turn warns the image is left out).
+        let blind = vec![entry("opencode/free", "opencode", Level::Strong, true)];
+        let c = candidates(&blind, Level::Strong, &ctx(), &ChooseOpts { needs_vision: true, ..ChooseOpts::default() });
+        assert_eq!(c.len(), 1);
+        let seeing = ModelEntry { vision: Some(true), ..entry("opencode/v", "opencode", Level::Strong, true) };
+        assert!(seeing.sees_images());
+    }
+
+    #[test]
+    fn image_notes_are_recognised() {
+        assert!(notes_have_images(&[attachment_line("a.png", None, 10)]));
+        assert!(!notes_have_images(&[attachment_line("a.rs", Some("x"), 10)]));
+    }
+
+    #[test]
+    fn a_model_that_just_failed_is_skipped_until_the_cooldown_ends() {
+        let mut c = Cooldowns::default();
+        c.park("sonnet", 1000);
+        assert_eq!(c.active(1000 + COOLDOWN_SECS - 1), vec!["sonnet".to_string()]);
+        assert!(c.active(1000 + COOLDOWN_SECS).is_empty());
+        let cat = vec![entry("opencode/a", "opencode", Level::Strong, false), entry("sonnet", "claude", Level::Strong, false)];
+        let opts = ChooseOpts { cooling: vec!["opencode/a".into()], ..ChooseOpts::default() };
+        assert_eq!(candidates(&cat, Level::Strong, &ctx(), &opts)[0].id, "sonnet");
+        let only = vec![cat[0].clone()];
+        assert_eq!(candidates(&only, Level::Strong, &ctx(), &opts).len(), 1, "a cooling model still runs when it's the only one");
+    }
+
+    #[test]
+    fn a_model_with_too_small_a_window_is_skipped() {
+        let small = ModelEntry { context_tokens: 128_000, ..entry("opencode/small", "opencode", Level::Strong, true) };
+        let big = ModelEntry { context_tokens: 1_000_000, ..entry("opencode/big", "opencode", Level::Strong, true) };
+        let unknown = entry("opencode/unknown", "opencode", Level::Strong, true);
+        let cat = vec![small, big, unknown];
+        let opts = ChooseOpts { needs_tokens: needed_tokens(150_000, 100, 0), ..ChooseOpts::default() };
+        let ids: Vec<String> = candidates(&cat, Level::Strong, &ctx(), &opts).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["opencode/big".to_string(), "opencode/unknown".to_string()], "unknown windows aren't excluded");
+        assert_eq!(needed_tokens(1000, 400, 400), 1000 + 200 + 4000);
+    }
+
+    #[test]
+    fn exclusions_say_why_each_model_was_left_out() {
+        let mut off = entry("opencode/off", "opencode", Level::Strong, true);
+        off.enabled = false;
+        let cat = vec![off, entry("opencode/low", "opencode", Level::Light, true), entry("sonnet", "claude", Level::Strong, false), entry("codex/default", "codex", Level::Frontier, false)];
+        let c = RouteContext { trusted: false, ..ctx() };
+        let why = |id: &str, ex: &[(String, String)]| ex.iter().find(|(i, _)| i == id).map(|(_, w)| w.clone());
+        let ex = exclusions(&cat, Level::Strong, &c, &ChooseOpts::default());
+        assert_eq!(why("opencode/off", &ex).as_deref(), Some("turned off"));
+        assert_eq!(why("opencode/low", &ex).as_deref(), Some("folder not trusted"));
+        assert_eq!(why("codex/default", &ex).as_deref(), Some("folder not trusted"));
+        assert_eq!(why("sonnet", &ex), None);
+        let ex = exclusions(&cat, Level::Strong, &ctx(), &ChooseOpts::default());
+        assert_eq!(why("opencode/low", &ex).as_deref(), Some("below the level needed"));
+    }
+
+    #[test]
+    fn low_confidence_raises_the_level_one_step() {
+        assert_eq!(apply_confidence(Level::Mid, Some(0.3)), (Level::Strong, true));
+        assert_eq!(apply_confidence(Level::Mid, Some(0.8)), (Level::Mid, false));
+        assert_eq!(apply_confidence(Level::Mid, None), (Level::Mid, false));
+        assert_eq!(apply_confidence(Level::Frontier, Some(0.1)), (Level::Frontier, false));
+        let j = parse_judge("{\"level\":\"mid\",\"effort\":\"low\",\"confidence\":0.3}").unwrap();
+        assert_eq!(j.confidence, Some(0.3));
+        assert_eq!(parse_judge("{\"level\":\"mid\",\"effort\":\"low\",\"confidence\":7}").unwrap().confidence, Some(1.0));
+        assert_eq!(parse_judge("{\"level\":\"mid\",\"effort\":\"low\"}").unwrap().confidence, None);
+    }
+
+    #[test]
+    fn the_output_format_is_always_added_to_an_edited_judge_prompt() {
+        let sys = judge_system("My own rules, from an old schema: reply {\"model\":\"opus\"}");
+        assert!(sys.starts_with("My own rules"));
+        assert!(sys.contains("\"confidence\""), "the current format reaches an edited prompt");
+        assert!(judge_input("X", &[], "do it", &[], None).contains(JUDGE_CORE));
+        let user = judge_user(&[], "do it", &[], None);
+        assert!(!user.contains("Output format"), "the per-prompt part holds no instructions");
+        assert!(user.contains("do it"));
+    }
+
+    #[test]
+    fn a_cold_cache_or_a_free_model_removes_the_reason_to_stay() {
+        let mut cat = vec![entry("sonnet", "claude", Level::Strong, false), entry("opencode/f", "opencode", Level::Strong, true)];
+        cat[0].alias = "sonnet".into();
+        let warm = StickyCtx { tokens: 50_000, idle_secs: Some(60), prefer_free: true };
+        let (pick, why) = sticky_decision(Level::Mid, Some("sonnet"), &cat, &ctx(), &warm);
+        assert_eq!(pick.as_deref(), Some("sonnet"), "{why}");
+        let cold = StickyCtx { idle_secs: Some(CACHE_WARM_SECS + 1), ..warm };
+        let (pick, why) = sticky_decision(Level::Mid, Some("sonnet"), &cat, &ctx(), &cold);
+        assert_eq!(pick, None, "{why}");
+        assert!(why.contains("cache is cold"));
+        let (pick, _) = sticky_decision(Level::Mid, Some("opencode/f"), &cat, &ctx(), &warm);
+        assert_eq!(pick, None, "a free model has no cache to protect: one level lighter switches");
+        let (pick, _) = sticky_decision(Level::Strong, Some("opencode/f"), &cat, &ctx(), &warm);
+        assert_eq!(pick.as_deref(), Some("opencode/f"), "the same level stays");
+        // Cold but not preferring free: staying at the same level is still fine.
+        let not_free = StickyCtx { prefer_free: false, ..cold };
+        assert_eq!(sticky_decision(Level::Strong, Some("sonnet"), &cat, &ctx(), &not_free).0.as_deref(), Some("sonnet"));
+        assert_eq!(sticky_decision(Level::Mid, Some("sonnet"), &cat, &ctx(), &not_free).0, None);
+    }
+
+    #[test]
+    fn idle_time_is_since_the_last_prompt() {
+        let e = vec![Entry::User { text: "a".into(), ts: 100 }, Entry::User { text: "b".into(), ts: 700 }];
+        assert_eq!(idle_secs(&e, 1000), Some(300));
+        assert_eq!(idle_secs(&[], 1000), None);
+        assert_eq!(idle_secs(&[Entry::User { text: "a".into(), ts: 0 }], 1000), None, "an unstamped prompt says nothing");
+    }
+
+    #[test]
+    fn the_same_request_reuses_the_judgment_until_the_chat_moves_on() {
+        let j = parse_judge("{\"level\":\"mid\",\"effort\":\"low\"}").unwrap();
+        let hist = vec![HistLine { role: "user", text: "earlier".into(), model: None, effort: None }];
+        let key = judge_cache_key("do it", &hist, Some("sonnet"));
+        assert_eq!(key, judge_cache_key("do it", &hist, Some("sonnet")));
+        assert_ne!(key, judge_cache_key("do it", &hist, Some("opus")), "another session model changes the answer");
+        assert_ne!(key, judge_cache_key("do it", &[], Some("sonnet")), "so does another conversation");
+        let mut c = JudgeCache::default();
+        assert!(c.get(&key, 0).is_none());
+        c.put(key.clone(), 0, j, "haiku".into());
+        assert_eq!(c.get(&key, 10).map(|(j, by)| (j.level, by)), Some((Level::Mid, "haiku".to_string())));
+        assert!(c.get(&key, CACHE_TTL_SECS).is_none(), "an old judgment is dropped");
+    }
+
+    #[test]
+    fn a_runner_error_falls_back_only_before_any_work() {
+        assert!(falls_back_after_error(false, 2));
+        assert!(!falls_back_after_error(false, 0), "nothing left to try");
+        assert!(!falls_back_after_error(true, 2), "work was done: a retry could repeat it");
+    }
+
+    #[test]
+    fn a_stuck_model_must_fit_the_request_to_be_stayed_on() {
+        let sonnet = entry("sonnet", "claude", Level::Strong, false);
+        let free = entry("opencode/f", "opencode", Level::Strong, true);
+        let plain = ChooseOpts::default();
+        assert!(fits_request(&sonnet, &plain) && fits_request(&free, &plain));
+        let img = ChooseOpts { needs_vision: true, ..plain.clone() };
+        assert!(fits_request(&sonnet, &img) && !fits_request(&free, &img));
+        let cooling = ChooseOpts { cooling: vec!["sonnet".into()], ..plain };
+        assert!(!fits_request(&sonnet, &cooling));
+    }
+
+    #[test]
+    fn a_clarify_drops_the_unanswered_copy_of_the_request() {
+        let e = vec![
+            Entry::User { text: "make it faster".into(), ts: 1 },
+            Entry::Clarify { questions: vec!["which screen?".into()], prompt: "make it faster".into() },
+            Entry::User { text: "make it faster\nwhich screen? → the list".into(), ts: 2 },
+        ];
+        let h = history(&e, 12, 400, 4000);
+        assert_eq!(h.len(), 2 - 1, "only the answered copy is left");
+        assert!(h[0].text.contains("the list"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1164,7 +1602,7 @@ mod tests {
         assert!(sticky_note("sonnet").contains("cached"));
     }
     fn opts() -> ChooseOpts {
-        ChooseOpts { prefer_free: true, free_only: false }
+        ChooseOpts { prefer_free: true, ..ChooseOpts::default() }
     }
 
     #[test]
@@ -1265,7 +1703,7 @@ mod tests {
 
     #[test]
     fn light_work_does_not_waste_a_big_model() {
-        let o = ChooseOpts { prefer_free: false, free_only: false };
+        let o = ChooseOpts { prefer_free: false, ..ChooseOpts::default() };
         let d = decide(Level::Light, Effort::Low, Axes::default(), "x".into(), Source::Judge, &default_catalog(), &ctx(), &o, None).unwrap();
         assert_eq!(d.alias, "hy4");
     }
