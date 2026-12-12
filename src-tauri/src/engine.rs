@@ -561,31 +561,8 @@ impl Engine {
     fn log_outcome(&self, session_id: &str, from: usize, clock: Instant, end: &str) {
         let Ok(s) = self.session(session_id) else { return };
         let new = &s.entries[from.min(s.entries.len())..];
-        let Some(id) = new.iter().rev().find_map(|e| match e {
-            Entry::Route { decision, .. } => decision.log_id.clone(),
-            _ => None,
-        }) else {
+        let Some(row) = crate::router_log::outcome_row(new, end, clock.elapsed().as_millis() as u64) else {
             return;
-        };
-        let routes = new.iter().filter(|e| matches!(e, Entry::Route { .. })).count() as u32;
-        let (mut input_tokens, mut output_tokens) = (0u64, 0u64);
-        for e in new {
-            if let Entry::TurnDone { input_tokens: i, output_tokens: o, .. } = e {
-                input_tokens += i;
-                output_tokens += o;
-            }
-        }
-        let row = crate::router_log::OutcomeRow {
-            id,
-            outcome: crate::router_log::Outcome {
-                end: end.into(),
-                tool_calls: new.iter().filter(|e| matches!(e, Entry::ToolUse { .. })).count() as u32,
-                tool_errors: new.iter().filter(|e| matches!(e, Entry::ToolResult { is_error: true, .. })).count() as u32,
-                fallbacks_used: routes.saturating_sub(1),
-                elapsed_ms: clock.elapsed().as_millis() as u64,
-                input_tokens,
-                output_tokens,
-            },
         };
         if let Ok(line) = serde_json::to_string(&row) {
             let _ = crate::router_log::append(&crate::router_log::log_path(), &line);
@@ -814,16 +791,18 @@ impl Engine {
     /// Decides model and effort for a prompt. Never fails: without a judgment it takes a fixed pick.
     /// Returns the decision, the prompt with overrides stripped, and whether `/go` was given.
     pub async fn route(&self, raw_prompt: &str, mode: &str) -> (Decision, String, bool) {
-        self.route_for(raw_prompt, mode, None, None, None).await
+        self.route_for(raw_prompt, mode, 0, None, None, None).await
     }
 
-    /// `route` for a session. `pin` is a model picked in the picker and `effort_pin` its effort
+    /// `route` for a session. `attached` is how many files came with the prompt (for the route log).
+    /// `pin` is a model picked in the picker and `effort_pin` its effort
     /// picker; a `/model` or `/effort` in the prompt wins over them. The effort is always one the
     /// chosen model supports.
     pub async fn route_for(
         &self,
         raw_prompt: &str,
         mode: &str,
+        attached: usize,
         pin: Option<&str>,
         effort_pin: Option<Effort>,
         session: Option<&crate::store::Session>,
@@ -973,32 +952,32 @@ impl Engine {
         d.elapsed_ms = started.elapsed().as_millis() as u64;
         // The route log: observation only. A failed write never stops a turn.
         if let (true, Some(s)) = (cfg.router.enabled, session) {
+            use crate::router_log as log;
             let id = uuid::Uuid::new_v4().to_string();
-            let row = crate::router_log::DecisionRow {
-                id: id.clone(),
-                session: s.id.clone(),
-                ts: now(),
-                prompt_hash: crate::router_log::prompt_hash(&prompt),
-                prompt_chars: prompt.chars().count(),
-                history_msgs: history.len(),
-                attached: 0,
-                mode: mode.to_string(),
-                judged: d.judged_by.is_some(),
-                judge_model: d.judged_by.clone(),
-                judge_error: d.judge_error.clone(),
-                judge_ms,
-                judged_level: judged_pick.0.as_str().to_string(),
-                judged_effort: judged_pick.1.as_str().to_string(),
-                level: d.level.as_str().to_string(),
-                effort: d.effort.as_str().to_string(),
-                model: d.model.clone(),
-                source: format!("{:?}", d.source).to_lowercase(),
-                sticky: sticky.is_some(),
-                fallbacks: d.fallbacks.clone(),
-                prompt_version: crate::router_log::prompt_hash(&Self::judge_prompt()),
-            };
+            let row = log::decision_row(
+                &d,
+                log::DecisionInputs {
+                    id: id.clone(),
+                    session: &s.id,
+                    ts: now(),
+                    prompt: &prompt,
+                    history_msgs: history.len(),
+                    attached,
+                    mode,
+                    judge_ms,
+                    judged_pick,
+                    sticky: sticky.is_some(),
+                    prompt_version: log::prompt_hash(&Self::judge_prompt()),
+                },
+            );
             if let Ok(line) = serde_json::to_string(&row) {
-                let _ = crate::router_log::append(&crate::router_log::log_path(), &line);
+                let _ = log::append(&log::log_path(), &line);
+            }
+            // The prompt after a routed turn says how that turn went (see `router_log::is_correction`).
+            if let Some(prev) = before.and_then(log::last_log_id) {
+                if let Ok(line) = serde_json::to_string(&log::followup_row(&prev, &prompt)) {
+                    let _ = log::append(&log::log_path(), &line);
+                }
             }
             d.log_id = Some(id);
         }
@@ -1222,7 +1201,7 @@ impl Engine {
         let turn_started = std::time::SystemTime::now();
         let turn_clock = Instant::now();
         let entries_before = self.session(&session_id).map(|s| s.entries.len()).unwrap_or(0);
-        let result = self.clone().turn(&session_id, &raw_prompt, &attached_text, &mode, first_turn, &opts, &cancelled).await;
+        let result = self.clone().turn(&session_id, &raw_prompt, &attached_text, &mode, attached_names.len(), first_turn, &opts, &cancelled).await;
         let failed = result.is_err();
         if let Err(e) = result {
             self.notice(&session_id, "err", e.to_string());
@@ -1266,6 +1245,7 @@ impl Engine {
         raw_prompt: &str,
         attached: &str,
         mode: &str,
+        attached_files: usize,
         first_turn: bool,
         opts: &SendOpts,
         cancelled: &Arc<AtomicBool>,
@@ -1275,7 +1255,7 @@ impl Engine {
         // The judge can take seconds; a stop during it ends the turn at once (dropping the
         // judge's run kills it).
         let snapshot = self.session(session_id).ok();
-        let routed = self.route_for(raw_prompt, mode, opts.pin.as_deref(), opts.effort, snapshot.as_ref());
+        let routed = self.route_for(raw_prompt, mode, attached_files, opts.pin.as_deref(), opts.effort, snapshot.as_ref());
         tokio::pin!(routed);
         let (decision, mut prompt, go) = loop {
             tokio::select! {

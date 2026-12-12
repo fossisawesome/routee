@@ -1,10 +1,13 @@
-//! The route log: one row per routing decision, and one outcome row per turn, in
-//! `~/.routee/router/decisions.jsonl`. Observation only: nothing here changes a routing choice.
+//! The route log: one row per routing decision, one outcome row per turn, and one followup row per
+//! prompt that came after a routed turn, in `~/.routee/router/decisions.jsonl`. Observation only:
+//! nothing here changes a routing choice.
 //!
-//! Rows are appended. An outcome row carries the id of the decision it belongs to; `merge` joins
-//! them. The file rotates when it passes `ROTATE_BYTES`, and the newest `KEEP_FILES` are kept.
-//! Prompts are never stored, only their hash and length.
+//! Rows are appended. An outcome or followup row carries the id of the decision it belongs to;
+//! `merge` joins them. The file rotates when it passes `ROTATE_BYTES`, and the newest `KEEP_FILES`
+//! are kept. Prompts are never stored, only their hash and length.
 
+use crate::router::{Decision, Effort, Level};
+use crate::store::Entry;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -55,6 +58,50 @@ pub struct DecisionRow {
     pub prompt_version: String,
 }
 
+/// What the engine knows about a decision that the `Decision` itself doesn't carry.
+pub struct DecisionInputs<'a> {
+    pub id: String,
+    pub session: &'a str,
+    pub ts: i64,
+    /// The prompt as routed (overrides stripped). Only its hash and length are kept.
+    pub prompt: &'a str,
+    pub history_msgs: usize,
+    pub attached: usize,
+    pub mode: &'a str,
+    pub judge_ms: u64,
+    /// The level and effort the judge picked, before tempering.
+    pub judged_pick: (Level, Effort),
+    pub sticky: bool,
+    pub prompt_version: String,
+}
+
+/// Builds the decision row from the routed decision and what the engine saw getting there.
+pub fn decision_row(d: &Decision, i: DecisionInputs) -> DecisionRow {
+    DecisionRow {
+        id: i.id,
+        session: i.session.into(),
+        ts: i.ts,
+        prompt_hash: prompt_hash(i.prompt),
+        prompt_chars: i.prompt.chars().count(),
+        history_msgs: i.history_msgs,
+        attached: i.attached,
+        mode: i.mode.into(),
+        judged: d.judged_by.is_some(),
+        judge_model: d.judged_by.clone(),
+        judge_error: d.judge_error.clone(),
+        judge_ms: i.judge_ms,
+        judged_level: i.judged_pick.0.as_str().into(),
+        judged_effort: i.judged_pick.1.as_str().into(),
+        level: d.level.as_str().into(),
+        effort: d.effort.as_str().into(),
+        model: d.model.clone(),
+        source: format!("{:?}", d.source).to_lowercase(),
+        sticky: i.sticky,
+        fallbacks: d.fallbacks.clone(),
+        prompt_version: i.prompt_version,
+    }
+}
+
 /// How a turn ended, written after it does.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Outcome {
@@ -73,6 +120,78 @@ pub struct Outcome {
 pub struct OutcomeRow {
     pub id: String,
     pub outcome: Outcome,
+}
+
+/// The id of the last decision in `entries` that has one (the route the turn ended on).
+pub fn last_log_id(entries: &[Entry]) -> Option<String> {
+    entries.iter().rev().find_map(|e| match e {
+        Entry::Route { decision, .. } => decision.log_id.clone(),
+        _ => None,
+    })
+}
+
+/// The outcome row for the turn whose new entries are `entries`. It belongs to the last route the
+/// turn took. A turn with no route (a clarifying question, say) has no row.
+pub fn outcome_row(entries: &[Entry], end: &str, elapsed_ms: u64) -> Option<OutcomeRow> {
+    let id = last_log_id(entries)?;
+    let routes = entries.iter().filter(|e| matches!(e, Entry::Route { .. })).count() as u32;
+    let (mut input_tokens, mut output_tokens) = (0u64, 0u64);
+    for e in entries {
+        if let Entry::TurnDone { input_tokens: i, output_tokens: o, .. } = e {
+            input_tokens += i;
+            output_tokens += o;
+        }
+    }
+    Some(OutcomeRow {
+        id,
+        outcome: Outcome {
+            end: end.into(),
+            tool_calls: entries.iter().filter(|e| matches!(e, Entry::ToolUse { .. })).count() as u32,
+            tool_errors: entries.iter().filter(|e| matches!(e, Entry::ToolResult { is_error: true, .. })).count() as u32,
+            fallbacks_used: routes.saturating_sub(1),
+            elapsed_ms,
+            input_tokens,
+            output_tokens,
+        },
+    })
+}
+
+/// Whether a prompt opens by pushing back on the last answer ("no, that's wrong", "undo that").
+/// A rough cue, not a judgment: it counts how often a routed answer got a correction next.
+pub fn is_correction(prompt: &str) -> bool {
+    let t = prompt.trim().to_lowercase();
+    if NOT_CORRECTIONS.iter().any(|p| starts_with_word(&t, p)) {
+        return false;
+    }
+    CORRECTION_CUES.iter().any(|p| starts_with_word(&t, p))
+}
+
+const CORRECTION_CUES: &[&str] = &[
+    "no", "nope", "wrong", "undo", "revert", "try again", "not that", "not what", "that's not", "that is not", "that's wrong",
+    "that is wrong", "that didn't", "that did not", "that doesn't", "that does not", "that broke", "you broke", "still broken", "still wrong",
+];
+const NOT_CORRECTIONS: &[&str] = &["no problem", "no need", "no worries", "no rush", "no thanks", "no, thanks"];
+
+/// `t` starts with the word `p`: followed by a space, punctuation or the end, not by more letters.
+fn starts_with_word(t: &str, p: &str) -> bool {
+    t.strip_prefix(p).is_some_and(|rest| !rest.chars().next().is_some_and(|c| c.is_alphanumeric()))
+}
+
+/// What the next prompt said about a routed turn: `{"id": <decision>, "followup": {"corrected": bool}}`.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Followup {
+    pub corrected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct FollowupRow {
+    pub id: String,
+    pub followup: Followup,
+}
+
+/// The followup row for the prompt that came after the turn routed as `prev_id`.
+pub fn followup_row(prev_id: &str, prompt: &str) -> FollowupRow {
+    FollowupRow { id: prev_id.into(), followup: Followup { corrected: is_correction(prompt) } }
 }
 
 /// Appends one line to `path`, rotating first when the file is too big.
@@ -111,26 +230,38 @@ fn rotate(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Joins outcome rows to their decision rows by id. Input is the raw lines, decisions and outcomes
-/// mixed in any order. Outcomes with no decision are dropped, and a decision with several outcomes
-/// keeps the last one. Lines that don't parse are skipped.
-pub fn merge<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(serde_json::Value, Option<serde_json::Value>)> {
+/// One decision with the rows that were written about it afterwards.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Joined {
+    pub decision: serde_json::Value,
+    pub outcome: Option<serde_json::Value>,
+    pub followup: Option<serde_json::Value>,
+}
+
+/// Joins outcome and followup rows to their decision rows by id. Input is the raw lines, in any
+/// order. Rows that point at no decision are dropped, and a decision with several outcomes (or
+/// followups) keeps the last one. Lines that don't parse are skipped.
+pub fn merge<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Joined> {
     let mut decisions: Vec<(String, serde_json::Value)> = vec![];
     let mut outcomes: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mut followups: BTreeMap<String, serde_json::Value> = BTreeMap::new();
     for line in lines {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let Some(id) = v.get("id").and_then(|i| i.as_str()).map(String::from) else { continue };
         if let Some(o) = v.get("outcome") {
             outcomes.insert(id, o.clone());
+        } else if let Some(f) = v.get("followup") {
+            followups.insert(id, f.clone());
         } else {
             decisions.push((id, v));
         }
     }
     decisions
         .into_iter()
-        .map(|(id, d)| {
-            let o = outcomes.get(&id).cloned();
-            (d, o)
+        .map(|(id, decision)| Joined {
+            outcome: outcomes.get(&id).cloned(),
+            followup: followups.get(&id).cloned(),
+            decision,
         })
         .collect()
 }
@@ -138,6 +269,40 @@ pub fn merge<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(serde_json::Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Entry;
+
+    fn decision_value(log_id: Option<&str>) -> Decision {
+        serde_json::from_value(serde_json::json!({
+            "axes": {},
+            "level": "strong",
+            "effort": "medium",
+            "model": "sonnet",
+            "alias": "sonnet",
+            "provider": "claude",
+            "free": false,
+            "why": "test",
+            "source": "judge",
+            "elapsed_ms": 5,
+            "log_id": log_id,
+        }))
+        .unwrap()
+    }
+
+    fn route(log_id: Option<&str>) -> Entry {
+        Entry::Route { decision: decision_value(log_id), account: None }
+    }
+
+    fn tool_use() -> Entry {
+        Entry::ToolUse { id: "t".into(), name: "Read".into(), input: serde_json::Value::Null, subagent: false }
+    }
+
+    fn tool_result(is_error: bool) -> Entry {
+        Entry::ToolResult { tool_use_id: "t".into(), content: String::new(), is_error }
+    }
+
+    fn turn_done(input: u64, output: u64) -> Entry {
+        Entry::TurnDone { cost_usd: 0.0, input_tokens: input, output_tokens: output, account: None }
+    }
 
     fn decision(id: &str) -> DecisionRow {
         DecisionRow {
@@ -190,6 +355,49 @@ mod tests {
         assert!(!v.to_string().contains("fix the parser"), "the prompt text must not be logged");
     }
 
+    fn inputs<'a>(prompt: &'a str, attached: usize) -> DecisionInputs<'a> {
+        DecisionInputs {
+            id: "d1".into(),
+            session: "s1",
+            ts: 1_765_300_000,
+            prompt,
+            history_msgs: 4,
+            attached,
+            mode: "auto",
+            judge_ms: 700,
+            judged_pick: (Level::Frontier, Effort::Xhigh),
+            sticky: true,
+            prompt_version: "sha256:v".into(),
+        }
+    }
+
+    #[test]
+    fn decision_row_takes_the_attached_count_and_the_judged_and_routed_picks() {
+        let mut d = decision_value(None);
+        d.judged_by = Some("haiku".into());
+        d.fallbacks = vec!["sonnet".into()];
+        let row = decision_row(&d, inputs("fix the parser", 3));
+        assert_eq!(row.attached, 3);
+        assert_eq!((row.judged_level.as_str(), row.judged_effort.as_str()), ("frontier", "xhigh"));
+        assert_eq!((row.level.as_str(), row.effort.as_str()), ("strong", "medium"));
+        assert!(row.judged && row.sticky);
+        assert_eq!(row.judge_model.as_deref(), Some("haiku"));
+        assert_eq!(row.fallbacks, vec!["sonnet".to_string()]);
+        assert_eq!(row.prompt_hash, prompt_hash("fix the parser"));
+        assert_eq!(row.prompt_chars, 14);
+        assert_eq!(row.prompt_version, "sha256:v");
+        assert_eq!(row.source, "judge");
+    }
+
+    #[test]
+    fn decision_row_of_an_unjudged_route_says_so() {
+        let d = decision_value(None);
+        let row = decision_row(&d, inputs("hi", 0));
+        assert!(!row.judged);
+        assert!(row.judge_model.is_none());
+        assert_eq!(row.attached, 0);
+    }
+
     #[test]
     fn an_outcome_row_has_the_documented_fields() {
         let v = serde_json::to_value(outcome("d1")).unwrap();
@@ -197,6 +405,79 @@ mod tests {
         for key in ["end", "tool_calls", "tool_errors", "fallbacks_used", "elapsed_ms", "input_tokens", "output_tokens"] {
             assert!(v["outcome"].get(key).is_some(), "missing outcome.{key}");
         }
+    }
+
+    #[test]
+    fn outcome_row_counts_the_turn_and_points_at_its_last_route() {
+        let entries = vec![
+            route(Some("d1")),
+            tool_use(),
+            tool_result(false),
+            tool_use(),
+            tool_result(true),
+            turn_done(100, 20),
+            route(Some("d2")),
+            turn_done(50, 5),
+        ];
+        let row = outcome_row(&entries, "done", 1234).unwrap();
+        assert_eq!(row.id, "d2");
+        assert_eq!(row.outcome.tool_calls, 2);
+        assert_eq!(row.outcome.tool_errors, 1);
+        assert_eq!(row.outcome.fallbacks_used, 1, "two routes in one turn is one fallback");
+        assert_eq!((row.outcome.input_tokens, row.outcome.output_tokens), (150, 25));
+        assert_eq!((row.outcome.end.as_str(), row.outcome.elapsed_ms), ("done", 1234));
+    }
+
+    #[test]
+    fn outcome_row_skips_routes_that_have_no_log_id_and_turns_with_no_route() {
+        let entries = vec![route(Some("d1")), route(None), tool_use()];
+        assert_eq!(outcome_row(&entries, "stopped", 1).unwrap().id, "d1");
+        assert!(outcome_row(&[Entry::Notice { level: "dim".into(), text: "hi".into() }], "done", 1).is_none());
+        assert!(outcome_row(&[route(None)], "done", 1).is_none(), "an unlogged route has nothing to join to");
+    }
+
+    #[test]
+    fn last_log_id_is_the_newest_logged_route() {
+        assert_eq!(last_log_id(&[route(Some("a")), route(Some("b")), route(None)]).as_deref(), Some("b"));
+        assert_eq!(last_log_id(&[]), None);
+    }
+
+    #[test]
+    fn corrections_are_pushback_at_the_start_of_a_prompt() {
+        for p in [
+            "no, that's wrong",
+            "Nope, use the other file",
+            "undo that",
+            "that broke the build",
+            "Try again with the parser",
+            "not that file, the other one",
+            "still broken after your change",
+        ] {
+            assert!(is_correction(p), "should read as a correction: {p}");
+        }
+    }
+
+    #[test]
+    fn ordinary_follow_ups_are_not_corrections() {
+        for p in [
+            "add a test for the parser",
+            "no problem, thanks",
+            "no need to change the docs",
+            "notes on the parser please",
+            "now also add docs",
+            "can you explain why that works",
+            "",
+        ] {
+            assert!(!is_correction(p), "should not read as a correction: {p}");
+        }
+    }
+
+    #[test]
+    fn followup_row_is_keyed_to_the_decision_it_follows() {
+        let v = serde_json::to_value(followup_row("d1", "no, that's wrong")).unwrap();
+        assert_eq!(v, serde_json::json!({"id": "d1", "followup": {"corrected": true}}));
+        let v = serde_json::to_value(followup_row("d1", "now add docs")).unwrap();
+        assert_eq!(v["followup"]["corrected"], false);
     }
 
     #[test]
@@ -245,10 +526,10 @@ mod tests {
         let lines = [d1.as_str(), o1.as_str(), d2.as_str(), orphan.as_str(), "not json", "{\"no\":\"id\"}"];
         let merged = merge(lines.into_iter());
         assert_eq!(merged.len(), 2, "orphan outcomes and bad lines are dropped");
-        assert_eq!(merged[0].0["id"], "d1");
-        assert_eq!(merged[0].1.as_ref().unwrap()["end"], "done");
-        assert_eq!(merged[1].0["id"], "d2");
-        assert!(merged[1].1.is_none(), "a decision with no outcome yet has none");
+        assert_eq!(merged[0].decision["id"], "d1");
+        assert_eq!(merged[0].outcome.as_ref().unwrap()["end"], "done");
+        assert_eq!(merged[1].decision["id"], "d2");
+        assert!(merged[1].outcome.is_none(), "a decision with no outcome yet has none");
     }
 
     #[test]
@@ -259,7 +540,21 @@ mod tests {
         second.outcome.end = "error".into();
         let second = serde_json::to_string(&second).unwrap();
         let merged = merge([d.as_str(), first.as_str(), second.as_str()].into_iter());
-        assert_eq!(merged[0].1.as_ref().unwrap()["end"], "error");
+        assert_eq!(merged[0].outcome.as_ref().unwrap()["end"], "error");
+    }
+
+    #[test]
+    fn merge_joins_followups_and_never_counts_them_as_decisions() {
+        let d = serde_json::to_string(&decision("d1")).unwrap();
+        let f = serde_json::to_string(&followup_row("d1", "no, that's wrong")).unwrap();
+        let o = serde_json::to_string(&outcome("d1")).unwrap();
+        let orphan = serde_json::to_string(&followup_row("gone", "no")).unwrap();
+        let merged = merge([d.as_str(), f.as_str(), orphan.as_str(), o.as_str()].into_iter());
+        assert_eq!(merged.len(), 1, "followups without a decision are dropped");
+        assert_eq!(merged[0].decision["id"], "d1");
+        assert!(merged[0].decision.get("followup").is_none());
+        assert_eq!(merged[0].followup.as_ref().unwrap()["corrected"], true);
+        assert_eq!(merged[0].outcome.as_ref().unwrap()["end"], "done");
     }
 
     /// The golden set is checked in, so its shape is checked here: ids unique, bands use real level
