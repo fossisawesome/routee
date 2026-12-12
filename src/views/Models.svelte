@@ -17,6 +17,7 @@
   import Empty from "../components/Empty.svelte";
   import Field from "../components/Field.svelte";
   import Meter from "../components/Meter.svelte";
+  import Select from "../components/Select.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import Catalog from "../components/settings/Catalog.svelte";
   import Toggle from "../components/Toggle.svelte";
@@ -140,12 +141,11 @@
         <Toggle label="Learn from overrides" get={(x) => x.router.learn_from_overrides} set={(x, v) => (x.router.learn_from_overrides = v)} hint="Your /picks become judge examples" />
         <div class="form">
           <label for="judge-model">Judge model</label>
-          <select id="judge-model" class="field" value={c.router.judge_model} onchange={(e) => { const v = e.currentTarget.value; store.saveConfig((x) => (x.router.judge_model = v)); }}>
-            {#each judgeOpts as m (m)}<option value={m}>{m}</option>{/each}
-          </select>
+          <Select id="judge-model" value={c.router.judge_model} onchange={(v) => store.saveConfig((x) => (x.router.judge_model = v))}
+            options={judgeOpts.map((m) => ({ value: m, label: m }))} />
           <Field id="judge-timeout" label="Timeout (ms)" get={(x) => x.router.judge_timeout_ms} save={(x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000))} type="number" width="120px" />
           <Field id="skip-short" label="Skip under (chars)" get={(x) => x.router.skip_short_chars} save={(x, v) => (x.router.skip_short_chars = Math.max(0, Number(v) || 0))} type="number" width="120px" />
-          <Field id="unclear" label="Ask at ambiguity ≥" get={(x) => x.router.unclear_threshold} save={(x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7)))} type="number" width="120px" />
+          <Field id="unclear" label="Ask at ambiguity ≥" get={(x) => x.router.unclear_threshold} save={(x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7)))} type="number" step={0.05} width="120px" />
         </div>
       </Card>
     </div>

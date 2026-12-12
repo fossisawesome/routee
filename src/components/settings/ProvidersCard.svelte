@@ -12,6 +12,7 @@
   import Empty from "../Empty.svelte";
   import Group from "../Group.svelte";
   import Switch from "../Switch.svelte";
+  import Select from "../Select.svelte";
 
   let { refresh }: { refresh: () => void } = $props();
 
@@ -83,9 +84,8 @@
   </div>
   <div class="hstack wrap">
     <input class="field" id="prov-id" placeholder="Id, e.g. groq" style:width="130px" aria-label="Provider id" bind:value={id} />
-    <select class="field" id="prov-kind" style:width="190px" aria-label="Kind" bind:value={kind}>
-      <option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option>
-    </select>
+    <Select id="prov-kind" width="190px" ariaLabel="Kind" value={kind} onchange={(v) => (kind = v)}
+      options={[{ value: "openai", label: "OpenAI-compatible" }, { value: "anthropic", label: "Anthropic" }]} />
     <input class="field" id="prov-url" placeholder="https://api.groq.com/openai/v1" style:width="260px" aria-label="Base URL" bind:value={url} />
     <input class="field" id="prov-env" placeholder="Key variable, e.g. GROQ_API_KEY" style:width="220px" aria-label="Key variable" bind:value={env} />
     <Button kind="primary" icon="plus" onclick={add}>Add provider</Button>

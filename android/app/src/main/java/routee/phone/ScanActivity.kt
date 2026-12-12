@@ -264,7 +264,12 @@ class ScanActivity : ComponentActivity(), PairActions {
                 PairStep.Failed("pairing failed", listOf("Something went wrong on the phone."), e.toString())
             }
             runOnUiThread {
-                if (result is PairStep.Done) LinkService.start(app)
+                if (result is PairStep.Done) {
+                    // The new PC is now the active one: let go of the old link.
+                    Phone.disconnect()
+                    Phone.forgetLists()
+                    LinkService.start(app)
+                }
                 if (result is PairStep.Failed && result.title == "routee refused the code") {
                     rejected = qr
                     rejectedWhy = "That code was already used or has expired. Make a new one in routee."

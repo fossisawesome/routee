@@ -4,7 +4,8 @@
 .form { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: var(--s-2) 14px; align-items: center; }
 .form > label { color: var(--dim); }
 .form > .field { justify-self: start; max-width: 100%; }
-.form > select.field { width: 100%; }
+.form > .sel { width: 100%; }
+.form > .num { justify-self: start; }
 .label.sub { margin: 10px 0 0; }
 .hstack.wrap { flex-wrap: wrap; }
 .scroll-x { overflow-x: auto; min-width: 0; }

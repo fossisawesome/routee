@@ -4,6 +4,7 @@ import App from "./App.svelte";
 import { api, onEvent as subscribe } from "./api";
 import ContextMenu from "./components/ContextMenu.svelte";
 import TitleBar from "./components/TitleBar.svelte";
+import Tooltip from "./components/Tooltip.svelte";
 import Toasts from "./components/Toasts.svelte";
 import Layers from "./Layers.svelte";
 import { layer } from "./modal";
@@ -24,6 +25,7 @@ installNative(import.meta.env.DEV);
 const bar = mount(TitleBar, { target: document.body }) as unknown as { watch(): Promise<void> };
 mount(ContextMenu, { target: document.body });
 mount(Toasts, { target: document.body });
+mount(Tooltip, { target: document.body });
 
 const session = new SessionView(
   (to) => (to === "design" ? show("design") : showSettings(to)),

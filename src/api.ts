@@ -1,6 +1,17 @@
 // Typed wrappers around the Rust commands and the event stream.
+import type { DirEntry } from "./pathpick";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+/** A folder as routee's file picker sees it (src-tauri/src/browse.rs). */
+export interface DirListing {
+  path: string;
+  parent: string | null;
+  entries: DirEntry[];
+  /** The folder had more than the picker lists. */
+  truncated: boolean;
+  roots: { name: string; path: string }[];
+}
 
 export type Level = "light" | "mid" | "strong" | "frontier";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -142,6 +153,7 @@ export interface Account {
   plan: string;
   enabled: boolean;
   token_budget_5h: number;
+  token_budget_week: number;
 }
 
 export interface AccountView {
@@ -156,6 +168,8 @@ export interface AccountView {
   window_reset: number;
   week_tokens: number;
   pct: number | null;
+  week_pct: number | null;
+  week_reset: number;
 }
 
 export interface McpServer {
@@ -399,6 +413,8 @@ export const api = {
   saveConfig: (cfg: Config) => invoke<void>("save_config", { cfg }),
   checkTools: () => invoke<ToolStatus>("check_tools"),
   providerStatus: () => invoke<ProviderStatus[]>("provider_status"),
+  /** Ids of the enabled models that can run now (signed in, installed, key set). */
+  usableModels: () => invoke<string[]>("usable_models"),
   testProvider: (id: string) => invoke<string[]>("test_provider", { id }),
   rankModels: () => invoke<RankReport>("rank_models"),
   codexStatus: () => invoke<CodexStatus[]>("codex_status"),
@@ -414,6 +430,8 @@ export const api = {
   setSessionCwd: (id: string, cwd: string) => invoke<Session>("set_session_cwd", { id, cwd }),
   /** Makes a new empty folder to work in, trusted, and returns its path. */
   newScratchFolder: () => invoke<string>("new_scratch_folder"),
+  /** What is in a folder, for routee's own file picker (src-tauri/src/browse.rs). No path is the home folder. */
+  listDir: (path?: string) => invoke<DirListing>("list_dir", { path: path ?? null }),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   /** Opens a link in the user's browser (https only). */
   markSession: (id: string, pinned: boolean, archived: boolean) => invoke<void>("mark_session", { id, pinned, archived }),
@@ -448,8 +466,9 @@ export const api = {
   saveJudgePrompt: (text: string) => invoke<void>("save_judge_prompt", { text }),
   opencodeModels: () => invoke<string[]>("opencode_models"),
 
-  outputLog: () => invoke<Record<string, Record<string, number>>>("output_log"),
   listAccounts: () => invoke<AccountView[]>("list_accounts"),
+  outputLog: () => invoke<Record<string, Record<string, number>>>("output_log"),
+  spendToday: () => invoke<{ spent: number; cap: number }>("spend_today"),
   addAccount: (name: string, plan: string, tokenBudget5h: number) =>
     invoke<Account>("add_account", { name, plan, tokenBudget5h }),
   updateAccount: (account: Account) => invoke<void>("update_account", { account }),

@@ -84,6 +84,14 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
       return clone(s);
     }
     case "open_link": window.open(a.url, "_blank", "noopener"); return null;
+    case "list_dir": {
+      const p = a.path || "C:\\Users\\sam";
+      const d = (name: string) => ({ name, path: `${p}\\${name}`, dir: true, hidden: name.startsWith(".") });
+      const f = (name: string) => ({ name, path: `${p}\\${name}`, dir: false, hidden: false });
+      return { path: p, parent: p.includes("\\") ? p.slice(0, p.lastIndexOf("\\")) || null : null, truncated: false,
+        entries: [d("projects"), d("Documents"), d(".config"), f("notes.md"), f("todo.txt")],
+        roots: [{ name: "Home", path: "C:\\Users\\sam" }, { name: "C:", path: "C:\\" }] };
+    }
     case "new_scratch_folder": return `C:/Users/sam/routee-scratch/2026-12-07-${Math.random().toString(16).slice(2, 8)}`;
     case "mark_session": { const s: any = find(a.id); if (s) { s.pinned = a.pinned && !a.archived; s.archived = a.archived; } emit(EVENT, { type: "sessions" }); return null; }
     case "search_chats": return sessions.filter((s) => s.entries.some((e) => (e.kind === "user" || e.kind === "assistant") && e.text.toLowerCase().includes(String(a.query).toLowerCase()))).map((s) => s.id);
@@ -145,7 +153,8 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
     case "list_accounts": return clone(f.accounts);
     case "codex_status": return clone(f.codex);
     case "codex_login": return "done";
-    case "add_account": return { id: "new", name: a.name || "account", config_dir: null, plan: a.plan, enabled: true, token_budget_5h: a.tokenBudget5h };
+    case "add_account": return { id: "new", name: a.name || "account", config_dir: null, plan: a.plan, enabled: true, token_budget_5h: a.tokenBudget5h, token_budget_week: 0 };
+    case "spend_today": return { spent: 43.44, cap: 1000 };
     case "codex_add_account": return clone(f.config);
 
     // ---------- mcp and skills ----------

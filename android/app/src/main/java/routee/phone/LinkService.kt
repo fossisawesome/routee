@@ -110,6 +110,11 @@ class LinkService : Service() {
                     link.disconnect()
                     return
                 }
+                if (SecureStore(this).load()?.credentials?.serverFingerprint != saved.credentials.serverFingerprint) {
+                    // Switched to another PC while connecting: drop this link and connect to that one.
+                    link.disconnect()
+                    continue
+                }
                 Phone.attached(link)
                 backoff = MIN_BACKOFF
                 // Wait until the link ends ([linkEnded] wakes us).

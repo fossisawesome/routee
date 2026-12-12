@@ -34,6 +34,8 @@ class Store {
   set themes(t: Theme[]) { this._themes = t; }
   get tools() { this.rev; return this._tools; }
   set tools(t: ToolStatus | null) { this._tools = t; }
+  private _spend: { spent: number; cap: number } | null = null;
+  get spend() { this.rev; return this._spend; }
   get accounts() { this.rev; return this._accounts; }
   set accounts(a: AccountView[]) { this._accounts = a; }
   get currentSession() { this.rev; return this._session; }
@@ -54,6 +56,7 @@ class Store {
     this.config = await api.getConfig();
     this.themes = await api.listThemes();
     this.accounts = await api.listAccounts();
+    this._spend = await api.spendToday().catch(() => null);
     api.checkTools().then((t) => {
       this.tools = t;
       this.notify();
@@ -117,6 +120,7 @@ class Store {
 
   async refreshAccounts() {
     this.accounts = await api.listAccounts();
+    this._spend = await api.spendToday().catch(() => this._spend);
     this.notify();
   }
 

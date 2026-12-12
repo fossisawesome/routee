@@ -74,7 +74,7 @@ fun UsageStrip(tabs: List<UsageTabInfo>) {
                             .clickable(role = Role.Tab) { picked = t.name }
                             .semantics { selected = on }
                             .heightIn(min = 32.dp)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = Space.s2, vertical = 6.dp),
                         color = if (on) c.fg else c.dim,
                         fontSize = TypeScale.fsSm,
                         maxLines = 1,
@@ -160,7 +160,7 @@ private fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
             .clickable(role = Role.Tab, onClick = onClick)
             .semantics { selected = on }
             .heightIn(min = 32.dp)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = Space.s2, vertical = 6.dp),
         color = if (on) c.fg else c.dim,
         fontSize = TypeScale.fsSm,
         maxLines = 1,

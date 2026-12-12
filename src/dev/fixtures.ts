@@ -124,10 +124,10 @@ function provider(id: string, kind: string, base_url: string, key_env: string, n
 
 function account(id: string, name: string, plan: string, v: Partial<AccountView> = {}): AccountView {
   return {
-    account: { id, name, config_dir: null, plan, enabled: true, token_budget_5h: 0 },
+    account: { id, name, config_dir: null, plan, enabled: true, token_budget_5h: 0, token_budget_week: 0 },
     config_dir: `C:/Users/sam/.routee/accounts/${id}`,
     signed_in: true, active: false, limited_until: null, last_error: null,
-    window_tokens: 0, window_cost: 0, window_reset: now() + 3 * 3600, week_tokens: 0, pct: null, ...v,
+    window_tokens: 0, window_cost: 0, window_reset: now() + 3 * 3600, week_tokens: 0, pct: null, week_pct: null, week_reset: now() + 4 * 86400, ...v,
   };
 }
 
@@ -233,7 +233,7 @@ function demo(): Fixture {
     config: cfg,
     themes: BUILTIN,
     accounts: [
-      account("default", "default", "pro", { active: true, pct: 42, window_tokens: 210_000, week_tokens: 1_900_000 }),
+      account("default", "default", "pro", { active: true, pct: 42, week_pct: 23, window_tokens: 210_000, week_tokens: 1_900_000 }),
       account("work", "work", "max 5x", { pct: 12, window_tokens: 64_000, week_tokens: 820_000 }),
     ],
     tools: TOOLS,

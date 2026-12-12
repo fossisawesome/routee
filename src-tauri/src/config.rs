@@ -222,6 +222,8 @@ pub struct Account {
     pub enabled: bool,
     /// Rough token budget for one 5h window. Used only for the estimated usage bar and early switch.
     pub token_budget_5h: u64,
+    /// Rough token budget for one week (0 = none). Only feeds the weekly usage ring.
+    pub token_budget_week: u64,
 }
 
 impl Default for Account {
@@ -233,6 +235,7 @@ impl Default for Account {
             plan: "pro".into(),
             enabled: true,
             token_budget_5h: 0,
+            token_budget_week: 0,
         }
     }
 }
@@ -246,6 +249,7 @@ impl Account {
             plan: "pro".into(),
             enabled: true,
             token_budget_5h: 0,
+            token_budget_week: 0,
         }
     }
 

@@ -13,8 +13,10 @@
   import Field from "../Field.svelte";
   import Group from "../Group.svelte";
   import Meter from "../Meter.svelte";
+  import NumberInput from "../NumberInput.svelte";
   import PageHeader from "../PageHeader.svelte";
   import Row from "../Row.svelte";
+  import Select from "../Select.svelte";
   import Switch from "../Switch.svelte";
   import Toggle from "../Toggle.svelte";
   import CodexCard from "./CodexCard.svelte";
@@ -40,6 +42,22 @@
     } catch (e) {
       toast(String(e), "err");
     }
+  }
+
+  let budgetFor = $state(accounts[0]?.account.id ?? "");
+  let b5h = $state(accounts[0] ? String(accounts[0].account.token_budget_5h || "") : "");
+  let bWeek = $state(accounts[0] ? String(accounts[0].account.token_budget_week || "") : "");
+
+  function pickBudget(id: string) {
+    budgetFor = id;
+    const a = store.accounts.find((x) => x.account.id === id);
+    b5h = a?.account.token_budget_5h ? String(a.account.token_budget_5h) : "";
+    bWeek = a?.account.token_budget_week ? String(a.account.token_budget_week) : "";
+  }
+
+  function saveBudgets() {
+    const a = store.accounts.find((x) => x.account.id === budgetFor);
+    if (a) act(api.updateAccount({ ...a.account, token_budget_5h: Math.max(0, Number(b5h) || 0), token_budget_week: Math.max(0, Number(bWeek) || 0) }), "Budgets saved");
   }
 
   async function add() {
@@ -101,12 +119,20 @@
     {/if}
     <div class="hstack wrap">
       <input id="acct-name" class="field" placeholder="Name, e.g. work" style:width="180px" bind:value={name} />
-      <select id="acct-plan" class="field" style:width="130px" aria-label="Plan" bind:value={plan}>
-        {#each ["pro", "max 5x", "max 20x", "team", "enterprise"] as p (p)}<option value={p}>{p}</option>{/each}
-      </select>
-      <input id="acct-budget" class="field" type="number" placeholder="5h token budget" style:width="160px" aria-label="5h token budget" value={budget} oninput={(e) => (budget = e.currentTarget.value)} />
+      <Select id="acct-plan" width="130px" ariaLabel="Plan" value={plan} onchange={(v) => (plan = v)}
+        options={["pro", "max 5x", "max 20x", "team", "enterprise"].map((p) => ({ value: p, label: p }))} />
+      <NumberInput id="acct-budget" placeholder="5h token budget" width="160px" ariaLabel="5h token budget" min={0} step={1000} value={budget} oninput={(e) => (budget = e.currentTarget.value)} />
       <Button kind="primary" icon="plus" onclick={add}>Add account</Button>
     </div>
+    {#if accounts.length}
+      <div class="hstack wrap">
+        <Select id="budget-account" width="180px" ariaLabel="Account to set budgets for" value={budgetFor} onchange={(v) => pickBudget(v)}
+          options={accounts.map((a) => ({ value: a.account.id, label: a.account.name }))} />
+        <NumberInput id="budget-5h" placeholder="5h token budget" width="160px" ariaLabel="5h token budget" min={0} step={1000} value={b5h} oninput={(e) => (b5h = e.currentTarget.value)} />
+        <NumberInput id="budget-week" placeholder="Weekly token budget" width="170px" ariaLabel="Weekly token budget" min={0} step={10000} value={bWeek} oninput={(e) => (bWeek = e.currentTarget.value)} />
+        <Button kind="plain" onclick={saveBudgets}>Save budgets</Button>
+      </div>
+    {/if}
     <div class="dim t-small">Each account gets its own Claude config folder. Sign in opens a terminal there; run /login in it. routee never reads your credentials. Usage is estimated from routee's own token counts; set a 5h budget to get a percentage and early switching.</div>
   </Card>
 
@@ -119,9 +145,8 @@
       <Field id="early" label="Switch early at %" get={(c) => c.failover.switch_early_pct} save={(c, v) => (c.failover.switch_early_pct = clampInt(v, 0, 100))} type="number" width="100px" />
       <Field id="cool" label="Cooldown (minutes)" get={(c) => c.failover.cooldown_minutes} save={(c, v) => (c.failover.cooldown_minutes = clampInt(v, 1, 1440))} type="number" width="100px" />
       <label for="order">Order</label>
-      <select id="order" class="field" style:width="160px" value={cfg.failover.order} onchange={(e) => { const v = e.currentTarget.value; store.saveConfig((c) => (c.failover.order = v)); }}>
-        {#each ["priority", "round-robin", "least-used"] as o (o)}<option value={o}>{o}</option>{/each}
-      </select>
+      <Select id="order" width="160px" ariaLabel="Order" value={cfg.failover.order} onchange={(v) => store.saveConfig((c) => (c.failover.order = v))}
+        options={["priority", "round-robin", "least-used"].map((o) => ({ value: o, label: o }))} />
     </div>
   </Card>
 

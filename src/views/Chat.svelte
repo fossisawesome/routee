@@ -13,13 +13,16 @@
   import PreviewPane from "../components/PreviewPane.svelte";
   import FolderPicker from "../components/FolderPicker.svelte";
   import ModelPicker from "../components/ModelPicker.svelte";
+  import UsageRing from "../components/UsageRing.svelte";
   import ReplyPop from "../components/ReplyPop.svelte";
   import QueueBar from "../components/QueueBar.svelte";
   import SlashMenu from "../components/SlashMenu.svelte";
   import Entry from "../components/transcript/Entry.svelte";
   import LiveThinking from "../components/transcript/LiveThinking.svelte";
   import Thinking from "../components/transcript/Thinking.svelte";
+  import Disclosure from "../components/Disclosure.svelte";
   import Tool from "../components/transcript/Tool.svelte";
+  import { composerAction } from "../composer-action";
   import { renderMarkdown } from "../markdown";
   import { MODES, store } from "../state.svelte";
 
@@ -135,15 +138,15 @@
 <div class="composer">
   <div class="composer-inner">
     <!-- Hidden rather than removed: a panel the user opened stays open. -->
-    <details class="tasks" hidden={!view.tasks.length}>
-      <summary>{`Tasks ${done}/${view.tasks.length}`}</summary>
+    <Disclosure class="tasks" hidden={!view.tasks.length}>
+      {#snippet summary()}{`Tasks ${done}/${view.tasks.length}`}{/snippet}
       <div class="task-list">
         {#each view.tasks as t}
           {@const state = t.status === "completed" ? "done" : t.status === "in_progress" ? "doing" : "todo"}
           <div class="task {state}" dir="auto"><span class="task-mark" aria-label={state === "done" ? "Done" : state === "doing" ? "In progress" : "To do"}></span><span class="wrap-any">{t.content}</span></div>
         {/each}
       </div>
-    </details>
+    </Disclosure>
     <QueueBar bind:this={view.queueBar} remove={(i: number) => view.unqueue(i)} />
     <Attachments bind:this={view.attachments} onchange={() => view.saveDraft()} />
     <div class="prompt">
@@ -152,7 +155,11 @@
       <div class="prompt-actions">
         <Button kind="plain" icon="attach" title="Attach files (or drop them on the window). Text files go into the prompt; images go to models that can see them (Claude, Codex)." onclick={() => view.attachments.pick()} />
         <span class="spacer"></span>
-        <Button kind="primary" icon="send" class="send-btn" title="Send · Enter" onclick={() => view.submit()} />
+        {#if composerAction(view.head.busy, view.typed) === "stop"}
+          <Button kind="primary" icon="stop" class="send-btn" title="Stop · Esc" onclick={() => view.stop()} />
+        {:else}
+          <Button kind="primary" icon="send" class="send-btn" title="Send · Enter" onclick={() => view.submit()} />
+        {/if}
       </div>
     </div>
     <div class="composer-meta">
@@ -166,6 +173,7 @@
       </span>
       <ModelPicker bind:this={view.picker} />
       <span class="spacer"></span>
+      <UsageRing />
       <span class="dim t-small">{view.context}</span>
     </div>
   </div>

@@ -1,5 +1,5 @@
 // The chat view's state and everything it does. views/Chat.svelte draws it.
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFolder } from "./pick";
 import { confirm } from "./confirm";
 import { flushSync, mount, unmount } from "svelte";
 import { api, type Entry, type Session, type SessionSummary, type Task, type UiEvent } from "./api";
@@ -78,6 +78,8 @@ export class SessionView {
 
   // Filled in by Chat.svelte as it is drawn.
   input = $state<HTMLTextAreaElement>(undefined!);
+  /** Whether the prompt box has text: decides if the send button shows stop while a turn runs. */
+  typed = $state(false);
   scroller!: HTMLElement;
   sentinel!: HTMLElement;
   thread!: HTMLElement;
@@ -124,6 +126,7 @@ export class SessionView {
     // What was typed with no chat open, last time.
     const left = this.drafts.load("");
     this.input.value = left.text;
+    this.typed = left.text.trim() !== "";
     this.attachments.add(left.attachments);
     // A link in a message opens in the browser; followed here it would replace the app.
     const follow = (e: MouseEvent) => {
@@ -189,6 +192,7 @@ export class SessionView {
     if (open && !mine && (await api.getSession(open.id).then(() => false, () => true)) && this.session === open) {
       this.session = null;
       this.input.value = "";
+      this.typed = false;
       this.attachments.take();
       this.drafts.drop(open.id);
       store.setSession(null);
@@ -286,12 +290,11 @@ export class SessionView {
   /** Chooses a folder with the system dialog. */
   private async pickFolder(): Promise<boolean> {
     const id = this.session?.id;
-    const picked = await open({
-      directory: true,
+    const picked = await pickFolder({
       title: "Choose a project folder",
-      defaultPath: this.session?.cwd || store.config.default_cwd || undefined,
+      start: this.session?.cwd || store.config.default_cwd || undefined,
     });
-    if (!picked || Array.isArray(picked)) return false;
+    if (!picked) return false;
     return this.setFolder(picked, true, id);
   }
 
@@ -398,6 +401,7 @@ export class SessionView {
     if (here) {
       this.session = null;
       this.input.value = "";
+      this.typed = false;
       this.attachments.take();
       store.setSession(null);
     }
@@ -701,6 +705,7 @@ export class SessionView {
 
   /** Fits the box to its text. Called after every change to it, so the draft is saved here. */
   private autosize() {
+    this.typed = this.input.value.trim() !== "";
     this.saveDraft();
     this.input.style.height = "auto";
     this.input.style.height = Math.min(240, this.input.scrollHeight) + "px";
@@ -810,6 +815,7 @@ export class SessionView {
       // /new and /clear move to another session: the command mustn't stay behind as a draft.
       if (from && from !== this.session?.id) this.drafts.clearText(from);
       else this.input.value = "";
+      this.typed = false;
       this.saveDraft();
       return;
     }
@@ -826,6 +832,7 @@ export class SessionView {
     localStorage.setItem("routee.history", JSON.stringify(this.history));
     this.histPos = -1;
     this.input.value = "";
+      this.typed = false;
     this.autosize();
     const attachments = this.attachments.take();
     const id = this.session.id;

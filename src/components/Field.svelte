@@ -4,8 +4,9 @@
   import { untrack } from "svelte";
   import type { Config } from "../api";
   import { store } from "../state.svelte";
+  import NumberInput from "./NumberInput.svelte";
 
-  let { id, label, get, save, type = "text", placeholder, width }: {
+  let { id, label, get, save, type = "text", placeholder, width, step }: {
     id: string;
     label: string;
     get: (c: Config) => string | number | null | undefined;
@@ -14,6 +15,8 @@
     type?: string;
     placeholder?: string;
     width?: string;
+    /** How far the + and - buttons of a number field move it. */
+    step?: number;
   } = $props();
   const current = $derived(String(get(store.config) ?? ""));
   const initial = untrack(() => current);
@@ -44,4 +47,8 @@
 </script>
 
 <label for={id}>{label}</label>
-<input bind:this={el} {id} class="field" {type} value={initial} {placeholder} style:width oninput={() => (typed = true)} onchange={change} onblur={follow} />
+{#if type === "number"}
+  <NumberInput bind:el {id} value={initial} {placeholder} {width} {step} oninput={() => (typed = true)} onchange={change} onblur={follow} />
+{:else}
+  <input bind:this={el} {id} class="field" {type} value={initial} {placeholder} style:width oninput={() => (typed = true)} onchange={change} onblur={follow} />
+{/if}

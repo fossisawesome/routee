@@ -41,3 +41,15 @@ dialog {
 }
 .toast.entering { opacity: 0; transform: translateY(8px); }
 .toast.leaving { opacity: 0; transform: translateY(8px); transition-duration: var(--dur-med); }
+
+/* routee's own tooltip (components/Tooltip.svelte). Above everything, and never in the way of the pointer. */
+.tip {
+  position: fixed; z-index: var(--z-tip); max-width: min(360px, calc(100vw - 16px)); padding: 5px 10px; border-radius: var(--r-sm);
+  background: var(--surface); border: 1px solid var(--sep); box-shadow: var(--shadow); color: var(--fg);
+  font-size: var(--fs-sm); line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; pointer-events: none;
+  user-select: none; -webkit-user-select: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tip { transition: opacity var(--dur-fast) var(--ease-out); }
+  @starting-style { .tip { opacity: 0; } }
+}

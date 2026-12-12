@@ -750,6 +750,16 @@ impl Engine {
         self.emit(UiEvent::Accounts);
     }
 
+    /// What is usable right now: the input to `router::usable`.
+    pub fn route_context(&self, cfg: &Config) -> RouteContext {
+        RouteContext {
+            opencode_available: self.opencode_available(cfg),
+            claude_available: self.claude_available(cfg),
+            codex_available: self.codex_available(cfg),
+            api_ready: self.api_ready(cfg),
+        }
+    }
+
     pub fn claude_available(&self, cfg: &Config) -> bool {
         accounts::pick(cfg, &self.state()).is_some()
     }
@@ -860,13 +870,7 @@ impl Engine {
         } else {
             prompt.clone()
         };
-        let opencode_ok = self.opencode_available(&cfg);
-        let ctx = RouteContext {
-            opencode_available: opencode_ok,
-            claude_available: self.claude_available(&cfg),
-            codex_available: self.codex_available(&cfg),
-            api_ready: self.api_ready(&cfg),
-        };
+        let ctx = self.route_context(&cfg);
         let opts = ChooseOpts { prefer_free: cfg.router.prefer_free, free_only: ov.free_only };
         let started = Instant::now();
 
@@ -1798,15 +1802,10 @@ impl Engine {
         if subagent {
             s.push_str("For self-contained side work you may call opencode_task; it cannot see this conversation, so give it complete instructions, and check what it returns.\n");
         }
-        let skills: Vec<String> = skills::list(cfg)
-            .into_iter()
-            .filter(|k| k.enabled)
-            .map(|k| format!("- {}: {} ({})", k.name, clip(&k.description, 160), k.path))
-            .collect();
-        if !skills.is_empty() {
-            s.push_str("\nSkills are instruction packs. When one fits the task, Read its SKILL.md before starting:\n");
-            s.push_str(&skills.join("\n"));
+        let skill_block = skills::prompt_section(cfg);
+        if !skill_block.is_empty() {
             s.push('\n');
+            s.push_str(&skill_block);
         }
         // An untrusted folder's AGENTS.md / CLAUDE.md are the folder's words, not the user's.
         let proj = if trusted { agent_tools::project_instructions(cwd) } else { String::new() };
@@ -2049,8 +2048,9 @@ impl Engine {
             _ => "",
         };
         let terse = if cfg.optimize.enabled && cfg.optimize.terse_replies { format!("{}\n\n", optimize::TERSE_SYSTEM_PROMPT) } else { String::new() };
-        // This CLI has no memory tools, so it only reads what earlier sessions saved.
-        let terse = format!("{}\n{terse}", memory::prompt_section(&session.cwd, true, false));
+        // This CLI has no memory tools, so it only reads what earlier sessions saved. It has no
+        // plugin loading either, so the enabled skills are listed in the prompt instead.
+        let terse = format!("{}{}\n{terse}", skills::prompt_section(&cfg), memory::prompt_section(&session.cwd, true, false));
         let variant =if cfg.opencode.use_variants { Some(d.effort.as_str()) } else { None };
         let selector = opencode::selector(&d.model, variant);
 
@@ -2232,8 +2232,9 @@ impl Engine {
         let session = self.session(session_id)?;
         let has_history = session.entries.iter().filter(|e| matches!(e, Entry::User { .. })).count() > 1;
         let terse = if cfg.optimize.enabled && cfg.optimize.terse_replies { format!("{}\n\n", optimize::TERSE_SYSTEM_PROMPT) } else { String::new() };
-        // Codex has no memory tools, so it only reads what earlier sessions saved.
-        let terse = format!("{}\n{terse}", memory::prompt_section(&session.cwd, self.is_trusted(&session.cwd), false));
+        // Codex has no memory tools, so it only reads what earlier sessions saved. It gets no plugin
+        // either, so the enabled skills are listed in the prompt instead.
+        let terse = format!("{}{}\n{terse}", skills::prompt_section(&cfg), memory::prompt_section(&session.cwd, self.is_trusted(&session.cwd), false));
         Ok(match (resuming, switched_from) {
             (true, _) => match Self::missed_since(&session, "codex") {
                 Some(missed) => format!("{rule}[routee] Handoff: since your last turn, other models worked on this session:\n{missed}\n\nCurrent request:\n{prompt}"),

@@ -35,6 +35,10 @@ interface Host {
     fun allow()
     fun appSettings()
     fun forget()
+    /** Names of the paired PCs, and which one the phone talks to. */
+    val pcs: List<String>
+    val activePc: Int
+    fun switchPc(index: Int)
 }
 
 @Composable
@@ -62,6 +66,11 @@ fun ColumnScope.SettingsScreen(saved: SecureStore.Saved, state: UiState, host: H
         Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Space.s3, vertical = Space.s2),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        if (host.pcs.size > 1) Section("PCs") {
+            host.pcs.forEachIndexed { i, name ->
+                Pill(name, Modifier.fillMaxWidth(), if (i == host.activePc) Kind.SOLID else Kind.QUIET) { host.switchPc(i) }
+            }
+        }
         Section("Connection") {
             val lost = state.status.contains("no longer knows")
             Text(
@@ -80,6 +89,10 @@ fun ColumnScope.SettingsScreen(saved: SecureStore.Saved, state: UiState, host: H
             if (!host.notifications) Pill("Allow", Modifier.fillMaxWidth(), Kind.SOLID) { host.allow() }
             Pill("Android settings for routee", Modifier.fillMaxWidth()) { host.appSettings() }
         }
+        Section("Another PC") {
+            Text("Pair a second routee. Switch between PCs above.", color = c.dim, fontSize = 14.sp)
+            Pill("Add a PC", Modifier.fillMaxWidth()) { host.scan() }
+        }
         Section("This phone") {
             Fact("Name", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim())
         }
@@ -92,10 +105,10 @@ fun ColumnScope.SettingsScreen(saved: SecureStore.Saved, state: UiState, host: H
             }
         }
         if (!forgetting) {
-            Pill("Forget this PC", Modifier.fillMaxWidth(), Kind.DANGER) { forgetting = true }
+            Pill("Forget ${saved.pcName}", Modifier.fillMaxWidth(), Kind.DANGER) { forgetting = true }
         } else {
             Panel(edge = c.err) {
-                Text("Forget this PC?", fontWeight = FontWeight.SemiBold)
+                Text("Forget ${saved.pcName}?", fontWeight = FontWeight.SemiBold)
                 Text("The phone deletes its key and stops connecting. Revoke it in routee as well.", fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.s2)) {
                     Pill("Cancel", Modifier.weight(1f)) { forgetting = false }

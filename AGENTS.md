@@ -17,6 +17,7 @@ Read `README.md` first; it describes the features and the `~/.routee` file layou
 - Run the tests for the area you changed before committing. Don't commit with failing tests.
 - Commit only tested work. Push and PR creation need the user's OK.
 - Don't change the design canvas or the security spec without asking.
+- Keep the desktop app and the phone app in parity. Any change to a user-visible feature, setting, default, label, empty state, error text or behaviour on one side, however small, needs the matching change on the other (`src/` and `src-tauri/src/phone/` with `android/`, via `phone-core/` where the protocol is shared). If parity doesn't apply, say why in the commit message.
 
 ## Layout
 

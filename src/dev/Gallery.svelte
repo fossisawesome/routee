@@ -11,6 +11,7 @@
   import Group from "../components/Group.svelte";
   import Meter from "../components/Meter.svelte";
   import Row from "../components/Row.svelte";
+  import Select from "../components/Select.svelte";
   import Switch from "../components/Switch.svelte";
   import type { DotState } from "../ui";
 
@@ -27,9 +28,8 @@
   <div class="hstack">
     <h1 class="t-head">Components</h1>
     <span class="spacer"></span>
-    <select class="field" style="width: 220px" bind:value={name} aria-label="Theme">
-      {#each store.themes as t (t.name)}<option value={t.name}>{t.name}</option>{/each}
-    </select>
+    <Select width="220px" ariaLabel="Theme" value={name} onchange={(v) => (name = v)}
+      options={store.themes.map((t) => ({ value: t.name, label: t.name }))} />
   </div>
 
   <section class="stack"><h2 class="label">Buttons</h2>

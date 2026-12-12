@@ -8,6 +8,9 @@
   import Card from "../Card.svelte";
   import Empty from "../Empty.svelte";
   import Group from "../Group.svelte";
+  import NumberInput from "../NumberInput.svelte";
+  import Combobox from "../Combobox.svelte";
+  import Select from "../Select.svelte";
   import Switch from "../Switch.svelte";
 
   const LIMIT = 50;
@@ -74,7 +77,7 @@
   <div class="hstack wrap">
     <Button disabled={ranking} onclick={rank}>{ranking ? "Ranking…" : "Rank now"}</Button>
     <span class="dim t-small">Checks opencode Zen for new or retired free models, then the judge ranks every automatic level. Every</span>
-    <input class="field" type="number" min="0" value={String(c.router.rank_every_hours)} aria-label="Re-rank every N hours" style:width="70px" onchange={(e) => { const v = e.currentTarget.value; store.saveConfig((x) => (x.router.rank_every_hours = Math.max(0, Math.round(Number(v)) || 0))); }} />
+    <NumberInput min={0} value={String(c.router.rank_every_hours)} ariaLabel="Re-rank every N hours" width="80px" onchange={(e) => { const v = e.currentTarget.value; store.saveConfig((x) => (x.router.rank_every_hours = Math.max(0, Math.round(Number(v)) || 0))); }} />
     <span class="dim t-small">hours (0 = only by hand)</span>
   </div>
   {#if all.length}
@@ -88,13 +91,11 @@
               <span class="mono ellipsis" title={m.id}>{m.id}</span>
               {#if m.unlisted}<span class="warn t-small">No longer free on Zen</span>{/if}
             </span>
-            <select class="field" aria-label="Provider for {m.alias}" value={m.provider} onchange={(ev) => { const v = ev.currentTarget.value; upd(m.id, (e) => (e.provider = v)); }}>
-              {#each providerIds(m.provider) as p (p)}<option value={p}>{p}</option>{/each}
-            </select>
+            <Select ariaLabel="Provider for {m.alias}" value={m.provider} onchange={(v) => upd(m.id, (e) => (e.provider = v))}
+              options={providerIds(m.provider).map((p) => ({ value: p, label: p }))} />
             <span class="cat-level">
-              <select class="field" aria-label="Level for {m.alias}" value={m.level} onchange={(ev) => pin(m.id, ev.currentTarget.value as Level)}>
-                {#each LEVELS as l (l)}<option value={l}>{l}</option>{/each}
-              </select>
+              <Select ariaLabel="Level for {m.alias}" value={m.level} onchange={(v) => pin(m.id, v as Level)}
+                options={LEVELS.map((l) => ({ value: l, label: l }))} />
               <!-- Who set the level, with the reason on hover; a pinned one can be handed back. -->
               {#if m.pinned}
                 <button class="src-btn" title="You set this level. Click to let ranking decide again." onclick={() => unpin(m.id)}>Pinned</button>
@@ -113,8 +114,7 @@
     <Empty title="No models yet" hint="Add one below: a Claude alias, an opencode model or an API model." />
   {/if}
   <div class="hstack">
-    <input id="add-model" class="field" placeholder="claude alias · opencode/model · codex/model · anthropic/claude-opus-5-5 · openrouter/vendor/model" list="oc-models" aria-label="Model to add" bind:value={adding} />
-    <datalist id="oc-models">{#each suggestions as m}<option value={m}></option>{/each}</datalist>
+    <Combobox id="add-model" placeholder="claude alias · opencode/model · codex/model · anthropic/claude-opus-5-5 · openrouter/vendor/model" ariaLabel="Model to add" {suggestions} bind:value={adding} />
     <Button kind="primary" icon="plus" onclick={add}>Add</Button>
   </div>
   <div class="dim t-small">Claude levels are fixed by tier (Opus frontier, Sonnet strong, Haiku mid, whatever the version), and Codex's default is frontier. Everything else is ranked by the judge from each model's published details and how it has done here. Pick a level yourself to pin it.</div>

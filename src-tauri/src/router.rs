@@ -305,6 +305,11 @@ pub fn usable(m: &ModelEntry, ctx: &RouteContext) -> bool {
     }
 }
 
+/// The ids of the enabled catalog models that can run right now: what the model picker offers.
+pub fn usable_ids(catalog: &[ModelEntry], ctx: &RouteContext) -> Vec<String> {
+    catalog.iter().filter(|m| m.enabled && usable(m, ctx)).map(|m| m.id.clone()).collect()
+}
+
 /// Depth (see `Axes::depth`) an automatic pick needs before it may use xhigh or max effort.
 const XHIGH_DEPTH: f32 = 0.75;
 const MAX_DEPTH: f32 = 0.90;
@@ -648,6 +653,24 @@ mod tests {
     }
     fn opts() -> ChooseOpts {
         ChooseOpts { prefer_free: true, free_only: false }
+    }
+
+    #[test]
+    fn picker_lists_only_enabled_models_that_can_run() {
+        let mut cat = default_catalog();
+        // Turned off by the user: hidden even though it could run.
+        cat.iter_mut().find(|m| m.id == "sonnet").unwrap().enabled = false;
+        // Claude not signed in: its models are hidden; Codex and opencode stay.
+        let no_claude = RouteContext { claude_available: false, ..ctx() };
+        let ids = usable_ids(&cat, &no_claude);
+        assert!(!ids.contains(&"opus".to_string()));
+        assert!(!ids.contains(&"haiku".to_string()));
+        assert!(!ids.contains(&"sonnet".to_string()));
+        assert!(ids.contains(&"opencode/big-pickle".to_string()));
+        // Everything usable and enabled: all but the disabled one.
+        let all = usable_ids(&cat, &RouteContext { codex_available: true, ..ctx() });
+        assert!(all.contains(&"opus".to_string()) && all.contains(&"codex/default".to_string()));
+        assert!(!all.contains(&"sonnet".to_string()));
     }
 
     #[test]

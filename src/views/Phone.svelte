@@ -15,6 +15,7 @@
   import { ago } from "../format";
   import { toast } from "../toasts.svelte";
   import { phone } from "../phone-events.svelte";
+  import NumberInput from "../components/NumberInput.svelte";
   import { store } from "../state.svelte";
   import type { DotState } from "../ui";
 
@@ -184,7 +185,7 @@
 
 {#snippet numberField(id: string, label: string, key: NumberKey, min: number, max: number)}
   <label for={id}>{label}</label>
-  <input {id} class="field" type="number" {min} {max} value={String(cfg[key])} style:width="96px" onchange={(e) => number(e, key, min, max)} />
+  <NumberInput {id} {min} {max} value={String(cfg[key])} width="96px" onchange={(e) => number(e, key, min, max)} />
 {/snippet}
 
 {#snippet relayForm(again: boolean)}

@@ -22,7 +22,8 @@ function lists(file: string) {
 /** Lists whose items come from a file, a person or another program, any of which can repeat one. */
 const REPEATS = {
   "components/settings/AccountsBody.svelte": ["accounts"],
-  "components/settings/Catalog.svelte": ["shown", "suggestions"],
+  "components/settings/Catalog.svelte": ["shown"],
+  "components/Combobox.svelte": ["matches"],
   "components/settings/CodexCard.svelte": ["cfg.codex.accounts"],
   "components/settings/ProvidersCard.svelte": ["cfg.providers"],
   "views/Phone.svelte": ["addresses"],

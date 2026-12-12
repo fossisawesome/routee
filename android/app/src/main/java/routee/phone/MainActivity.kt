@@ -33,6 +33,10 @@ import java.io.File
  */
 class MainActivity : ComponentActivity(), Host {
     private var saved by mutableStateOf<SecureStore.Saved?>(null)
+    override var pcs by mutableStateOf<List<String>>(emptyList())
+        private set
+    override var activePc by mutableStateOf(0)
+        private set
     override var notifications by mutableStateOf(false)
         private set
 
@@ -83,7 +87,7 @@ class MainActivity : ComponentActivity(), Host {
         bars()
         Palette.listeners.add(themed)
         Nav.restore(this)
-        saved = SecureStore(this).load()
+        reload()
         setContent { App(saved, this) }
         openAsked(intent)
         val wanted = missingPermissions()
@@ -108,7 +112,7 @@ class MainActivity : ComponentActivity(), Host {
     override fun onStart() {
         super.onStart()
         Phone.subscribe(true)
-        saved = SecureStore(this).load()
+        reload()
         // Starting from the foreground always works; the service is a no-op if it's running.
         if (saved != null) LinkService.start(this)
         Phone.watchSession(Nav.chat)
@@ -190,18 +194,50 @@ class MainActivity : ComponentActivity(), Host {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }
 
+    private fun reload() {
+        val all = SecureStore(this).loadAll()
+        saved = all.current
+        pcs = all.items.map { it.pcName }
+        activePc = all.active
+    }
+
+    /** Drops the link and what it showed, so the next PC's chats don't mix with the last one's. */
+    private fun leavePc() {
+        Phone.disconnect()
+        Phone.forgetLists()
+        Notifier.cancelAll(this)
+        Nav.open(this, null)
+        Nav.route = Route.CHAT
+        Composer.clear()
+    }
+
+    override fun switchPc(index: Int) {
+        if (index == activePc || index !in pcs.indices) return
+        SecureStore(this).select(index)
+        leavePc()
+        reload()
+        // The running service sees the new pairing and reconnects.
+        LinkService.start(this)
+    }
+
     override fun forget() {
+        val rest = SecureStore(this).removeActive()
+        if (rest.items.isNotEmpty()) {
+            leavePc()
+            reload()
+            LinkService.start(this)
+            return
+        }
         LinkService.stop(this)
         Phone.disconnect("not paired")
         Phone.forgetLists()
         Notifier.cancelAll(this)
-        SecureStore(this).clear()
+        reload()
         // Unpaired: back to the default theme.
         Palette.reset(this)
         Nav.open(this, null)
         Nav.route = Route.CHAT
         Composer.clear()
-        saved = null
         look()
     }
 

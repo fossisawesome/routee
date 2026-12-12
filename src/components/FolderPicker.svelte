@@ -36,7 +36,7 @@
       return { icon: "folder", label: f.name, title: f.cwd, tick, run: () => { if (!tick) source.pick(f.cwd); } };
     });
     actions = [
-      { icon: "search", label: "Open a folder…", title: "Choose with the system dialog", tick: false, run: () => source.browse() },
+      { icon: "search", label: "Open a folder…", title: "Choose in routee's own folder browser", tick: false, run: () => source.browse() },
       { icon: "plus", label: "Start from scratch", title: "A new empty folder in routee-scratch", tick: false, run: () => source.scratch() },
     ];
   }

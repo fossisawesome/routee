@@ -7,6 +7,7 @@
   import { renderMarkdown } from "../markdown";
   import { toast } from "../toasts.svelte";
   import Button from "./Button.svelte";
+  import Select from "./Select.svelte";
 
   let { artifact, session, tick, trusted, pick, close }: { artifact: Artifact; session: string; tick: number; trusted: boolean; pick: (a: Artifact) => void; close: () => void } = $props();
   // Derived, so only a change of answer asks for the page again.
@@ -78,9 +79,8 @@
     <span class="bold ellipsis" dir="auto" title={artifact.path ?? artifact.name}>{artifact.name}</span>
     <span class="spacer"></span>
     {#if artifact.path === undefined && artifact.versions.length > 1}
-      <select class="field quiet" aria-label="Version" value={artifact.at} onchange={(e) => artifact.path === undefined && pick({ ...artifact, at: Number(e.currentTarget.value) })}>
-        {#each artifact.versions as _, i}<option value={i}>v{i + 1}</option>{/each}
-      </select>
+      <Select quiet ariaLabel="Version" value={String(artifact.at)} options={artifact.versions.map((_, i) => ({ value: String(i), label: `v${i + 1}` }))}
+        onchange={(v) => artifact.path === undefined && pick({ ...artifact, at: Number(v) })} />
     {/if}
     <Button kind="plain" icon="close" title="Close artifact" onclick={close} />
   </header>

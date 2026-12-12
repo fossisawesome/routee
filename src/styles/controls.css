@@ -71,9 +71,23 @@
 .field[aria-invalid="true"] { border-color: color-mix(in srgb, var(--err) 70%, transparent); }
 textarea.field { resize: vertical; min-height: 120px; line-height: 1.5; }
 .field.mono { font-family: var(--mono); font-size: var(--fs-sm); }
-select.field { appearance: none; padding-right: 28px;
-  background-image: linear-gradient(45deg, transparent 50%, var(--dim) 50%), linear-gradient(135deg, var(--dim) 50%, transparent 50%);
-  background-position: calc(100% - 15px) 50%, calc(100% - 11px) 50%; background-size: 4px 4px; background-repeat: no-repeat; }
+/* routee's own folding panel (components/Disclosure.svelte). */
+.disc-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.disc-caret { display: inline-flex; color: var(--dim); transition: transform var(--dur-base) var(--ease-out); }
+.disclosure.open > .disc-head > .disc-caret { transform: rotate(90deg); }
+
+/* routee's own dropdown (components/Select.svelte): a field button with its list drawn in the popover style. */
+.sel { display: flex; align-items: center; gap: var(--s-2); text-align: left; cursor: pointer; user-select: none; -webkit-user-select: none; }
+.sel:disabled { cursor: not-allowed; }
+.sel-value { flex: 1 1 auto; min-width: 0; }
+.sel-caret { flex: 0 0 auto; display: inline-flex; color: var(--dim); transform: rotate(90deg); transition: transform var(--dur-base) var(--ease-out); }
+.sel.open .sel-caret { transform: rotate(-90deg); }
+.popover.sel-list { position: fixed; max-height: min(320px, 60vh); overflow: auto; border-radius: var(--r-sm); z-index: var(--z-menu); }
+.sel-group { padding: 6px 10px 2px; color: var(--dim); font-size: var(--fs-sm); user-select: none; }
+.sel-opt { display: flex; align-items: center; width: 100%; min-height: 28px; padding: var(--s-1) 10px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; white-space: nowrap; cursor: default; user-select: none; -webkit-user-select: none; }
+.sel-opt.on { background: var(--fill); }
+.sel-opt[aria-selected="true"] { color: var(--accent); }
+.sel-opt[aria-disabled="true"] { color: var(--dim); opacity: 0.6; }
 input[type="range"] { accent-color: var(--accent); }
 
 .meter { position: relative; height: 4px; border-radius: var(--r-pill); background: var(--fill-strong); overflow: hidden; min-width: 48px; flex: 1 1 auto; }
@@ -100,3 +114,12 @@ input[type="range"] { accent-color: var(--accent); }
 .notice { border-radius: var(--r-sm); padding: var(--s-2) var(--s-3); background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--fg); }
 .notice.err { background: color-mix(in srgb, var(--err) 14%, transparent); }
 .notice.dim { background: transparent; padding: 0; color: var(--dim); }
+
+/* A number box with routee's own steppers (components/NumberInput.svelte). */
+.num { position: relative; display: inline-flex; min-width: 0; max-width: 100%; }
+.num > .field { appearance: textfield; -moz-appearance: textfield; padding-right: 26px; }
+.num > .field::-webkit-inner-spin-button, .num > .field::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.num-steps { position: absolute; inset: 3px 3px 3px auto; width: 20px; display: flex; flex-direction: column; }
+.num-steps button { flex: 1 1 0; min-height: 0; display: flex; align-items: center; justify-content: center; border: 0; padding: 0; background: none; color: var(--dim); border-radius: 4px; touch-action: none; }
+@media (hover: hover) and (pointer: fine) { .num-steps button:hover { background: var(--fill-strong); color: var(--fg); } }
+.num-steps button:active { background: var(--fill-strong); color: var(--fg); }

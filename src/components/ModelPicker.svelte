@@ -1,18 +1,23 @@
 <!-- The model and effort pickers under a prompt box. The effort list follows the chosen model:
      only the levels it offers (with "auto", the levels any model offers). -->
 <script lang="ts">
-  import type { Effort, ModelEntry } from "../api";
+  import { api, type Effort, type ModelEntry } from "../api";
   import { ALL_EFFORTS, effortOptions } from "../chat-status";
   import type { SlashItem } from "../composer-types";
   import { sessionKey, store } from "../state.svelte";
+  import Select from "./Select.svelte";
 
   /** The enabled models, grouped by who runs them, as of the last render. */
   let groups = $state.raw<{ label: string; models: ModelEntry[] }[] | null>(null);
   let efforts = $state.raw<Effort[]>([]);
   let model = $state("");
   let effort = $state("");
+  /** Ids the engine says can run now: enabled, and signed in / installed / keyed. */
+  let usable = $state.raw(new Set<string>());
+  let renders = 0;
 
-  const enabled = () => store.config.router.catalog.filter((m) => m.enabled);
+  /** Only the models the user has enabled and that can run (not signed in: not listed). */
+  const enabled = () => store.config.router.catalog.filter((m) => m.enabled && usable.has(m.id));
 
   function save(what: "model" | "effort", v: string) {
     if (v) localStorage.setItem(sessionKey(what), v);
@@ -20,6 +25,16 @@
   }
 
   export function render() {
+    const seq = ++renders;
+    apply();
+    api.usableModels().then((ids) => {
+      if (seq !== renders) return;
+      usable = new Set(ids);
+      apply();
+    }).catch(() => {});
+  }
+
+  function apply() {
     const models = enabled();
     const want = localStorage.getItem(sessionKey("model")) ?? "";
     // Grouped by who runs them, so Codex's and opencode's models are listed like Claude's.
@@ -56,19 +71,9 @@
   }
 </script>
 
-<select class="field quiet" aria-label="Model" title="Model" value={model} onchange={(e) => { model = e.currentTarget.value; save("model", model); renderEffort(); }}>
-  {#if groups}
-    <option value="">Auto model</option>
-    {#each groups as g}
-      <optgroup label={g.label}>
-        {#each g.models as m}<option value={m.id}>{m.alias} · {m.level}{m.free ? " · free" : ""}</option>{/each}
-      </optgroup>
-    {/each}
-  {/if}
-</select>
-<select class="field quiet" aria-label="Effort" title="Effort" value={effort} onchange={(e) => { effort = e.currentTarget.value; save("effort", effort); }}>
-  {#if groups}
-    <option value="">Auto effort</option>
-    {#each efforts as e}<option value={e}>{e}</option>{/each}
-  {/if}
-</select>
+<Select quiet ariaLabel="Model" title="Model" value={model}
+  options={[{ value: "", label: "Auto model" }, ...(groups ?? []).flatMap((g) => g.models.map((m) => ({ value: m.id, label: `${m.alias} · ${m.level}${m.free ? " · free" : ""}`, group: g.label })))]}
+  onchange={(v) => { model = v; save("model", model); renderEffort(); }} />
+<Select quiet ariaLabel="Effort" title="Effort" value={effort}
+  options={[{ value: "", label: "Auto effort" }, ...(groups ? efforts : []).map((e) => ({ value: e, label: e }))]}
+  onchange={(v) => { effort = v; save("effort", effort); }} />

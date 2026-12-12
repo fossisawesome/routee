@@ -1,9 +1,9 @@
 <!-- Files picked (or dropped) to go with the next prompt. -->
 <script lang="ts">
-  import { open } from "@tauri-apps/plugin-dialog";
   import { flushSync } from "svelte";
   import { api } from "../api";
   import { pastedImages } from "../paste";
+  import { pickFiles } from "../pick";
   import Icon from "./Icon.svelte";
 
   let { onchange }: { onchange: () => void } = $props();
@@ -12,8 +12,8 @@
   let paths = $state.raw<string[]>([]);
 
   export async function pick() {
-    const r = await open({ multiple: true, title: "Attach files" });
-    if (r) add(Array.isArray(r) ? r : [r]);
+    const r = await pickFiles({ title: "Attach files" });
+    if (r) add(r);
   }
 
   export function add(more: string[]) {

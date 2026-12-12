@@ -52,5 +52,5 @@
   --scrim: rgb(0 0 0 / 0.45); --scrim-light: rgb(0 0 0 / 0.3);
   --focus-ring: var(--accent);
   --thumb: #fff; --danger-strong: #e81123;
-  --z-sheet-scrim: 5; --z-sheet: 6; --z-side-scrim: 7; --z-side: 8; --z-popover: 10; --z-comment: 25; --z-titlebar: 90; --z-toast: 100; --z-menu: 110;
+  --z-sheet-scrim: 5; --z-sheet: 6; --z-side-scrim: 7; --z-side: 8; --z-popover: 10; --z-comment: 25; --z-titlebar: 90; --z-toast: 100; --z-menu: 110; --z-tip: 120;
 }

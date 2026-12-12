@@ -122,6 +122,28 @@ pub fn list(cfg: &Config) -> Vec<Skill> {
     out
 }
 
+/// The skill list for a prompt that can't load plugins (Codex, opencode): one line per enabled
+/// skill with its SKILL.md path, so the model can read the ones that fit. Empty when none are enabled.
+/// Ends with a newline when not empty.
+pub fn prompt_section_for(skills: &[Skill]) -> String {
+    let lines: Vec<String> = skills
+        .iter()
+        .filter(|k| k.enabled)
+        .map(|k| format!("- {}: {} ({})", k.name, crate::store::clip(&k.description, 160), k.path))
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Skills are instruction packs. When one fits the task, Read its SKILL.md before starting:\n{}\n",
+        lines.join("\n")
+    )
+}
+
+pub fn prompt_section(cfg: &Config) -> String {
+    prompt_section_for(&list(cfg))
+}
+
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for e in std::fs::read_dir(src)?.flatten() {
@@ -185,6 +207,32 @@ mod tests {
     #[test]
     fn no_frontmatter() {
         assert_eq!(parse_frontmatter("# title"), (None, None));
+    }
+
+    fn skill(name: &str, enabled: bool) -> Skill {
+        Skill {
+            name: name.into(),
+            description: "does a thing".into(),
+            path: format!("/skills/{name}"),
+            source: "plugin".into(),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn prompt_section_lists_only_enabled_skills_with_paths() {
+        let text = prompt_section_for(&[skill("a", true), skill("b", false), skill("c", true)]);
+        assert_eq!(
+            text,
+            "Skills are instruction packs. When one fits the task, Read its SKILL.md before starting:\n\
+             - a: does a thing (/skills/a)\n- c: does a thing (/skills/c)\n"
+        );
+    }
+
+    #[test]
+    fn prompt_section_is_empty_without_enabled_skills() {
+        assert_eq!(prompt_section_for(&[]), "");
+        assert_eq!(prompt_section_for(&[skill("a", false)]), "");
     }
 
     #[test]

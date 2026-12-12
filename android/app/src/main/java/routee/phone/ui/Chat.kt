@@ -546,6 +546,7 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
     if (state.watching == id && state.queue.isNotEmpty()) QueueStrip(state.queue)
     CommandList(commands) { Composer.drafts[key] = "$it " }
     FileChips(files)
+    UsageStrip(state.usage)
     AttachSheet(attaching, { attaching = false }, host)
     InputBox(text, { Composer.drafts[key] = it }) {
         // Photos and files need a routee that takes them and an unlocked phone.

@@ -27,8 +27,6 @@ dialog.palette:not([open]) { display: none; }
 
   /* The thinking box folds open and shut instead of jumping. */
   :root { interpolate-size: allow-keywords; }
-  .msg-thinking::details-content { block-size: 0; overflow: clip; transition: block-size var(--dur-med) var(--ease-out), content-visibility var(--dur-med) allow-discrete; }
-  .msg-thinking[open]::details-content { block-size: auto; }
 
   /* Presses: every pressable thing gives way a little under the finger. Icon buttons give more. */
   :is(.tb-btn, .chip-x, .proj-add, .proj-toggle, .sess-item, .sess-more, .folder-chip, .trust-pill, .folder-btn,

@@ -4,6 +4,7 @@ mod accounts;
 mod alerts;
 mod agent_tools;
 mod artifacts;
+mod browse;
 mod checkpoint;
 mod claude;
 mod codex;
@@ -124,6 +125,12 @@ fn new_session(e: Eng, cwd: Option<String>) -> Res<store::Session> {
 #[tauri::command]
 fn set_session_cwd(e: Eng, id: String, cwd: String) -> Res<store::Session> {
     e.set_session_cwd(&id, cwd).map_err(err)
+}
+
+/// What is in a folder, for routee's own file picker. Read-only.
+#[tauri::command]
+async fn list_dir(path: Option<String>) -> Res<browse::Listing> {
+    browse::list(path.as_deref())
 }
 
 #[tauri::command]
@@ -339,6 +346,20 @@ struct AccountView {
     window_reset: i64,
     week_tokens: u64,
     pct: Option<u8>,
+    week_pct: Option<u8>,
+    week_reset: i64,
+}
+
+/// What routee has spent today against the daily cap (0 = no cap).
+#[derive(Serialize)]
+struct SpendView {
+    spent: f64,
+    cap: f64,
+}
+
+#[tauri::command]
+fn spend_today(e: Eng) -> SpendView {
+    SpendView { spent: e.state().spent_today(), cap: e.cfg().safety.max_day_usd }
 }
 
 /// Output tokens per day for each account or API, for the token dashboard.
@@ -367,6 +388,8 @@ fn list_accounts(e: Eng) -> Vec<AccountView> {
                 window_reset: if s.window_start > 0 { s.window_start + 5 * 3600 } else { 0 },
                 week_tokens: s.week_tokens,
                 pct: (a.token_budget_5h > 0).then(|| ((s.window_tokens * 100) / a.token_budget_5h).min(100) as u8),
+                week_pct: (a.token_budget_week > 0).then(|| ((s.week_tokens * 100) / a.token_budget_week).min(100) as u8),
+                week_reset: if s.week_start > 0 { s.week_start + 7 * 24 * 3600 } else { 0 },
                 account: a.clone(),
             }
         })
@@ -385,6 +408,7 @@ fn add_account(e: Eng, name: String, plan: String, token_budget_5h: u64) -> Res<
         plan,
         enabled: true,
         token_budget_5h,
+        token_budget_week: 0,
     };
     let a = acct.clone();
     e.update_cfg(|c| c.accounts.push(a)).map_err(err)?;
@@ -567,6 +591,13 @@ fn provider_status(e: Eng) -> Vec<ProviderStatus> {
             ProviderStatus { id: p.id.clone(), ready: ready.contains(&p.id), key_source: key_source.into() }
         })
         .collect()
+}
+
+/// The enabled catalog models that can run now (signed in, installed, key set): the model picker's list.
+#[tauri::command]
+fn usable_models(e: Eng) -> Vec<String> {
+    let cfg = e.cfg();
+    router::usable_ids(&cfg.router.catalog, &e.route_context(&cfg))
 }
 
 /// One Codex account as the accounts view shows it.
@@ -1080,6 +1111,7 @@ pub fn run() {
             new_session,
             set_session_cwd,
             new_scratch_folder,
+            list_dir,
             delete_session,
             rename_session,
             mark_session,
@@ -1100,6 +1132,7 @@ pub fn run() {
             read_image_file,
             opencode_models,
             list_accounts,
+            spend_today,
             output_log,
             add_account,
             update_account,
@@ -1120,6 +1153,7 @@ pub fn run() {
             set_theme,
             save_theme,
             provider_status,
+            usable_models,
             test_provider,
             rank_models,
             codex_status,

@@ -1,6 +1,7 @@
 // The building blocks of the design view, the one view still built by hand. Text always goes through textContent.
 import { h } from "./dom";
 import { icon, type IconName } from "./icons";
+import { anchorList, step, typeahead } from "./select";
 
 export { icon, type IconName };
 
@@ -81,11 +82,109 @@ export function textInput(o: { value?: string; placeholder?: string; type?: stri
   });
 }
 
-export function selectEl(o: { options: { value: string; label: string }[]; value: string; id?: string; onchange: (v: string) => void; ariaLabel?: string; width?: string }): HTMLSelectElement {
-  const s = h("select", { class: "field", id: o.id, "aria-label": o.ariaLabel, style: o.width ? { width: o.width } : undefined, onchange: (e: Event) => o.onchange((e.target as HTMLSelectElement).value) },
-    ...o.options.map((x) => h("option", { value: x.value }, x.label)));
-  s.value = o.value;
-  return s;
+/** routee's own dropdown for the design view: the same look and keys as components/Select.svelte. */
+export function selectEl(o: { options: { value: string; label: string; disabled?: boolean }[]; value: string; id?: string; onchange: (v: string) => void; ariaLabel?: string; width?: string }): HTMLElement {
+  const uid = `sel-${Math.random().toString(36).slice(2, 8)}`;
+  let value = o.value;
+  let list: HTMLElement | null = null;
+  let active = -1;
+  let typed = "";
+  let typedAt = 0;
+  const label = h("span", { class: "sel-value ellipsis" }, o.options.find((x) => x.value === value)?.label ?? "");
+  const t = h("button", { type: "button", id: o.id, class: "field sel", role: "combobox", "aria-label": o.ariaLabel, "aria-haspopup": "listbox", "aria-expanded": "false", style: o.width ? { width: o.width } : undefined },
+    label, h("span", { class: "sel-caret" }, icon("chevron", 14)));
+
+  function mark(i: number) {
+    active = i;
+    if (!list) return;
+    list.querySelectorAll<HTMLElement>(".sel-opt").forEach((el, j) => el.classList.toggle("on", j === i));
+    list.querySelector<HTMLElement>(`[data-i="${i}"]`)?.scrollIntoView({ block: "nearest" });
+    if (i >= 0) t.setAttribute("aria-activedescendant", `${uid}-${i}`);
+    else t.removeAttribute("aria-activedescendant");
+  }
+
+  function close(refocus = true) {
+    if (!list) return;
+    list.remove();
+    list = null;
+    t.setAttribute("aria-expanded", "false");
+    t.removeAttribute("aria-activedescendant");
+    window.removeEventListener("keydown", keys, true);
+    window.removeEventListener("mousedown", outside, true);
+    window.removeEventListener("scroll", follow, true);
+    window.removeEventListener("resize", gone);
+    window.removeEventListener("blur", gone);
+    if (refocus) t.focus();
+  }
+  const gone = () => close(false);
+
+  function pick(i: number) {
+    const x = o.options[i];
+    if (!x || x.disabled) return;
+    close();
+    if (x.value !== value) {
+      value = x.value;
+      label.textContent = x.label;
+      o.onchange(x.value);
+    }
+  }
+
+  function show() {
+    if (list || !o.options.length) return;
+    const cur = o.options.findIndex((x) => x.value === value);
+    list = h("div", { class: "popover sel-list", role: "listbox", tabindex: "-1", "aria-label": o.ariaLabel, onmousedown: (e: Event) => e.preventDefault() },
+      o.options.map((x, i) => h("button", { type: "button", tabindex: "-1", id: `${uid}-${i}`, "data-i": String(i), role: "option",
+        class: "sel-opt", "aria-selected": String(x.value === value), "aria-disabled": x.disabled ? "true" : undefined,
+        onpointerenter: () => { if (!x.disabled) mark(i); }, onclick: () => pick(i) }, x.label)));
+    t.after(list);
+    t.setAttribute("aria-expanded", "true");
+    mark(cur >= 0 && !o.options[cur].disabled ? cur : step(o.options, -1, 1));
+    anchorList(t, list);
+    window.addEventListener("keydown", keys, true);
+    window.addEventListener("mousedown", outside, true);
+    window.addEventListener("scroll", follow, true);
+    window.addEventListener("resize", gone);
+    window.addEventListener("blur", gone);
+  }
+
+  // While the list is up, the keys belong to it.
+  function keys(e: KeyboardEvent) {
+    if (!list || (e.altKey && e.key === "F4")) return;
+    if (e.key === "Tab") return close(false);
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.key === "ArrowDown") mark(step(o.options, active, 1));
+    else if (e.key === "ArrowUp") mark(step(o.options, active, -1));
+    else if (e.key === "Home") mark(step(o.options, -1, 1));
+    else if (e.key === "End") mark(step(o.options, -1, -1));
+    else if (e.key === "Enter" || e.key === " ") pick(active);
+    else if (e.key === "Escape") close();
+    else if (e.key.length === 1) {
+      const now = Date.now();
+      typed = now - typedAt > 600 ? e.key : typed + e.key;
+      typedAt = now;
+      const i = typeahead(o.options, typed, active);
+      if (i >= 0) mark(i);
+    }
+  }
+
+  function outside(e: Event) {
+    if (list && !list.contains(e.target as Node) && !t.contains(e.target as Node)) close(false);
+  }
+
+  function follow(e: Event) {
+    if (!t.isConnected) return close(false);
+    if (list && !list.contains(e.target as Node)) anchorList(t, list);
+  }
+
+  t.addEventListener("click", () => (list ? close() : show()));
+  t.addEventListener("keydown", (e) => {
+    if (!list && ["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) {
+      e.preventDefault();
+      show();
+    }
+  });
+  return t;
 }
 
 /** A quiet empty state. */
