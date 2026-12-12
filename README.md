@@ -162,8 +162,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   together:
   - Pin comments on an artboard (press `c`, then click). Agents read them, fix the design and
     resolve them with a reply.
-  - Ask an agent from the canvas, or press "apply comments", "2 variants" or "tidy to tokens".
-    The request is routed like any prompt.
+  - Ask an agent from the canvas. The request is routed like any prompt.
   - Shared design tokens (`tokens.css`) are inlined into every artboard, so a change there
     restyles them all.
   - Drag a label to move an artboard; drag its corner to resize. `f` fits the view.

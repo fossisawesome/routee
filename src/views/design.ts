@@ -56,9 +56,6 @@ export class DesignView {
     this.composer = h("div", { class: "prompt design-composer" },
       this.ask,
       h("div", { class: "design-actions" },
-        button("Apply comments", { kind: "plain", onclick: () => this.send("Address every open comment on the canvas, then resolve each one with a one-line reply.") }),
-        button("Two variants", { kind: "plain", onclick: () => this.variants() }),
-        button("Tidy to tokens", { kind: "plain", onclick: () => this.send("Make the artboards consistent with each other and with tokens.css. Move repeated colours, radii and spacing into tokens.css.") }),
         h("span", { class: "spacer" }),
         button(null, { kind: "primary", icon: "send", title: "Send (Enter)", onclick: () => this.send(this.ask.value) })));
     this.ask.addEventListener("keydown", (e) => {
@@ -560,11 +557,6 @@ export class DesignView {
   }
 
   // ---------- agents ----------
-
-  private variants() {
-    if (!this.selected) { toast("Select an artboard first", "err"); return; }
-    this.send(`Make two distinct variants of artboard ${this.selected}: duplicate it twice with design_duplicate (or copy the file), then change each one in a clearly different direction (layout, hierarchy or visual style). Name them by their direction.`);
-  }
 
   private async send(request: string) {
     const text = request.trim();
