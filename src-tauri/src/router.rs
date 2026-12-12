@@ -1161,6 +1161,73 @@ pub fn judged_with_attachments(judged: &str, notes: &[String]) -> String {
     }
 }
 
+/// What `adjust_pick` works from.
+pub struct Adjust<'a> {
+    pub level: Level,
+    pub effort: Effort,
+    pub why: String,
+    pub axes: &'a Axes,
+    /// The pick came from a judge (not a fixed default).
+    pub judged: bool,
+    pub confidence: Option<f32>,
+    /// The router is on.
+    pub enabled: bool,
+    /// No model, level or effort was chosen by the user, so staying on the session's model is allowed.
+    pub may_stick: bool,
+    pub last: Option<&'a str>,
+    pub catalog: &'a [ModelEntry],
+    pub ctx: &'a RouteContext,
+    pub sticky: StickyCtx,
+    pub opts: &'a ChooseOpts,
+}
+
+pub struct Adjusted {
+    pub level: Level,
+    pub effort: Effort,
+    pub why: String,
+    /// The session's model, when the pick stays on it.
+    pub sticky: Option<String>,
+    pub trace: Trace,
+}
+
+/// What happens to a judged pick before a model is chosen: low confidence raises the level one
+/// step, tempering eases an ask its scores don't back, then the session's model is kept when it
+/// can do the work. Every step is written to the trace.
+pub fn adjust_pick(a: Adjust) -> Adjusted {
+    let (mut level, mut effort, mut why) = (a.level, a.effort, a.why);
+    let mut trace = Trace { judged: Some(format!("{} {}", level.as_str(), effort.as_str())), ..Trace::default() };
+    if a.judged && a.enabled {
+        let (l, raised) = apply_confidence(level, a.confidence);
+        if raised {
+            trace.raised_from = Some(level.as_str().to_string());
+            why = format!("{why} · low confidence, raised to {}", l.as_str());
+            level = l;
+        }
+    }
+    if a.enabled {
+        let (l, e, changed) = temper(level, effort, a.axes);
+        if changed {
+            trace.eased_from = Some(format!("{} {}", level.as_str(), effort.as_str()));
+            why = format!("{why} · eased from {} {}", level.as_str(), effort.as_str());
+            (level, effort) = (l, e);
+        }
+    }
+    let mut sticky = None;
+    if a.enabled && a.may_stick {
+        let (pick, mut reason) = sticky_decision(level, a.last, a.catalog, a.ctx, &a.sticky);
+        // A model that can't see the image, just failed, or has too small a window isn't stayed on.
+        sticky = pick.filter(|id| match a.catalog.iter().find(|m| &m.id == id) {
+            Some(m) if !fits_request(m, a.opts) => {
+                reason = format!("left {}: it doesn't fit this request (image, window or a recent failure)", m.alias);
+                false
+            }
+            _ => true,
+        });
+        trace.sticky = Some(reason);
+    }
+    Adjusted { level, effort, why, sticky, trace }
+}
+
 /// Whether a model passes the soft filters of `candidates`: not cooling, can see the prompt's
 /// image, and has room for it. A model the router would stay on has to pass them too.
 pub fn fits_request(m: &ModelEntry, opts: &ChooseOpts) -> bool {
@@ -1380,6 +1447,66 @@ mod tier2_tests {
         c.put(key.clone(), 0, j, "haiku".into());
         assert_eq!(c.get(&key, 10).map(|(j, by)| (j.level, by)), Some((Level::Mid, "haiku".to_string())));
         assert!(c.get(&key, CACHE_TTL_SECS).is_none(), "an old judgment is dropped");
+    }
+
+    fn adjust<'a>(cat: &'a [ModelEntry], ctx: &'a RouteContext, opts: &'a ChooseOpts, axes: &'a Axes) -> Adjust<'a> {
+        Adjust {
+            level: Level::Mid,
+            effort: Effort::Medium,
+            why: "w".into(),
+            axes,
+            judged: true,
+            confidence: None,
+            enabled: true,
+            may_stick: true,
+            last: Some("sonnet"),
+            catalog: cat,
+            ctx,
+            sticky: StickyCtx { tokens: 50_000, idle_secs: Some(10), prefer_free: true },
+            opts,
+        }
+    }
+
+    #[test]
+    fn the_pick_steps_are_applied_in_order_and_traced() {
+        let cat = vec![entry("sonnet", "claude", Level::Strong, false)];
+        let (c, o) = (ctx(), ChooseOpts::default());
+        let axes = Axes::default();
+        // Low confidence raises mid to strong; a warm sonnet is then stayed on.
+        let a = adjust_pick(Adjust { confidence: Some(0.2), ..adjust(&cat, &c, &o, &axes) });
+        assert_eq!(a.level, Level::Strong);
+        assert_eq!(a.trace.raised_from.as_deref(), Some("mid"));
+        assert_eq!(a.trace.judged.as_deref(), Some("mid medium"), "the trace keeps what the judge asked");
+        assert_eq!(a.sticky.as_deref(), Some("sonnet"));
+        assert!(a.why.contains("low confidence"));
+        // A frontier ask the scores don't back is eased, and the delta is recorded.
+        let a = adjust_pick(Adjust { level: Level::Frontier, effort: Effort::Max, ..adjust(&cat, &c, &o, &axes) });
+        assert_eq!((a.level, a.effort), (Level::Strong, Effort::High));
+        assert_eq!(a.trace.eased_from.as_deref(), Some("frontier max"));
+    }
+
+    #[test]
+    fn a_user_choice_or_a_switched_off_router_skips_the_steps() {
+        let cat = vec![entry("sonnet", "claude", Level::Strong, false)];
+        let (c, o) = (ctx(), ChooseOpts::default());
+        let axes = Axes::default();
+        let a = adjust_pick(Adjust { may_stick: false, confidence: Some(0.1), ..adjust(&cat, &c, &o, &axes) });
+        assert_eq!(a.sticky, None);
+        assert_eq!(a.trace.sticky, None, "no sticky step ran");
+        let a = adjust_pick(Adjust { enabled: false, level: Level::Frontier, effort: Effort::Max, confidence: Some(0.1), ..adjust(&cat, &c, &o, &axes) });
+        assert_eq!((a.level, a.effort, a.sticky), (Level::Frontier, Effort::Max, None));
+        let a = adjust_pick(Adjust { judged: false, confidence: Some(0.1), ..adjust(&cat, &c, &o, &axes) });
+        assert_eq!(a.level, Level::Mid, "a fixed default has no confidence to act on");
+    }
+
+    #[test]
+    fn a_model_that_cannot_see_the_image_is_not_stayed_on() {
+        let cat = vec![entry("opencode/f", "opencode", Level::Strong, true)];
+        let (c, axes) = (ctx(), Axes::default());
+        let o = ChooseOpts { needs_vision: true, ..ChooseOpts::default() };
+        let a = adjust_pick(Adjust { level: Level::Strong, last: Some("opencode/f"), ..adjust(&cat, &c, &o, &axes) });
+        assert_eq!(a.sticky, None);
+        assert!(a.trace.sticky.unwrap().contains("doesn't fit"));
     }
 
     #[test]

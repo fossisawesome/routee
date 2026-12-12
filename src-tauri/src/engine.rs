@@ -930,49 +930,29 @@ impl Engine {
             }        }
         let judged_pick = (level, effort);
         let judge_ms = started.elapsed().as_millis() as u64;
-        let mut trace = router::Trace { judged: Some(format!("{} {}", level.as_str(), effort.as_str())), ..router::Trace::default() };
-        // A judge that says it isn't sure gets the benefit of the doubt: one level up.
-        if source == Source::Judge && cfg.router.enabled {
-            let (l, raised) = router::apply_confidence(level, confidence);
-            if raised {
-                trace.raised_from = Some(level.as_str().to_string());
-                why = format!("{why} · low confidence, raised to {}", l.as_str());
-                level = l;
-            }
-        }
-        // The judge overestimates: an xhigh, max or frontier pick its own scores don't back up
-        // comes down a step. What the user picks below is never tempered.
-        if cfg.router.enabled {
-            let (l, e, changed) = router::temper(level, effort, &axes);
-            if changed {
-                trace.eased_from = Some(format!("{} {}", level.as_str(), effort.as_str()));
-                why = format!("{why} · eased from {} {}", level.as_str(), effort.as_str());
-                (level, effort) = (l, e);
-            }
-        }
-
-        // Stay on the session's model when it can do the work: switching makes the new model
-        // re-read the whole conversation. Only for automatic picks, judged or not.
-        let mut sticky: Option<String> = None;
-        if cfg.router.enabled && !ov.any_choice() && ov.model.is_none() && pin.is_none() {
-            // How hard to stay depends on the chat's length, how long it has been idle, and
-            // whether the model costs anything (1.17 to 1.19).
-            let sctx = router::StickyCtx {
+        // Confidence, tempering and the stay-on-the-session-model rule: one pure step (router::adjust_pick).
+        let adjusted = router::adjust_pick(router::Adjust {
+            level,
+            effort,
+            why,
+            axes: &axes,
+            judged: source == Source::Judge,
+            confidence,
+            enabled: cfg.router.enabled,
+            may_stick: !ov.any_choice() && ov.model.is_none() && pin.is_none(),
+            last: last.as_deref(),
+            catalog,
+            ctx: &ctx,
+            sticky: router::StickyCtx {
                 tokens: conv_tokens,
                 idle_secs: before.and_then(|e| router::idle_secs(e, now())),
                 prefer_free: cfg.router.prefer_free,
-            };
-            let (pick, mut reason) = router::sticky_decision(level, last.as_deref(), catalog, &ctx, &sctx);
-            // A model that can't see the image, just failed, or has too small a window isn't stayed on.
-            sticky = pick.filter(|id| match catalog.iter().find(|m| &m.id == id) {
-                Some(m) if !router::fits_request(m, &opts) => {
-                    reason = format!("left {}: it doesn't fit this request (image, window or a recent failure)", m.alias);
-                    false
-                }
-                _ => true,
-            });
-            trace.sticky = Some(reason);
-        }
+            },
+            opts: &opts,
+        });
+        (level, effort, why) = (adjusted.level, adjusted.effort, adjusted.why);
+        let (sticky, trace) = (adjusted.sticky, adjusted.trace);
+        let mut trace = trace;
 
         // The effort picker: chosen, not learned from (a `/effort` in the prompt wins).
         if let (None, Some(e)) = (ov.effort, effort_pin) {
