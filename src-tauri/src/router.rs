@@ -778,6 +778,17 @@ pub fn history(entries: &[crate::store::Entry], max_msgs: usize, per_msg: usize,
     out
 }
 
+/// The recent conversation cut down for a judge outside the user's own accounts (an opencode
+/// model): each line to `per_msg` characters, the whole to `total`, dropping the oldest lines
+/// first. Less of the conversation leaves the machine (audit 9.1).
+pub fn clip_history(history: &[HistLine], per_msg: usize, total: usize) -> Vec<HistLine> {
+    let mut out: Vec<HistLine> = history.iter().map(|l| HistLine { text: clip_chars(&l.text, per_msg), ..l.clone() }).collect();
+    while out.len() > 1 && out.iter().map(|l| l.text.chars().count()).sum::<usize>() > total {
+        out.remove(0);
+    }
+    out
+}
+
 /// The model that answered the session's last turn: what holds the conversation in its cache.
 pub fn last_model(entries: &[crate::store::Entry]) -> Option<String> {
     entries.iter().rev().find_map(|e| match e {
@@ -1369,6 +1380,17 @@ mod tier2_tests {
         c.put(key.clone(), 0, j, "haiku".into());
         assert_eq!(c.get(&key, 10).map(|(j, by)| (j.level, by)), Some((Level::Mid, "haiku".to_string())));
         assert!(c.get(&key, CACHE_TTL_SECS).is_none(), "an old judgment is dropped");
+    }
+
+    #[test]
+    fn an_outside_judge_sees_less_of_the_conversation() {
+        let long = "x".repeat(400);
+        let h: Vec<HistLine> = (0..12).map(|_| HistLine { role: "user", text: long.clone(), model: None, effort: None }).collect();
+        let clipped = clip_history(&h, 150, 1500);
+        assert!(clipped.iter().all(|l| l.text.chars().count() <= 151), "150 characters and the ellipsis");
+        assert!(clipped.iter().map(|l| l.text.chars().count()).sum::<usize>() <= 1500);
+        assert!(clipped.len() < h.len(), "the oldest lines go first");
+        assert_eq!(clip_history(&[], 150, 1500).len(), 0);
     }
 
     #[test]

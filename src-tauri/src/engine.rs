@@ -710,7 +710,7 @@ impl Engine {
         if Self::judges_on_opencode(cfg, model) {
             opencode::ask(cfg, model, &format!("{system}{user}"), timeout, max_tokens).await
         } else {
-            self.ask_once(model, system, user, timeout.max(Duration::from_secs(30))).await
+            self.ask_once_as(model, system, user, timeout.max(Duration::from_secs(30)), true).await
         }
     }
 
@@ -893,7 +893,10 @@ impl Engine {
             let chain = self.judge_chain(&cfg);
             let current = last.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| format!("{} ({})", m.alias, m.level.as_str()));
             let system = router::judge_system(&Self::judge_prompt());
-            let user = router::judge_user(&Self::learned_examples(), &judged, &history, current.as_deref());
+            // A judge outside the user's own Claude and Codex accounts sees less of the chat.
+            let outside = chain.first().is_some_and(|m| Self::judges_on_opencode(&cfg, m));
+            let seen = if outside { router::clip_history(&history, 150, 1500) } else { history.clone() };
+            let user = router::judge_user(&Self::learned_examples(), &judged, &seen, current.as_deref());
             let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
             // Each judge in the chain gets a try. A reply that doesn't parse gets one retry from the
             // same judge; a judge that can't answer hands over to the next one.
@@ -1762,6 +1765,11 @@ impl Engine {
     /// its read-only sandbox, both in an empty folder of routee's own. Used by the router's judge.
     /// Returns the reply text.
     pub async fn ask_once(&self, model: &str, system: &str, prompt: &str, timeout: Duration) -> anyhow::Result<String> {
+        self.ask_once_as(model, system, prompt, timeout, false).await
+    }
+
+    /// `ask_once`; with `json` an API model is asked for a JSON object reply (the judge's).
+    async fn ask_once_as(&self, model: &str, system: &str, prompt: &str, timeout: Duration, json: bool) -> anyhow::Result<String> {
         let cfg = self.cfg();
         let entry = Self::model_entry(&cfg, model);
         let dir = routee_home().join("assistant");
@@ -1808,7 +1816,7 @@ impl Engine {
                 }
                 Runner::Api(p, model) => {
                     let messages = [Msg::User { text: prompt.to_string() }];
-                    let req = llm::Request { provider: &p, key: Self::provider_key(&cfg, &p), model: &model, system, messages: &messages, tools: &[], effort: Effort::Low };
+                    let req = llm::Request { provider: &p, key: Self::provider_key(&cfg, &p), model: &model, system, messages: &messages, tools: &[], effort: Effort::Low, json };
                     let cancel = Arc::new(AtomicBool::new(false));
                     let reply = llm::complete(&req, &mut llm::Quirks::default(), &mut |_| {}, &cancel).await.map_err(|e| anyhow::anyhow!(e.message))?;
                     Ok(reply.text)
@@ -1918,7 +1926,7 @@ impl Engine {
                    files changed and their current state, commands that matter, open problems and next steps. Be complete but compact."
                 .into(),
         });
-        let req = llm::Request { provider: p, key, model, system: "You write precise handoff summaries of coding sessions.", messages: &log, tools: &[], effort: Effort::Low };
+        let req = llm::Request { provider: p, key, model, system: "You write precise handoff summaries of coding sessions.", messages: &log, tools: &[], effort: Effort::Low, json: false };
         let mut q = llm::Quirks::default();
         let r = llm::complete(&req, &mut q, &mut |_: &str| {}, cancelled).await.map_err(|e| anyhow::anyhow!(e.message))?;
         anyhow::ensure!(!r.text.trim().is_empty(), "empty summary");
@@ -1990,7 +1998,7 @@ impl Engine {
             if cancelled.load(Ordering::SeqCst) {
                 break;
             }
-            let req = llm::Request { provider: p, key: key.clone(), model, system: &system, messages: &log, tools: &tools, effort: d.effort };
+            let req = llm::Request { provider: p, key: key.clone(), model, system: &system, messages: &log, tools: &tools, effort: d.effort, json: false };
             let sink = self.delta_sink(session_id);
             let mut on_text = move |t: &str| sink(t.to_string());
             let reply = match llm::complete(&req, &mut quirks, &mut on_text, cancelled).await {
