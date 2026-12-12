@@ -236,7 +236,9 @@ pub fn sync_codex(catalog: &mut Vec<ModelEntry>, models: &[crate::codex::CodexMo
 /// A cautious estimate from metadata alone, for when the judge can't run. Never frontier.
 pub fn metadata_level(m: &ZenModel, today: jiff::civil::Date) -> (Level, String) {
     let id = m.id.to_ascii_lowercase();
-    if ["lightning", "nano", "lite", "mini", "tiny", "small"].iter().any(|w| id.contains(w)) {
+    // Whole name parts only: "gemini" contains "mini", "polite" contains "lite".
+    let parts: Vec<&str> = id.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    if ["lightning", "nano", "lite", "mini", "tiny", "small"].iter().any(|w| parts.contains(w)) {
         return (Level::Light, "name marks a small, fast model".into());
     }
     if let Some(b) = param_billions(&id) {
@@ -482,6 +484,18 @@ mod tests {
 
     fn today() -> jiff::civil::Date {
         jiff::civil::date(2026, 12, 3)
+    }
+
+    #[test]
+    fn a_size_word_inside_another_word_does_not_mark_a_small_model() {
+        let base = zen().into_iter().next().unwrap();
+        for id in ["gemini-2.5-flash", "elite-model-9", "polite-7"] {
+            let m = ZenModel { id: id.into(), ..base.clone() };
+            let (level, _) = metadata_level(&m, today());
+            assert_ne!(level, Level::Light, "{id} is not a small model");
+        }
+        let m = ZenModel { id: "gpt-x-mini".into(), ..base.clone() };
+        assert_eq!(metadata_level(&m, today()).0, Level::Light, "a whole-word size marker still counts");
     }
 
     #[test]
