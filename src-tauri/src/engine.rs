@@ -975,8 +975,10 @@ impl Engine {
             }
             // The prompt after a routed turn says how that turn went (see `router_log::is_correction`).
             if let Some(prev) = before.and_then(log::last_log_id) {
-                if let Ok(line) = serde_json::to_string(&log::followup_row(&prev, &prompt)) {
-                    let _ = log::append(&log::log_path(), &line);
+                if let Some(row) = log::correction_row(&prev, &prompt) {
+                    if let Ok(line) = serde_json::to_string(&row) {
+                        let _ = log::append(&log::log_path(), &line);
+                    }
                 }
             }
             d.log_id = Some(id);

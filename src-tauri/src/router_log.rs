@@ -190,6 +190,12 @@ pub struct FollowupRow {
 }
 
 /// The followup row for the prompt that came after the turn routed as `prev_id`.
+/// The followup row for a prompt that pushes back on the turn before it, or nothing. Only
+/// corrections are logged, so the file holds no row for an ordinary follow-up.
+pub fn correction_row(prev_id: &str, prompt: &str) -> Option<FollowupRow> {
+    is_correction(prompt).then(|| followup_row(prev_id, prompt))
+}
+
 pub fn followup_row(prev_id: &str, prompt: &str) -> FollowupRow {
     FollowupRow { id: prev_id.into(), followup: Followup { corrected: is_correction(prompt) } }
 }
@@ -478,6 +484,12 @@ mod tests {
         assert_eq!(v, serde_json::json!({"id": "d1", "followup": {"corrected": true}}));
         let v = serde_json::to_value(followup_row("d1", "now add docs")).unwrap();
         assert_eq!(v["followup"]["corrected"], false);
+    }
+
+    #[test]
+    fn only_corrections_get_a_followup_row() {
+        assert!(correction_row("d1", "no, that's wrong").is_some());
+        assert!(correction_row("d1", "now add docs").is_none(), "an ordinary follow-up writes nothing");
     }
 
     #[test]
