@@ -52,6 +52,9 @@ pub struct Config {
     pub show_thinking: bool,
     /// Tell the desktop when a chat finishes or needs an answer while routee is behind.
     pub notifications: bool,
+    /// After a chat's first prompt, a small model (Claude's Haiku) writes its name. Off: the
+    /// name is the first line of the prompt.
+    pub auto_title: bool,
     /// The phone companion app. Only the phone commands change this.
     pub phone: PhoneConfig,
 }
@@ -108,6 +111,7 @@ impl Default for Config {
             trusted_folders: vec![],
             show_thinking: false,
             notifications: true,
+            auto_title: true,
             phone: PhoneConfig::default(),
         }
     }

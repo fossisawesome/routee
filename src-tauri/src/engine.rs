@@ -239,6 +239,32 @@ fn first_title(title: &str, raw_prompt: &str) -> Option<String> {
     Some(clip(shown.lines().next().unwrap_or("session"), 48))
 }
 
+const TITLE_SYSTEM: &str = "You name a chat from the first message someone sent in it. Reply with a title of 2 to 6 \
+    words that says what the chat is about. Plain text only: no quotes, no markdown, no trailing punctuation. \
+    Reply with the title and nothing else.";
+
+/// The text the title request gets: the first message, cut short. A long paste names nothing better.
+fn title_input(raw_prompt: &str) -> String {
+    raw_prompt.trim_start_matches('/').chars().take(1000).collect()
+}
+
+/// A model's reply as a chat name: the first non-empty line, with a "Title:" label, quotes and
+/// closing punctuation dropped and the length capped. None if nothing usable is left.
+fn clean_title(reply: &str) -> Option<String> {
+    let line = reply.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = match line.get(..6) {
+        Some(head) if head.eq_ignore_ascii_case("title:") => &line[6..],
+        _ => line,
+    };
+    let line = line
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '“' | '”' | '‘' | '’'))
+        .trim()
+        .trim_end_matches(['.', '!', '?', ':'])
+        .trim();
+    (!line.is_empty()).then(|| clip(line, 48))
+}
+
 impl Engine {
     pub fn new(app: AppHandle) -> Arc<Engine> {
         store::purge_side_chats();
@@ -409,6 +435,35 @@ impl Engine {
         }
         self.emit(UiEvent::Sessions);
         Ok(())
+    }
+
+    /// Replaces a chat's first-line name with one a small model wrote from its first prompt.
+    /// Only if the name is still `fallback`, so a rename made meanwhile wins. Any failure keeps
+    /// the fallback.
+    async fn name_chat(&self, id: &str, prompt: &str, fallback: &str) {
+        let cfg = self.cfg();
+        if !self.claude_available(&cfg) {
+            return;
+        }
+        let Ok(reply) = self.ask_once("haiku", TITLE_SYSTEM, &title_input(prompt), Duration::from_secs(45)).await else {
+            return;
+        };
+        let Some(title) = clean_title(&reply) else {
+            return;
+        };
+        let renamed = {
+            let mut map = self.sessions.lock().unwrap();
+            match map.get_mut(id) {
+                Some(s) if s.title == fallback => {
+                    s.title = title;
+                    store::save(s).is_ok()
+                }
+                _ => false,
+            }
+        };
+        if renamed {
+            self.emit(UiEvent::Sessions);
+        }
     }
 
     /// Pins a chat to the top of the list, or puts it away. Archiving unpins.
@@ -1129,8 +1184,13 @@ impl Engine {
 
         let first_turn = !session.entries.iter().any(|e| matches!(e, Entry::User { .. }));
         if let Some(title) = first_turn.then(|| first_title(&session.title, &raw_prompt)).flatten() {
-            self.edit(&session_id, |s| s.title = title);
+            self.edit(&session_id, |s| s.title = title.clone());
             self.emit(UiEvent::Sessions);
+            if self.cfg().auto_title && side.is_none() {
+                let engine = self.clone();
+                let (id, prompt) = (session_id.clone(), raw_prompt.clone());
+                tauri::async_runtime::spawn(async move { engine.name_chat(&id, &prompt, &title).await });
+            }
         }
         // Snapshot the folder before the prompt, so the session can be rewound to this point.
         // Only in a trusted project folder; a failure (no git, say) never stops the turn.
@@ -3615,6 +3675,25 @@ mod title_tests {
     #[test]
     fn a_chat_renamed_before_its_first_prompt_keeps_its_name() {
         assert_eq!(first_title("Login work", "fix the login"), None);
+    }
+
+    #[test]
+    fn a_model_reply_becomes_a_plain_short_name() {
+        assert_eq!(clean_title("Fix login redirect loop\n").as_deref(), Some("Fix login redirect loop"));
+        assert_eq!(clean_title("Title: Fix login loop.").as_deref(), Some("Fix login loop"));
+        assert_eq!(clean_title("  \"Fix the login.\"  ").as_deref(), Some("Fix the login"));
+        assert_eq!(clean_title("**Dark mode toggle**").as_deref(), Some("Dark mode toggle"));
+        assert_eq!(clean_title("\n\nFirst line wins\nsecond line").as_deref(), Some("First line wins"));
+        assert_eq!(clean_title("  \n ").as_deref(), None);
+        assert_eq!(clean_title("\"\"").as_deref(), None);
+        let long = clean_title(&"word ".repeat(40)).unwrap();
+        assert!(long.chars().count() <= 49, "{long}");
+    }
+
+    #[test]
+    fn the_request_carries_the_prompt_cut_short() {
+        assert_eq!(title_input("/fix the login"), "fix the login");
+        assert_eq!(title_input(&"x".repeat(5000)).chars().count(), 1000);
     }
 }
 

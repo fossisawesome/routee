@@ -221,6 +221,8 @@ export interface Config {
   /** Show the models' thinking in sessions, where the runner gives it out. */
   show_thinking: boolean;
   notifications: boolean;
+  /** A small model names a new chat from its first prompt. */
+  auto_title: boolean;
   /** The phone link. Changed only through `api.phone.save`. */
   phone: PhoneConfig;
 }

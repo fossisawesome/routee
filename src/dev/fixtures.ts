@@ -108,6 +108,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     agent: { max_steps: 60, bash_timeout_secs: 120, max_tool_output: 30000, context_window: 200000 },
     show_thinking: true,
     notifications: true,
+    auto_title: true,
     phone: {
       enabled: true, port: 7480, bind_addrs: ["100.101.102.103"], relay_url: "",
     },
