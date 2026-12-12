@@ -61,12 +61,8 @@
 {:else if e.kind === "clarify"}
   <div class="clarify">
     <div class="bold">A few questions first</div>
-    <div class="dim">For the best result, answer these, or run it as it is.</div>
+    <div class="dim">Answer these in your next message for the best result.</div>
     <ul>{#each e.questions as q}<li dir="auto">{q}</li>{/each}</ul>
-    <div class="hstack">
-      <Button kind="primary" onclick={() => view.answer(e.prompt, e.questions)}>Answer in prompt</Button>
-      <Button onclick={() => view.runAnyway(e.prompt)}>Run as is</Button>
-    </div>
   </div>
 {:else if e.kind === "file"}
   <div class="file-card">

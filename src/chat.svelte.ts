@@ -16,7 +16,6 @@ import { recentFolders, showContext, type SettingsPage } from "./projects";
 import { MODES, sessionKey, store } from "./state.svelte";
 import { toast } from "./toasts.svelte";
 import { designRequest } from "./tools";
-import { runAsIsText } from "./go-override";
 import { Transcript } from "./transcript.svelte";
 import Chat from "./views/Chat.svelte";
 
@@ -754,21 +753,6 @@ export class SessionView {
       this.input.value = this.histPos >= 0 ? this.history[this.history.length - 1 - this.histPos] : "";
       this.saveDraft();
     }
-  }
-
-  answer(prompt: string, questions: string[]) {
-    // For design-tab prompts, answer against the request rather than the whole brief.
-    const req = designRequest(prompt);
-    const base = req !== null ? `On the routee design canvas: ${req}` : prompt;
-    this.input.value = `${base}\n\n${questions.map((q) => `${q}\n→ `).join("\n")}`;
-    this.autosize();
-    this.input.focus();
-  }
-
-  async runAnyway(prompt: string) {
-    if (!this.session || this.busy) return;
-    const text = runAsIsText(prompt);
-    await api.sendPrompt(this.session.id, text, store.mode).catch((err) => toast(String(err), "err"));
   }
 
   /** Sends a prompt from another view (design tab) into the current session. */
