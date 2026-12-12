@@ -434,8 +434,21 @@ pub fn rank_prompt(to_rank: &[(&ModelEntry, Option<&ZenModel>)], stats: &BTreeMa
 
 /// Reads the judge's reply. Entries with an unknown level are dropped; no valid entry is an error.
 pub fn parse_ranks(text: &str) -> Result<Vec<(String, Level, String)>, String> {
-    let (Some(a), Some(b)) = (text.find('{'), text.rfind('}')) else { return Err("no JSON in the reply".into()) };
-    let v: Value = serde_json::from_str(&text[a..=b]).map_err(|e| format!("bad JSON: {e}"))?;
+    // The same scanner as the judge's: the last object with a "ranks" list wins, so a stray brace
+    // after the answer does not break it.
+    let mut last_err = "no JSON in the reply".to_string();
+    let mut found = None;
+    for obj in crate::router::json_objects(text).into_iter().rev() {
+        match serde_json::from_str::<Value>(obj) {
+            Ok(v) if v.get("ranks").is_some() => {
+                found = Some(v);
+                break;
+            }
+            Ok(_) => last_err = "no \"ranks\" list".into(),
+            Err(e) => last_err = format!("bad JSON: {e}"),
+        }
+    }
+    let v = found.ok_or(last_err)?;
     let list = v.get("ranks").and_then(|r| r.as_array()).ok_or("no \"ranks\" list")?;
     let out: Vec<(String, Level, String)> = list
         .iter()
@@ -484,6 +497,14 @@ mod tests {
 
     fn today() -> jiff::civil::Date {
         jiff::civil::date(2026, 12, 3)
+    }
+
+    #[test]
+    fn ranks_are_read_from_the_reply_even_with_a_stray_brace() {
+        let reply = "{\"ranks\":[{\"id\":\"a\",\"level\":\"mid\",\"why\":\"x\"}]} (see the note {above})";
+        let r = parse_ranks(reply).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, "a");
     }
 
     #[test]

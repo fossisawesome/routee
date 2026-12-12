@@ -421,12 +421,25 @@ pub struct Judged {
 
 /// Pulls the first balanced JSON object out of a model reply and validates it strictly.
 pub fn parse_judge(text: &str) -> Result<Judged, String> {
-    let json = extract_json_object(text).ok_or("judge reply had no JSON object")?;
+    // The answer comes last: a reasoning model may write scratch objects before it. Take the last
+    // object that reads as a judgment; report the last one's problem if none does.
+    let mut last_err = "judge reply had no JSON object".to_string();
+    for json in json_objects(text).into_iter().rev() {
+        match judged_from(json) {
+            Ok(j) => return Ok(j),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+fn judged_from(json: &str) -> Result<Judged, String> {
     let out: JudgeOut = serde_json::from_str(json).map_err(|e| format!("judge JSON invalid: {e}"))?;
     let lv = out.level.or(out.model).ok_or("judge gave no level")?;
     let level = Level::parse(&lv).ok_or_else(|| format!("judge picked unknown level '{lv}'"))?;
     let effort = Effort::parse(&out.effort).ok_or_else(|| format!("judge picked unknown effort '{}'", out.effort))?;
     Ok(Judged {
+
         axes: out.axes.clamped(),
         level,
         effort,
@@ -435,10 +448,12 @@ pub fn parse_judge(text: &str) -> Result<Judged, String> {
     })
 }
 
-fn extract_json_object(text: &str) -> Option<&str> {
-    let start = text.find('{')?;
-    let (mut depth, mut in_str, mut escaped) = (0i32, false, false);
-    for (i, &c) in text.as_bytes().iter().enumerate().skip(start) {
+/// Every top-level JSON object in the text, in order. Braces inside strings are ignored. Shared by
+/// the judge and ranking parsers, so both read a reply the same way.
+pub fn json_objects(text: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let (mut start, mut depth, mut in_str, mut escaped) = (None::<usize>, 0i32, false, false);
+    for (i, &c) in text.as_bytes().iter().enumerate() {
         if in_str {
             match c {
                 _ if escaped => escaped = false,
@@ -449,18 +464,25 @@ fn extract_json_object(text: &str) -> Option<&str> {
             continue;
         }
         match c {
-            b'"' => in_str = true,
-            b'{' => depth += 1,
-            b'}' => {
+            b'"' if depth > 0 => in_str = true,
+            b'{' => {
+                if depth == 0 {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' if depth > 0 => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(&text[start..=i]);
+                    if let Some(s) = start.take() {
+                        out.push(&text[s..=i]);
+                    }
                 }
             }
             _ => {}
         }
     }
-    None
+    out
 }
 
 pub const DEFAULT_JUDGE_PROMPT: &str = r#"You triage coding requests for an agent harness. Do not solve them.
@@ -641,6 +663,13 @@ pub fn judge_input(system: &str, examples: &[String], mode: &str, prompt: &str, 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_judge_answer_is_the_last_object_not_an_earlier_scratch_one() {
+        let reply = "Scratch: {\"level\":\"light\",\"effort\":\"low\"} then the answer {\"level\":\"strong\",\"effort\":\"high\",\"why\":\"x\"}";
+        let j = parse_judge(reply).unwrap();
+        assert_eq!((j.level, j.effort), (Level::Strong, Effort::High));
+    }
+
     use super::*;
 
     fn ctx() -> RouteContext {
