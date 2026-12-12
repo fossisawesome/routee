@@ -17,6 +17,7 @@ import { MODES, sessionKey, store } from "./state.svelte";
 import { toast } from "./toasts.svelte";
 import { designRequest } from "./tools";
 import { runAsIsText } from "./go-override";
+import { answeredPrompt } from "./clarify";
 import { Transcript } from "./transcript.svelte";
 import Chat from "./views/Chat.svelte";
 
@@ -756,13 +757,15 @@ export class SessionView {
     }
   }
 
-  answer(prompt: string, questions: string[]) {
+  /** Sends the request again with the answers to the judge's questions in it. */
+  async sendAnswers(prompt: string, questions: string[], answers: string[]) {
+    if (!this.session || this.busy) return;
     // For design-tab prompts, answer against the request rather than the whole brief.
     const req = designRequest(prompt);
     const base = req !== null ? `On the routee design canvas: ${req}` : prompt;
-    this.input.value = `${base}\n\n${questions.map((q) => `${q}\n→ `).join("\n")}`;
-    this.autosize();
-    this.input.focus();
+    const text = answeredPrompt(base, questions, answers);
+    if (text === null) return;
+    await api.sendPrompt(this.session.id, text, store.mode).catch((err) => toast(String(err), "err"));
   }
 
   async runAnyway(prompt: string) {
