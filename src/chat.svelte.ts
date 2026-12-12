@@ -9,6 +9,7 @@ import { markSeen } from "./chat-status";
 import RewindDialog from "./components/RewindDialog.svelte";
 import type { AttachHandle, FolderHandle, FolderSource, PickerHandle, QueueHandle, SlashHandle, SlashItem } from "./composer-types";
 import { Drafts } from "./drafts";
+import { withQuote } from "./reply";
 import { kfmt } from "./format";
 import { layer } from "./modal";
 import { recentFolders, showContext, type SettingsPage } from "./projects";
@@ -163,6 +164,14 @@ export class SessionView {
 
   focus() {
     this.input.focus();
+  }
+
+  /** Reply to selected transcript text: quotes it in the prompt box. */
+  quote(selected: string) {
+    this.input.value = withQuote(this.input.value, selected);
+    this.autosize();
+    this.input.focus();
+    this.input.setSelectionRange(this.input.value.length, this.input.value.length);
   }
 
   async refreshSessions() {

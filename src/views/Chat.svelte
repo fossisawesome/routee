@@ -13,6 +13,7 @@
   import PreviewPane from "../components/PreviewPane.svelte";
   import FolderPicker from "../components/FolderPicker.svelte";
   import ModelPicker from "../components/ModelPicker.svelte";
+  import ReplyPop from "../components/ReplyPop.svelte";
   import QueueBar from "../components/QueueBar.svelte";
   import SlashMenu from "../components/SlashMenu.svelte";
   import Entry from "../components/transcript/Entry.svelte";
@@ -96,6 +97,8 @@
     <FindBar bind:this={view.findBar} root={view.thread} close={() => { view.finding = false; view.focus(); }} />
   {/key}
 {/if}
+
+<ReplyPop root={() => view.thread} reply={(t) => view.quote(t)} />
 
 <div bind:this={view.scroller} class="transcript">
   <!-- The observer holds this very element: it must never be recreated. -->
