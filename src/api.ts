@@ -442,6 +442,8 @@ export const api = {
 
   routePreview: (prompt: string, mode: Mode) => invoke<Decision>("route_preview", { prompt, mode }),
   getJudgePrompt: () => invoke<string>("get_judge_prompt"),
+  savePastedImage: (bytes: Uint8Array, ext: string) => invoke<string>("save_pasted_image", bytes, { headers: { ext } }),
+  readImageFile: async (path: string) => new Uint8Array(await invoke<ArrayBuffer>("read_image_file", { path })),
   saveJudgePrompt: (text: string) => invoke<void>("save_judge_prompt", { text }),
   opencodeModels: () => invoke<string[]>("opencode_models"),
 

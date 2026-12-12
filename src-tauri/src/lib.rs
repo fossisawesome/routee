@@ -248,6 +248,63 @@ async fn route_preview(e: Eng<'_>, prompt: String, mode: String) -> Res<router::
     Ok(e.route(&prompt, &mode).await.0)
 }
 
+/// Extension for a pasted image: only the formats the models take; anything else becomes png.
+fn pasted_ext(ext: &str) -> &'static str {
+    match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "jpg",
+        "gif" => "gif",
+        "webp" => "webp",
+        _ => "png",
+    }
+}
+
+const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+
+/// Saves an image pasted into the prompt box so it can be attached like a picked file.
+/// Body is the raw bytes; the `ext` header names the format.
+#[tauri::command]
+fn save_pasted_image(request: tauri::ipc::Request<'_>) -> Res<String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("expected raw image bytes".into()) };
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return Err("image is empty or too large".into());
+    }
+    let ext = request.headers().get("ext").and_then(|v| v.to_str().ok()).unwrap_or("png");
+    let dir = config::routee_home().join("pasted");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let path = dir.join(format!("pasted-{ms}.{}", pasted_ext(ext)));
+    std::fs::write(&path, bytes).map_err(err)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Bytes of an attached image, for the thumbnail. Image files only, size-capped.
+#[tauri::command]
+fn read_image_file(path: String) -> Res<tauri::ipc::Response> {
+    let ext = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
+        return Err("not an image".into());
+    }
+    let bytes = std::fs::read(&path).map_err(err)?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err("image too large for a preview".into());
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[cfg(test)]
+mod pasted_tests {
+    use super::pasted_ext;
+
+    #[test]
+    fn pasted_ext_keeps_known_formats_and_defaults_to_png() {
+        assert_eq!(pasted_ext("JPEG"), "jpg");
+        assert_eq!(pasted_ext(".webp"), "webp");
+        assert_eq!(pasted_ext("gif"), "gif");
+        assert_eq!(pasted_ext("../../x.exe"), "png");
+        assert_eq!(pasted_ext(""), "png");
+    }
+}
+
 #[tauri::command]
 fn get_judge_prompt() -> String {
     Engine::judge_prompt()
@@ -1038,6 +1095,8 @@ pub fn run() {
             route_preview,
             get_judge_prompt,
             save_judge_prompt,
+            save_pasted_image,
+            read_image_file,
             opencode_models,
             list_accounts,
             add_account,
