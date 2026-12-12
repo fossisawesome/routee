@@ -784,7 +784,7 @@ impl Engine {
     /// Decides model and effort for a prompt. Never fails: without a judgment it takes a fixed pick.
     /// Returns the decision, the prompt with overrides stripped, and whether `/go` was given.
     pub async fn route(&self, raw_prompt: &str, mode: &str) -> (Decision, String, bool) {
-        self.route_for(raw_prompt, mode, 0, None, None, None).await
+        self.route_for(raw_prompt, mode, 0, &[], None, None, None).await
     }
 
     /// `route` for a session. `attached` is how many files came with the prompt (for the route log).
@@ -796,6 +796,7 @@ impl Engine {
         raw_prompt: &str,
         mode: &str,
         attached: usize,
+        attached_notes: &[String],
         pin: Option<&str>,
         effort_pin: Option<Effort>,
         session: Option<&crate::store::Session>,
@@ -826,6 +827,8 @@ impl Engine {
         } else {
             prompt.clone()
         };
+        // Attached files: the judge gets their names and sizes (the bodies stay out).
+        let judged = router::judged_with_attachments(&judged, attached_notes);
         let opencode_ok = self.opencode_available(&cfg);
         let ctx = RouteContext {
             trusted: session.is_some_and(|s| self.is_trusted(&s.cwd)),
@@ -1124,10 +1127,10 @@ impl Engine {
 
     /// Text files are put in the prompt; images are copied beside the session for the runners
     /// that can look at them. Returns the text to append and a line naming what was attached.
-    fn take_attachments(&self, session_id: &str, paths: &[String]) -> anyhow::Result<(String, Vec<std::path::PathBuf>, Vec<String>)> {
+    fn take_attachments(&self, session_id: &str, paths: &[String]) -> anyhow::Result<(String, Vec<std::path::PathBuf>, Vec<String>, Vec<String>)> {
         const MAX_TEXT: u64 = 256 * 1024;
         const MAX_IMAGE: u64 = 10 * 1024 * 1024;
-        let (mut text, mut images, mut names) = (String::new(), vec![], vec![]);
+        let (mut text, mut images, mut names, mut notes) = (String::new(), vec![], vec![], vec![]);
         for p in paths {
             let path = std::path::Path::new(p);
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
@@ -1140,15 +1143,17 @@ impl Engine {
                 let copy = dir.join(format!("{}-{name}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
                 std::fs::copy(path, &copy)?;
                 images.push(copy);
+                notes.push(router::attachment_line(&name, None, meta.len()));
             } else {
                 anyhow::ensure!(meta.len() <= MAX_TEXT, "can't attach {name}: text files can be up to 256 KB");
                 let body = std::fs::read(path)?;
                 let body = String::from_utf8(body).map_err(|_| anyhow::anyhow!("can't attach {name}: only text files and images (png, jpg, gif, webp) can be attached"))?;
+                notes.push(router::attachment_line(&name, Some(&body), meta.len()));
                 text.push_str(&format!("\n\n<attached file=\"{}\">\n{}\n</attached>", name.replace('"', "'"), body.trim_end()));
             }
             names.push(name);
         }
-        Ok((text, images, names))
+        Ok((text, images, names, notes))
     }
 
     /// Runs one turn, then the next queued prompt if the turn ended normally.
@@ -1161,7 +1166,7 @@ impl Engine {
             cap <= 0.0 || spent < cap,
             "today's spend cap is reached (${spent:.2} of ${cap:.2}); raise it in the router tab's safety settings, or wait until tomorrow"
         );
-        let (mut attached_text, images, attached_names) = self.take_attachments(&session_id, &opts.attachments)?;
+        let (mut attached_text, images, attached_names, attached_notes) = self.take_attachments(&session_id, &opts.attachments)?;
         let side = session.side_of.as_deref();
         if let Some(main) = side {
             attached_text.push_str(&self.session(main)?.for_side_chat(16_000));
@@ -1227,7 +1232,7 @@ impl Engine {
         let turn_started = std::time::SystemTime::now();
         let turn_clock = Instant::now();
         let entries_before = self.session(&session_id).map(|s| s.entries.len()).unwrap_or(0);
-        let result = self.clone().turn(&session_id, &raw_prompt, &attached_text, &mode, attached_names.len(), first_turn, &opts, &cancelled).await;
+        let result = self.clone().turn(&session_id, &raw_prompt, &attached_text, &mode, attached_names.len(), &attached_notes, first_turn, &opts, &cancelled).await;
         let failed = result.is_err();
         if let Err(e) = result {
             self.notice(&session_id, "err", e.to_string());
@@ -1272,6 +1277,7 @@ impl Engine {
         attached: &str,
         mode: &str,
         attached_files: usize,
+        attached_notes: &[String],
         first_turn: bool,
         opts: &SendOpts,
         cancelled: &Arc<AtomicBool>,
@@ -1281,7 +1287,7 @@ impl Engine {
         // The judge can take seconds; a stop during it ends the turn at once (dropping the
         // judge's run kills it).
         let snapshot = self.session(session_id).ok();
-        let routed = self.route_for(raw_prompt, mode, attached_files, opts.pin.as_deref(), opts.effort, snapshot.as_ref());
+        let routed = self.route_for(raw_prompt, mode, attached_files, attached_notes, opts.pin.as_deref(), opts.effort, snapshot.as_ref());
         tokio::pin!(routed);
         let (decision, mut prompt, go) = loop {
             tokio::select! {

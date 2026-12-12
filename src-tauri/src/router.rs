@@ -921,8 +921,40 @@ pub fn kept_last_pick(entries: &[crate::store::Entry], level: Level, effort: Eff
     }
 }
 
+/// One line for the judge about an attached file: its name and size, so "review this" next to
+/// a 4,000-line file is not judged as a light task. Text files count lines and kilobytes;
+/// images only say they are images. The file body never goes to the judge.
+pub fn attachment_line(name: &str, text: Option<&str>, bytes: u64) -> String {
+    match text {
+        Some(body) => format!("[attached: {name} ({} lines, {} KB)]", body.lines().count(), bytes.div_ceil(1024).max(1)),
+        None => format!("[attached: {name} (image)]"),
+    }
+}
+
+/// The prompt the judge sees: the request, then one line per attached file (empty if none).
+pub fn judged_with_attachments(judged: &str, notes: &[String]) -> String {
+    if notes.is_empty() {
+        judged.to_string()
+    } else {
+        format!("{judged}\n{}", notes.join("\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attached_file_size_reaches_the_judge() {
+        let big = "line\n".repeat(4000);
+        let line = super::attachment_line("app.rs", Some(&big), 20_480);
+        assert_eq!(line, "[attached: app.rs (4000 lines, 20 KB)]");
+        let judged = super::judged_with_attachments("review this", std::slice::from_ref(&line));
+        assert!(judged.starts_with("review this\n"));
+        assert!(judged.contains("4000 lines"), "the judge must see the size");
+        assert_eq!(super::judged_with_attachments("review this", &[]), "review this");
+        assert_eq!(super::attachment_line("shot.png", None, 900), "[attached: shot.png (image)]");
+        assert_eq!(super::attachment_line("tiny.txt", Some("a"), 1), "[attached: tiny.txt (1 lines, 1 KB)]");
+    }
+
     #[test]
     fn a_secret_in_the_request_or_history_never_reaches_the_judge() {
         let history = vec![HistLine { role: "user", text: "my key is sk-ant-api03-AbCdEf1234567890XYZ".into(), model: None, effort: None }];
