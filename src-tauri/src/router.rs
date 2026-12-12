@@ -314,7 +314,7 @@ pub fn usable(m: &ModelEntry, ctx: &RouteContext) -> bool {
 const XHIGH_DEPTH: f32 = 0.75;
 const MAX_DEPTH: f32 = 0.90;
 /// Breadth an automatic pick needs before it may ask for a frontier model.
-const FRONTIER_BREADTH: f32 = 0.55;
+const FRONTIER_BREADTH: f32 = 0.6;
 
 /// Reins in an automatic pick that its own scores don't back up. The judge
 /// tends to overestimate: xhigh and max need deep work, and frontier needs broad work. Explicit
@@ -964,6 +964,16 @@ mod tests {
         assert_eq!(vague.breadth(), 0.0, "a vague request asks questions, it doesn't need a bigger model");
         let wide = Axes { scope: 0.6, context: 0.5, ..Axes::default() };
         assert!((wide.breadth() - (0.55 * 0.6 + 0.45 * 0.5)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn frontier_needs_breadth_of_0_6() {
+        let narrow = Axes { scope: 0.57, context: 0.57, ..Axes::default() };
+        let (l, _, changed) = temper(Level::Frontier, Effort::High, &narrow);
+        assert_eq!(l, Level::Strong, "breadth 0.57 is below the 0.6 gate");
+        assert!(changed);
+        let broad = Axes { scope: 0.62, context: 0.62, ..Axes::default() };
+        assert_eq!(temper(Level::Frontier, Effort::High, &broad).0, Level::Frontier);
     }
 
     #[test]
