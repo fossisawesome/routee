@@ -42,7 +42,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -84,17 +83,11 @@ fun SheetHost(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalSheets provides sheets) {
         Box(Modifier.fillMaxSize()) {
             val covered = sheets.entries.any { it.wanted }
-            // In the Glass look a sheet sees the screen behind it, not just the backdrop.
-            val outer = LocalGlass.current
-            val screen = outer?.let { o -> val l = rememberGraphicsLayer(); remember(l, o) { GlassSource(l, o) } }
             Box(
                 Modifier.fillMaxSize()
-                    .then(if (screen != null) Modifier.glassSource(screen) else Modifier)
                     .then(if (covered) Modifier.clearAndSetSemantics {} else Modifier),
             ) { content() }
-            CompositionLocalProvider(LocalGlass provides (screen ?: outer)) {
-                for (entry in sheets.entries) key(entry) { SheetView(sheets, entry) }
-            }
+            for (entry in sheets.entries) key(entry) { SheetView(sheets, entry) }
         }
     }
 }
@@ -176,7 +169,7 @@ private fun SheetView(sheets: Sheets, entry: SheetEntry) {
                     alpha = if (height == 0) 0f else 1f
                     translationY = (1f - shown.value) * height
                 }
-                .surface(28.dp, c.surface, null, strong = true, topOnly = true)
+                .surface(28.dp, c.surface, null, topOnly = true)
                 // Taps on the sheet itself don't fall through to the shade behind. Not `clickable`:
                 // that would read the whole sheet out as one button.
                 .pointerInput(Unit) { detectTapGestures { } }
