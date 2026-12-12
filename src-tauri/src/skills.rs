@@ -71,10 +71,53 @@ fn scan(dir: &Path, source: &str, cfg: &Config, out: &mut Vec<Skill>) {
     }
 }
 
+/// Where marketplace plugins keep their files: `plugins/marketplaces` (cloned catalogues) and
+/// `plugins/cache` (installed versions), under `~/.claude` and under every account's config dir.
+pub fn plugin_roots(cfg: &Config) -> Vec<PathBuf> {
+    let mut homes = vec![dirs::home_dir().unwrap_or_default().join(".claude")];
+    homes.extend(cfg.accounts.iter().map(|a| a.resolved_config_dir()));
+    let mut roots: Vec<PathBuf> = vec![];
+    for home in homes {
+        for sub in ["marketplaces", "cache"] {
+            let r = home.join("plugins").join(sub);
+            if r.is_dir() && !roots.contains(&r) {
+                roots.push(r);
+            }
+        }
+    }
+    roots
+}
+
+/// Collects every `skills` folder under `root`, at most `depth` levels down. Symlinks are not
+/// followed, so a loop in a plugin cache cannot hang the scan.
+pub fn find_skill_dirs(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    for e in rd.flatten() {
+        let is_real_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if !is_real_dir {
+            continue;
+        }
+        let p = e.path();
+        if p.file_name().and_then(|n| n.to_str()) == Some("skills") {
+            out.push(p.clone());
+        }
+        if depth > 0 {
+            find_skill_dirs(&p, depth - 1, out);
+        }
+    }
+}
+
 pub fn list(cfg: &Config) -> Vec<Skill> {
     let mut out = vec![];
     scan(&routee_skills_dir(), "routee", cfg, &mut out);
     scan(&claude_skills_dir(), "claude", cfg, &mut out);
+    for root in plugin_roots(cfg) {
+        let mut found = vec![];
+        find_skill_dirs(&root, 6, &mut found);
+        for d in found {
+            scan(&d, "plugin", cfg, &mut out);
+        }
+    }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
@@ -142,5 +185,23 @@ mod tests {
     #[test]
     fn no_frontmatter() {
         assert_eq!(parse_frontmatter("# title"), (None, None));
+    }
+
+    #[test]
+    fn finds_skills_folders_inside_marketplace_plugins() {
+        let root = std::env::temp_dir().join(format!("routee-mkt-{}", uuid::Uuid::new_v4()));
+        // marketplaces/<market>/plugins/<plugin>/skills/<skill>/SKILL.md
+        let nested = root.join("marketplaces").join("m").join("plugins").join("p").join("skills");
+        std::fs::create_dir_all(nested.join("deep-skill")).unwrap();
+        std::fs::write(nested.join("deep-skill").join("SKILL.md"), "---\nname: deep\n---\n").unwrap();
+        // A `skills` folder deeper than the limit is not reached.
+        let too_deep = root.join("a").join("b").join("c").join("d").join("e").join("skills");
+        std::fs::create_dir_all(&too_deep).unwrap();
+
+        let mut found = vec![];
+        find_skill_dirs(&root, 4, &mut found);
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(found, vec![nested]);
     }
 }

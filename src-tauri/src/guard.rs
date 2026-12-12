@@ -146,6 +146,7 @@ impl Guard {
         }
         let read_roots = [crate::skills::routee_skills_dir(), crate::skills::claude_skills_dir()]
             .into_iter()
+            .chain(crate::skills::plugin_roots(cfg))
             .filter_map(|p| crate::trust::canonical(&p.to_string_lossy()))
             .collect();
         Guard { project: crate::trust::canonical(cwd), secret, read_roots }
