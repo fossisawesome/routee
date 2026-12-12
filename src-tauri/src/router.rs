@@ -896,6 +896,9 @@ mod tests {
         assert!(!usable(oc, &c), "opencode runs project code");
         let cl = cat.iter().find(|m| m.provider == "claude").unwrap();
         assert!(usable(cl, &c), "Claude still runs in plan mode");
+        let mut cx = cl.clone();
+        cx.provider = "codex".into();
+        assert!(!usable(&cx, &c), "Codex runs project code");
     }
 
     #[test]
