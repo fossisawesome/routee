@@ -137,8 +137,46 @@ fn model_name(e: &ModelEntry) -> &str {
 /// Entries whose level comes from ranking (the judge or the metadata fallback).
 pub fn is_ranked(e: &ModelEntry) -> bool {
     // Codex's default model (`codex/default`, or the listed model Codex marks as its default) is
-    // its flagship: a fixed tier, like Claude's.
-    !e.pinned && claude_level(&e.id).is_none() && !(e.provider == "codex" && (e.id == "codex/default" || e.level_by == "codex"))
+    // its flagship: a fixed tier, like Claude's. A Claude family the table doesn't know yet is
+    // left out too: the judge must not rank a model whose tier routee hasn't been told.
+    !e.pinned
+        && claude_level(&e.id).is_none()
+        && !is_unknown_claude(&e.id)
+        && !(e.provider == "codex" && (e.id == "codex/default" || e.level_by == "codex"))
+}
+
+/// A Claude model whose family (opus, sonnet, haiku) isn't in the table, such as a new family name.
+pub fn is_unknown_claude(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    let last = id.rsplit('/').next().unwrap_or(&id);
+    last.contains("claude") && claude_level(&id).is_none()
+}
+
+/// Models ranked per judge call. A long catalog in one call can be cut off mid-reply, and then
+/// no model gets a ranking.
+pub const RANK_BATCH: usize = 8;
+
+pub fn rank_batches<T>(items: &[T]) -> Vec<&[T]> {
+    items.chunks(RANK_BATCH).collect()
+}
+
+/// Folds the ranking batches: the ranks from every batch that answered, and one message for each
+/// batch that didn't. A failed batch leaves its models as they were.
+pub fn collect_ranks(batches: Vec<Result<Vec<(String, Level, String)>, String>>) -> (Vec<(String, Level, String)>, Vec<String>) {
+    let mut ranks = vec![];
+    let mut failed = vec![];
+    for batch in batches {
+        match batch {
+            Ok(r) => ranks.extend(r),
+            Err(e) => failed.push(e),
+        }
+    }
+    (ranks, failed)
+}
+
+/// The ids of Claude models whose family the table doesn't know, for the report.
+pub fn unknown_claude_ids(catalog: &[ModelEntry]) -> Vec<String> {
+    catalog.iter().filter(|m| is_unknown_claude(&m.id)).map(|m| m.id.clone()).collect()
 }
 
 /// A starting level for a listed Codex model that isn't Codex's default, until the judge ranks it.
@@ -236,7 +274,9 @@ pub fn sync_codex(catalog: &mut Vec<ModelEntry>, models: &[crate::codex::CodexMo
 /// A cautious estimate from metadata alone, for when the judge can't run. Never frontier.
 pub fn metadata_level(m: &ZenModel, today: jiff::civil::Date) -> (Level, String) {
     let id = m.id.to_ascii_lowercase();
-    if ["lightning", "nano", "lite", "mini", "tiny", "small"].iter().any(|w| id.contains(w)) {
+    // Whole name parts only: "gemini" contains "mini", "polite" contains "lite".
+    let parts: Vec<&str> = id.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    if ["lightning", "nano", "lite", "mini", "tiny", "small"].iter().any(|w| parts.contains(w)) {
         return (Level::Light, "name marks a small, fast model".into());
     }
     if let Some(b) = param_billions(&id) {
@@ -382,6 +422,10 @@ pub fn apply_fixed(catalog: &mut [ModelEntry]) {
             e.level = Level::Frontier;
             e.level_by = "codex".into();
             e.level_note = "Codex's default model is its flagship".into();
+        } else if is_unknown_claude(&e.id) {
+            e.level = Level::Strong;
+            e.level_by = "unknown claude family".into();
+            e.level_note = "Claude family not in routee's table yet: kept at strong, and not ranked by the judge".into();
         }
     }
 }
@@ -394,6 +438,9 @@ pub struct ModelStats {
     pub failed: u32,
     pub refused: u32,
     pub unavailable: u32,
+    /// Judge and ranking calls this model answered (audit 6.4). Not a result of its coding work,
+    /// so the ranking prompt leaves it out.
+    pub judge_calls: u32,
 }
 
 /// The judge's instructions and the models to rank.
@@ -405,7 +452,7 @@ pub fn rank_prompt(to_rank: &[(&ModelEntry, Option<&ZenModel>)], stats: &BTreeMa
             if let Some(m) = meta {
                 v["metadata"] = m.to_json();
             }
-            if let Some(s) = stats.get(&e.id).filter(|s| **s != ModelStats::default()) {
+            if let Some(s) = stats.get(&e.id).filter(|s| ModelStats { judge_calls: 0, ..**s } != ModelStats::default()) {
                 v["routee_results"] = json!({"turns_done": s.ok, "failed": s.failed, "refused": s.refused, "unavailable": s.unavailable});
             }
             v
@@ -432,8 +479,21 @@ pub fn rank_prompt(to_rank: &[(&ModelEntry, Option<&ZenModel>)], stats: &BTreeMa
 
 /// Reads the judge's reply. Entries with an unknown level are dropped; no valid entry is an error.
 pub fn parse_ranks(text: &str) -> Result<Vec<(String, Level, String)>, String> {
-    let (Some(a), Some(b)) = (text.find('{'), text.rfind('}')) else { return Err("no JSON in the reply".into()) };
-    let v: Value = serde_json::from_str(&text[a..=b]).map_err(|e| format!("bad JSON: {e}"))?;
+    // The same scanner as the judge's: the last object with a "ranks" list wins, so a stray brace
+    // after the answer does not break it.
+    let mut last_err = "no JSON in the reply".to_string();
+    let mut found = None;
+    for obj in crate::router::json_objects(text).into_iter().rev() {
+        match serde_json::from_str::<Value>(obj) {
+            Ok(v) if v.get("ranks").is_some() => {
+                found = Some(v);
+                break;
+            }
+            Ok(_) => last_err = "no \"ranks\" list".into(),
+            Err(e) => last_err = format!("bad JSON: {e}"),
+        }
+    }
+    let v = found.ok_or(last_err)?;
     let list = v.get("ranks").and_then(|r| r.as_array()).ok_or("no \"ranks\" list")?;
     let out: Vec<(String, Level, String)> = list
         .iter()
@@ -466,6 +526,54 @@ pub fn apply_ranks(catalog: &mut [ModelEntry], ranks: &[(String, Level, String)]
     changed
 }
 
+/// How many ranking changes a model's history keeps.
+const RANK_HISTORY_MAX: usize = 10;
+
+/// `apply_ranks` with hysteresis (audit 8.3). A model that already has a judge ranking moves to a
+/// different level only when two rankings in a row say so; the first one is held as
+/// `pending_level`. A model with only an estimate takes the judge's level at once. Each move is
+/// written to `rank_history` with its reason. Returns how many levels changed.
+pub fn apply_ranks_steady(catalog: &mut [ModelEntry], ranks: &[(String, Level, String)], today: &str) -> usize {
+    let mut changed = 0;
+    for (id, level, why) in ranks {
+        let Some(e) = catalog.iter_mut().find(|e| &e.id == id && is_ranked(e)) else { continue };
+        let had_judge_rank = e.level_by == "judge";
+        if e.level == *level {
+            e.pending_level = None;
+        } else if !had_judge_rank || e.pending_level == Some(*level) {
+            e.rank_history.push(format!("{today}: {} to {} ({})", e.level.as_str(), level.as_str(), why));
+            if e.rank_history.len() > RANK_HISTORY_MAX {
+                e.rank_history.remove(0);
+            }
+            e.level = *level;
+            e.pending_level = None;
+            changed += 1;
+        } else {
+            e.pending_level = Some(*level);
+            continue;
+        }
+        e.level_by = "judge".into();
+        e.level_note = why.clone();
+    }
+    changed
+}
+
+/// The judges that may rank this batch: the chain without any model that is in the batch, so a
+/// model never ranks itself (audit 8.2). When every judge is in the batch, the chain stands.
+pub fn rank_judges(chain: &[String], batch_ids: &[String]) -> Vec<String> {
+    let others: Vec<String> = chain.iter().filter(|m| !batch_ids.contains(m)).cloned().collect();
+    if others.is_empty() { chain.to_vec() } else { others }
+}
+
+/// Copies each model's context window from the provider's metadata (audit 5.5).
+pub fn apply_context(catalog: &mut [ModelEntry], zen: &[ZenModel]) {
+    for e in catalog.iter_mut() {
+        if let Some(m) = meta_for(e, zen).filter(|m| m.context > 0) {
+            e.context_tokens = m.context;
+        }
+    }
+}
+
 /// Metadata for a catalog entry, when Zen lists its model.
 pub fn meta_for<'a>(e: &ModelEntry, zen: &'a [ZenModel]) -> Option<&'a ZenModel> {
     zen.iter().find(|m| m.id == model_name(e))
@@ -482,6 +590,143 @@ mod tests {
 
     fn today() -> jiff::civil::Date {
         jiff::civil::date(2026, 12, 3)
+    }
+
+    #[test]
+    fn an_unknown_claude_family_is_not_judge_ranked_and_gets_a_fixed_level() {
+        let mut e = default_catalog().into_iter().find(|m| m.provider == "claude").unwrap();
+        e.id = "claude-fable-5-2".into();
+        e.pinned = false;
+        assert!(is_unknown_claude(&e.id));
+        assert!(!is_ranked(&e), "the judge must not rank a family routee doesn't know");
+        let mut cat = vec![e];
+        apply_fixed(&mut cat);
+        assert_eq!(cat[0].level, Level::Strong);
+        assert_eq!(cat[0].level_by, "unknown claude family");
+        let known = default_catalog().into_iter().find(|m| m.provider == "claude").unwrap();
+        assert!(!is_unknown_claude(&known.id) || claude_level(&known.id).is_none());
+    }
+
+    #[test]
+    fn a_failed_batch_keeps_the_others_and_is_reported() {
+        let ok = Ok(vec![("a".to_string(), Level::Mid, "x".to_string())]);
+        let (ranks, failed) = collect_ranks(vec![ok.clone(), Err("bad JSON: cut off".into()), ok]);
+        assert_eq!(ranks.len(), 2, "the batches that answered still apply");
+        assert_eq!(failed, vec!["bad JSON: cut off".to_string()]);
+    }
+
+    #[test]
+    fn unknown_claude_families_are_listed_for_the_report() {
+        let mut e = default_catalog().into_iter().find(|m| m.provider == "claude").unwrap();
+        e.id = "claude-fable-5-2".into();
+        let known = default_catalog().into_iter().find(|m| m.provider == "claude" && claude_level(&m.id).is_some()).unwrap();
+        assert_eq!(unknown_claude_ids(&[e.clone(), known]), vec!["claude-fable-5-2".to_string()]);
+    }
+
+    #[test]
+    fn ranking_goes_in_batches_of_eight() {
+        let items: Vec<u32> = (0..20).collect();
+        let sizes: Vec<usize> = rank_batches(&items).iter().map(|b| b.len()).collect();
+        assert_eq!(sizes, vec![8, 8, 4]);
+        assert!(rank_batches::<u32>(&[]).is_empty());
+    }
+
+    fn ranked_entry(id: &str, level: Level, level_by: &str) -> ModelEntry {
+        ModelEntry { id: id.into(), alias: id.into(), provider: "opencode".into(), level, level_by: level_by.into(), ..ModelEntry::default() }
+    }
+
+    #[test]
+    fn a_changed_ranking_needs_a_second_vote_before_it_moves_a_model() {
+        let mut cat = vec![ranked_entry("opencode/a", Level::Mid, "judge")];
+        let up = vec![("opencode/a".to_string(), Level::Strong, "better".to_string())];
+        assert_eq!(apply_ranks_steady(&mut cat, &up, "2026-12-12"), 0, "one vote only waits");
+        assert_eq!((cat[0].level, cat[0].pending_level), (Level::Mid, Some(Level::Strong)));
+        assert_eq!(apply_ranks_steady(&mut cat, &up, "2026-12-13"), 1, "the second agreeing vote moves it");
+        assert_eq!((cat[0].level, cat[0].pending_level), (Level::Strong, None));
+        assert_eq!(cat[0].rank_history.len(), 1);
+        assert!(cat[0].rank_history[0].contains("mid to strong") && cat[0].rank_history[0].contains("better"));
+    }
+
+    #[test]
+    fn a_vote_that_flips_back_clears_the_wait() {
+        let mut cat = vec![ranked_entry("opencode/a", Level::Mid, "judge")];
+        apply_ranks_steady(&mut cat, &[("opencode/a".into(), Level::Strong, "x".into())], "d1");
+        apply_ranks_steady(&mut cat, &[("opencode/a".into(), Level::Mid, "x".into())], "d2");
+        assert_eq!((cat[0].level, cat[0].pending_level), (Level::Mid, None), "a disagreeing day ends the streak");
+        // Two different votes in a row don't add up either.
+        apply_ranks_steady(&mut cat, &[("opencode/a".into(), Level::Strong, "x".into())], "d3");
+        apply_ranks_steady(&mut cat, &[("opencode/a".into(), Level::Light, "x".into())], "d4");
+        assert_eq!((cat[0].level, cat[0].pending_level), (Level::Mid, Some(Level::Light)));
+    }
+
+    #[test]
+    fn an_estimate_gives_way_to_the_first_judge_ranking_at_once() {
+        let mut cat = vec![ranked_entry("opencode/a", Level::Mid, "metadata")];
+        assert_eq!(apply_ranks_steady(&mut cat, &[("opencode/a".into(), Level::Strong, "x".into())], "d"), 1);
+        assert_eq!((cat[0].level, cat[0].level_by.as_str()), (Level::Strong, "judge"));
+    }
+
+    #[test]
+    fn rank_history_keeps_the_last_ten() {
+        let mut cat = vec![ranked_entry("opencode/a", Level::Mid, "metadata")];
+        for i in 0..14 {
+            let to = if i % 2 == 0 { Level::Strong } else { Level::Mid };
+            cat[0].level_by = "metadata".into();
+            apply_ranks_steady(&mut cat, &[("opencode/a".into(), to, format!("n{i}"))], "d");
+        }
+        assert_eq!(cat[0].rank_history.len(), 10);
+        assert!(cat[0].rank_history.last().unwrap().contains("n13"));
+    }
+
+    #[test]
+    fn a_model_does_not_rank_itself() {
+        let chain = vec!["opencode/a".to_string(), "haiku".to_string()];
+        assert_eq!(rank_judges(&chain, &["opencode/a".to_string(), "opencode/b".to_string()]), vec!["haiku".to_string()]);
+        assert_eq!(rank_judges(&chain, &["opencode/b".to_string()]), chain);
+        assert_eq!(rank_judges(&["opencode/a".to_string()], &["opencode/a".to_string()]), vec!["opencode/a".to_string()], "the only judge still runs");
+    }
+
+    #[test]
+    fn context_windows_come_from_the_provider_metadata() {
+        let z = zen();
+        let first = z.first().expect("test data has models");
+        let mut cat = vec![ranked_entry(&format!("opencode/{}", first.id), Level::Mid, "")];
+        apply_context(&mut cat, &z);
+        assert_eq!(cat[0].context_tokens, first.context);
+        let mut other = vec![ranked_entry("opencode/not-listed", Level::Mid, "")];
+        other[0].context_tokens = 5;
+        apply_context(&mut other, &z);
+        assert_eq!(other[0].context_tokens, 5, "an unlisted model keeps what it had");
+    }
+
+    #[test]
+    fn judge_calls_do_not_count_as_coding_results_in_the_ranking_prompt() {
+        let e = ranked_entry("opencode/a", Level::Mid, "");
+        let mut stats = BTreeMap::new();
+        stats.insert("opencode/a".to_string(), ModelStats { judge_calls: 9, ..ModelStats::default() });
+        assert!(!rank_prompt(&[(&e, None)], &stats).contains("turns_done"));
+        stats.insert("opencode/a".to_string(), ModelStats { failed: 1, judge_calls: 9, ..ModelStats::default() });
+        assert!(rank_prompt(&[(&e, None)], &stats).contains("turns_done"));
+    }
+
+    #[test]
+    fn ranks_are_read_from_the_reply_even_with_a_stray_brace() {
+        let reply = "{\"ranks\":[{\"id\":\"a\",\"level\":\"mid\",\"why\":\"x\"}]} (see the note {above})";
+        let r = parse_ranks(reply).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, "a");
+    }
+
+    #[test]
+    fn a_size_word_inside_another_word_does_not_mark_a_small_model() {
+        let base = zen().into_iter().next().unwrap();
+        for id in ["gemini-2.5-flash", "elite-model-9", "polite-7"] {
+            let m = ZenModel { id: id.into(), ..base.clone() };
+            let (level, _) = metadata_level(&m, today());
+            assert_ne!(level, Level::Light, "{id} is not a small model");
+        }
+        let m = ZenModel { id: "gpt-x-mini".into(), ..base.clone() };
+        assert_eq!(metadata_level(&m, today()).0, Level::Light, "a whole-word size marker still counts");
     }
 
     #[test]
@@ -613,7 +858,7 @@ mod tests {
         let cat = default_catalog();
         let pickle = cat.iter().find(|e| e.alias == "pickle").unwrap();
         let mut stats = BTreeMap::new();
-        stats.insert(pickle.id.clone(), ModelStats { ok: 7, failed: 2, refused: 0, unavailable: 0 });
+        stats.insert(pickle.id.clone(), ModelStats { ok: 7, failed: 2, refused: 0, unavailable: 0, ..ModelStats::default() });
         let p = rank_prompt(&[(pickle, meta_for(pickle, &z))], &stats);
         assert!(p.contains("\"opencode/big-pickle\""));
         assert!(p.contains("\"context_tokens\": 200000"));

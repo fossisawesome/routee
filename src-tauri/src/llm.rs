@@ -111,6 +111,10 @@ pub struct Request<'a> {
     pub messages: &'a [Msg],
     pub tools: &'a [ToolDef],
     pub effort: Effort,
+    /// Ask for a JSON object reply (`response_format`), for calls that must parse the answer, such
+    /// as the judge. Only providers that speak the OpenAI format take it; one that rejects it is
+    /// retried without it, like the other optional fields.
+    pub json: bool,
 }
 
 /// Runs one model call, streaming text through `on_text`. Retries once without optional
@@ -292,6 +296,9 @@ fn openai_body(req: &Request<'_>, q: &Quirks) -> Value {
     }
     if !q.no_stream_options {
         body["stream_options"] = json!({"include_usage": true});
+    }
+    if req.json && !q.no_effort {
+        body["response_format"] = json!({"type": "json_object"});
     }
     if !q.no_effort && req.effort != Effort::Medium {
         body["reasoning_effort"] = json!(openai_effort(req.effort));
@@ -614,6 +621,21 @@ pub async fn list_models(p: &ApiProvider, key: Option<String>) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn provider() -> ApiProvider {
+        serde_json::from_value(json!({"id": "x", "name": "X", "kind": "openai", "base_url": "http://x"})).unwrap()
+    }
+
+    #[test]
+    fn a_json_request_asks_the_openai_api_for_a_json_object() {
+        let p = provider();
+        let msgs = [Msg::User { text: "hi".into() }];
+        let req = |json| Request { provider: &p, key: None, model: "m", system: "s", messages: &msgs, tools: &[], effort: Effort::Medium, json };
+        assert_eq!(openai_body(&req(true), &Quirks::default())["response_format"]["type"], "json_object");
+        assert!(openai_body(&req(false), &Quirks::default()).get("response_format").is_none());
+        let retried = Quirks { no_effort: true, no_stream_options: true };
+        assert!(openai_body(&req(true), &retried).get("response_format").is_none(), "a provider that rejected it is retried without");
+    }
 
     fn feed_all(p: &mut Parser, lines: &[&str]) -> String {
         let mut seen = String::new();

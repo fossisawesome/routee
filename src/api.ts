@@ -42,6 +42,21 @@ export interface Decision {
   judged_by?: string | null;
   questions: string[];
   fallbacks: string[];
+  /** The steps behind the pick (older sessions don't have it). */
+  trace?: Trace;
+}
+
+export interface Trace {
+  /** What the judge asked for, level effort. */
+  judged: string | null;
+  /** Set when tempering lowered the ask: what it came down from. */
+  eased_from: string | null;
+  /** Set when low confidence raised the level: the level it came up from. */
+  raised_from: string | null;
+  /** Why the pick stayed on, or left, the session's model. */
+  sticky: string | null;
+  /** Catalog models that weren't candidates, each with the reason (id, reason). */
+  excluded: [string, string][];
 }
 
 export interface ModelEntry {

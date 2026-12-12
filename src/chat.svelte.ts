@@ -760,22 +760,6 @@ export class SessionView {
     }
   }
 
-  answer(prompt: string, questions: string[]) {
-    // For design-tab prompts, answer against the request rather than the whole brief.
-    const req = designRequest(prompt);
-    const base = req !== null ? `On the routee design canvas: ${req}` : prompt;
-    this.input.value = `${base}\n\n${questions.map((q) => `${q}\n→ `).join("\n")}`;
-    this.autosize();
-    this.input.focus();
-  }
-
-  async runAnyway(prompt: string) {
-    if (!this.session || this.busy) return;
-    // Overrides are read from the request inside a design brief, so /go goes there.
-    const text = designRequest(prompt) !== null ? prompt.replace("\nRequest:\n", "\nRequest:\n!go ") : `/go ${prompt}`;
-    await api.sendPrompt(this.session.id, text, store.mode).catch((err) => toast(String(err), "err"));
-  }
-
   /** Sends a prompt from another view (design tab) into the current session. */
   async sendFrom(prompt: string, mode = store.mode) {
     if (!this.session) {

@@ -23,8 +23,10 @@ mod opencode;
 mod optimize;
 mod phone;
 mod proc_util;
+mod judge_eval;
 mod ranking;
 mod router;
+mod redact;
 mod router_log;
 mod seal;
 mod skills;
@@ -597,7 +599,8 @@ fn provider_status(e: Eng) -> Vec<ProviderStatus> {
 #[tauri::command]
 fn usable_models(e: Eng) -> Vec<String> {
     let cfg = e.cfg();
-    router::usable_ids(&cfg.router.catalog, &e.route_context(&cfg))
+    // The picker lists what could run; the send path checks the folder trust per turn.
+    router::usable_ids(&cfg.router.catalog, &e.route_context(&cfg, true))
 }
 
 /// One Codex account as the accounts view shows it.

@@ -142,6 +142,12 @@ pub struct Engine {
     app: AppHandle,
     cfg: RwLock<Config>,
     state: Mutex<RuntimeState>,
+    /// Pauses judging after repeated judge failures (see `router::JudgeBreaker`).
+    judge_breaker: Mutex<router::JudgeBreaker>,
+    /// Recent judgments, so a repeat of the same request isn't judged twice.
+    judge_cache: Mutex<router::JudgeCache>,
+    /// Models that failed a moment ago and are skipped for a short while.
+    cooldowns: Mutex<router::Cooldowns>,
     sessions: Mutex<HashMap<String, Session>>,
     running: Mutex<HashMap<String, RunHandle>>,
     /// Prompts sent while a session was busy, run in order after it. Locked before `running`.
@@ -272,6 +278,9 @@ impl Engine {
             app,
             cfg: RwLock::new(config::load()),
             state: Mutex::new(store::load_state()),
+            judge_breaker: Mutex::new(router::JudgeBreaker::default()),
+            judge_cache: Mutex::new(router::JudgeCache::default()),
+            cooldowns: Mutex::new(router::Cooldowns::default()),
             sessions: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
             queue: Mutex::new(HashMap::new()),
@@ -567,31 +576,8 @@ impl Engine {
     fn log_outcome(&self, session_id: &str, from: usize, clock: Instant, end: &str) {
         let Ok(s) = self.session(session_id) else { return };
         let new = &s.entries[from.min(s.entries.len())..];
-        let Some(id) = new.iter().rev().find_map(|e| match e {
-            Entry::Route { decision, .. } => decision.log_id.clone(),
-            _ => None,
-        }) else {
+        let Some(row) = crate::router_log::outcome_row(new, end, clock.elapsed().as_millis() as u64) else {
             return;
-        };
-        let routes = new.iter().filter(|e| matches!(e, Entry::Route { .. })).count() as u32;
-        let (mut input_tokens, mut output_tokens) = (0u64, 0u64);
-        for e in new {
-            if let Entry::TurnDone { input_tokens: i, output_tokens: o, .. } = e {
-                input_tokens += i;
-                output_tokens += o;
-            }
-        }
-        let row = crate::router_log::OutcomeRow {
-            id,
-            outcome: crate::router_log::Outcome {
-                end: end.into(),
-                tool_calls: new.iter().filter(|e| matches!(e, Entry::ToolUse { .. })).count() as u32,
-                tool_errors: new.iter().filter(|e| matches!(e, Entry::ToolResult { is_error: true, .. })).count() as u32,
-                fallbacks_used: routes.saturating_sub(1),
-                elapsed_ms: clock.elapsed().as_millis() as u64,
-                input_tokens,
-                output_tokens,
-            },
         };
         if let Ok(line) = serde_json::to_string(&row) {
             let _ = crate::router_log::append(&crate::router_log::log_path(), &line);
@@ -702,9 +688,9 @@ impl Engine {
         }
     }
 
-    /// The model that judges right now: the chosen one, or while it can't run, Claude's Haiku,
-    /// then the Codex default, then a free opencode model.
-    fn judge_pick(&self, cfg: &Config) -> Option<String> {
+    /// The judges to try, in order: the chosen judge if it can run, then the backups that can run
+    /// (see `router::judge_order`).
+    fn judge_chain(&self, cfg: &Config) -> Vec<String> {
         let chosen = &cfg.router.judge_model;
         let runs = if Self::judges_on_opencode(cfg, chosen) {
             let paid_with_key = !Self::model_entry(cfg, chosen).free && opencode::api_key(cfg).is_some();
@@ -712,26 +698,25 @@ impl Engine {
         } else {
             self.can_ask(cfg, chosen)
         };
-        if runs {
-            Some(chosen.clone())
-        } else if self.claude_available(cfg) {
-            Some("haiku".into())
-        } else if self.codex_available(cfg) {
-            Some("codex/default".into())
-        } else if self.opencode_available(cfg) {
+        let free = if self.opencode_available(cfg) {
             cfg.router.catalog.iter().find(|m| m.enabled && m.free && m.provider == "opencode").map(|m| m.id.clone())
         } else {
             None
-        }
+        };
+        router::judge_order(chosen, runs, self.claude_available(cfg), self.codex_available(cfg), free)
     }
 
     /// One question to a judge model. A CLI takes a while to start, so Claude, Codex and API
     /// judges get at least 30 seconds.
-    async fn ask_judge(&self, cfg: &Config, model: &str, input: &str, timeout: Duration, max_tokens: u32) -> anyhow::Result<String> {
+    /// `system` is the standing instructions and goes in the system slot where the runner has one
+    /// (Claude, Codex, API models); opencode has none, so it gets both in one message (audit 1.22).
+    /// Every call is counted against the judge model (audit 6.4).
+    async fn ask_judge(&self, cfg: &Config, model: &str, system: &str, user: &str, timeout: Duration, max_tokens: u32) -> anyhow::Result<String> {
+        self.record(model, |s| s.judge_calls += 1);
         if Self::judges_on_opencode(cfg, model) {
-            opencode::ask(cfg, model, input, timeout, max_tokens).await
+            opencode::ask(cfg, model, &format!("{system}{user}"), timeout, max_tokens).await
         } else {
-            self.ask_once(model, "Answer exactly as the instructions say.", input, timeout.max(Duration::from_secs(30))).await
+            self.ask_once_as(model, system, user, timeout.max(Duration::from_secs(30)), true).await
         }
     }
 
@@ -751,8 +736,9 @@ impl Engine {
     }
 
     /// What is usable right now: the input to `router::usable`.
-    pub fn route_context(&self, cfg: &Config) -> RouteContext {
+    pub fn route_context(&self, cfg: &Config, trusted: bool) -> RouteContext {
         RouteContext {
+            trusted,
             opencode_available: self.opencode_available(cfg),
             claude_available: self.claude_available(cfg),
             codex_available: self.codex_available(cfg),
@@ -797,7 +783,7 @@ impl Engine {
         let p = Self::judge_prompt_path();
         match std::fs::read_to_string(&p) {
             // An older default nobody edited moves to the current one; an edited prompt stays.
-            Ok(t) if !t.trim().is_empty() && !router::PREVIOUS_JUDGE_PROMPTS.iter().any(|old| old.trim() == t.trim()) => t,
+            Ok(t) if !t.trim().is_empty() && !router::is_previous_default(&t) => t,
             _ => {
                 let _ = std::fs::create_dir_all(p.parent().unwrap());
                 let _ = std::fs::write(&p, router::DEFAULT_JUDGE_PROMPT);
@@ -812,15 +798,10 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    fn learn(prompt: &str, level: Level, effort: Effort) {
+    fn learn(prompt: &str, level: Option<Level>, effort: Option<Effort>) {
+        let Some(line) = router::learned_example(&clip(prompt, 200), level, effort) else { return };
         let p = Self::examples_path();
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let line = format!(
-            "{} -> {{\"level\":\"{}\",\"effort\":\"{}\",\"why\":\"user override\",\"questions\":[]}}",
-            serde_json::to_string(&clip(prompt, 200)).unwrap_or_default(),
-            level.as_str(),
-            effort.as_str()
-        );
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
             let _ = writeln!(f, "{line}");
@@ -830,16 +811,19 @@ impl Engine {
     /// Decides model and effort for a prompt. Never fails: without a judgment it takes a fixed pick.
     /// Returns the decision, the prompt with overrides stripped, and whether `/go` was given.
     pub async fn route(&self, raw_prompt: &str, mode: &str) -> (Decision, String, bool) {
-        self.route_for(raw_prompt, mode, None, None, None).await
+        self.route_for(raw_prompt, mode, 0, &[], None, None, None).await
     }
 
-    /// `route` for a session. `pin` is a model picked in the picker and `effort_pin` its effort
+    /// `route` for a session. `attached` is how many files came with the prompt (for the route log).
+    /// `pin` is a model picked in the picker and `effort_pin` its effort
     /// picker; a `/model` or `/effort` in the prompt wins over them. The effort is always one the
     /// chosen model supports.
     pub async fn route_for(
         &self,
         raw_prompt: &str,
         mode: &str,
+        attached: usize,
+        attached_notes: &[String],
         pin: Option<&str>,
         effort_pin: Option<Effort>,
         session: Option<&crate::store::Session>,
@@ -870,8 +854,27 @@ impl Engine {
         } else {
             prompt.clone()
         };
-        let ctx = self.route_context(&cfg);
-        let opts = ChooseOpts { prefer_free: cfg.router.prefer_free, free_only: ov.free_only };
+        // Attached files: the judge gets their names and sizes (the bodies stay out).
+        let judged = router::judged_with_attachments(&judged, attached_notes);
+        let opencode_ok = self.opencode_available(&cfg);
+        let ctx = RouteContext {
+            trusted: session.is_some_and(|s| self.is_trusted(&s.cwd)),
+            opencode_available: opencode_ok,
+            claude_available: self.claude_available(&cfg),
+            codex_available: self.codex_available(&cfg),
+            api_ready: self.api_ready(&cfg),
+        };
+        let conv_tokens = session.map(|s| router::conversation_tokens(&s.entries).max(s.context_tokens)).unwrap_or(0);
+        let opts = ChooseOpts {
+            prefer_free: cfg.router.prefer_free,
+            free_only: ov.free_only,
+            needs_vision: router::notes_have_images(attached_notes),
+            needs_tokens: router::needed_tokens(conv_tokens, prompt.chars().count(), 0),
+            cooling: self.cooldowns.lock().unwrap().active(now()),
+        };
+        let cache_key = router::judge_cache_key(&judged, &history, last.as_deref());
+        let cached_judgment = self.judge_cache.lock().unwrap().get(&cache_key, now());
+        let mut confidence: Option<f32> = None;
         let started = Instant::now();
 
         // What a prompt gets without a judgment.
@@ -889,46 +892,84 @@ impl Engine {
             why = "judge off".into();
         } else if prompt.starts_with('/') {
             why = "slash command, not judged".into();
-        } else if prompt.chars().count() < cfg.router.skip_short_chars {
-            level = Level::Mid;
+        } else if router::is_trivial_prompt(&prompt, cfg.router.skip_short_chars) {
+            // A short follow-up ("yes, go ahead") keeps the level of the session's last turn.
+            level = session.and_then(|s| router::last_route_level(&s.entries)).unwrap_or(Level::Mid);
             why = "short prompt, not judged".into();
-        } else if let Some(model) = self.judge_pick(&cfg) {
+        } else if let Some((j, by)) = cached_judgment {
+            // The same request in the same conversation was judged a moment ago (a re-send after a
+            // question, a regenerate, `/go`): the answer stands.
+            confidence = j.confidence;
+            (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
+            judged_by = Some(by);
+        } else if self.judge_breaker.lock().unwrap().is_open(now()) {
+            why = "judge paused after repeated failures".into();
+            judge_error = Some(why.clone());
+            (level, effort, why) = router::kept_last_pick(session.map(|s| s.entries.as_slice()).unwrap_or(&[]), level, effort, why);
+        } else {
+            let chain = self.judge_chain(&cfg);
             let current = last.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| format!("{} ({})", m.alias, m.level.as_str()));
-            let input = router::judge_input(&Self::judge_prompt(), &Self::learned_examples(), mode, &judged, &history, current.as_deref());
+            let system = router::judge_system(&Self::judge_prompt());
+            // A judge outside the user's own Claude and Codex accounts sees less of the chat.
+            let outside = chain.first().is_some_and(|m| Self::judges_on_opencode(&cfg, m));
+            let seen = if outside { router::clip_history(&history, 150, 1500) } else { history.clone() };
+            let user = router::judge_user(&Self::learned_examples(), &judged, &seen, current.as_deref());
             let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
-            let asked = self.ask_judge(&cfg, &model, &input, timeout, 400).await;
-            match asked.map_err(|e| e.to_string()).and_then(|t| router::parse_judge(&t)) {
-                Ok(j) => {
+            // Each judge in the chain gets a try. A reply that doesn't parse gets one retry from the
+            // same judge; a judge that can't answer hands over to the next one.
+            why = "judge failed".into();
+            let mut run = router::JudgeRun::new(chain.clone());
+            while let Some(model) = run.next().map(str::to_string) {
+                let reply = self.ask_judge(&cfg, &model, &system, &user, timeout, 400).await.map_err(|e| e.to_string());
+                run.record(reply);
+            }
+            if chain.is_empty() {
+                why = "no judge model can run".into();
+                judge_error = Some(why.clone());
+            } else {
+                self.judge_breaker.lock().unwrap().record(run.answered.is_some(), now());
+            }
+            match run.answered.take() {
+                Some((model, j)) => {
+                    self.judge_cache.lock().unwrap().put(cache_key.clone(), now(), j.clone(), model.clone());
+                    confidence = j.confidence;
                     (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
                     judged_by = Some(model);
                 }
-                Err(e) => {
-                    why = "judge failed".into();
-                    judge_error = Some(e);
+                None => {
+                    if !chain.is_empty() {
+                        why = "judge failed".into();
+                        judge_error = run.last_error.take();
+                    }
+                    let entries: &[crate::store::Entry] = session.map(|s| s.entries.as_slice()).unwrap_or(&[]);
+                    (level, effort, why) = router::kept_last_pick(entries, level, effort, why);
                 }
-            }
-        } else {
-            why = "no judge model can run".into();
-            judge_error = Some(why.clone());
-        }
+            }        }
         let judged_pick = (level, effort);
         let judge_ms = started.elapsed().as_millis() as u64;
-        // The judge overestimates: an xhigh, max or frontier pick its own scores don't back up
-        // comes down a step. What the user picks below is never tempered.
-        if cfg.router.enabled {
-            let (l, e, changed) = router::temper(level, effort, &axes);
-            if changed {
-                why = format!("{why} · eased from {} {}", level.as_str(), effort.as_str());
-                (level, effort) = (l, e);
-            }
-        }
-
-        // Stay on the session's model when it can do the work: switching makes the new model
-        // re-read the whole conversation. Only for automatic picks, judged or not.
-        let mut sticky: Option<String> = None;
-        if cfg.router.enabled && !ov.any_choice() && ov.model.is_none() && pin.is_none() {
-            sticky = router::sticky_pick(level, last.as_deref(), catalog, &ctx);
-        }
+        // Confidence, tempering and the stay-on-the-session-model rule: one pure step (router::adjust_pick).
+        let adjusted = router::adjust_pick(router::Adjust {
+            level,
+            effort,
+            why,
+            axes: &axes,
+            judged: source == Source::Judge,
+            confidence,
+            enabled: cfg.router.enabled,
+            may_stick: !ov.any_choice() && ov.model.is_none() && pin.is_none(),
+            last: last.as_deref(),
+            catalog,
+            ctx: &ctx,
+            sticky: router::StickyCtx {
+                tokens: conv_tokens,
+                idle_secs: before.and_then(|e| router::idle_secs(e, now())),
+                prefer_free: cfg.router.prefer_free,
+            },
+            opts: &opts,
+        });
+        (level, effort, why) = (adjusted.level, adjusted.effort, adjusted.why);
+        let (sticky, trace) = (adjusted.sticky, adjusted.trace);
+        let mut trace = trace;
 
         // The effort picker: chosen, not learned from (a `/effort` in the prompt wins).
         if let (None, Some(e)) = (ov.effort, effort_pin) {
@@ -943,32 +984,44 @@ impl Engine {
             if let Some(e) = ov.effort {
                 effort = e;
             }
-            if cfg.router.learn_from_overrides && (ov.level.is_some() || ov.effort.is_some()) {
-                Self::learn(&prompt, level, effort);
+            if cfg.router.learn_from_overrides {
+                // A model-only override says the work needs that model's level; an effort or level
+                // override teaches only what the user set.
+                let model_level = ov.model.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| m.level);
+                let taught_level = ov.level.or(if ov.effort.is_none() { model_level } else { None });
+                Self::learn(&prompt, taught_level, ov.effort);
             }
             source = Source::Override;
             why = format!("override · {why}");
         }
 
+        if let Some(alias) = sticky.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| m.alias.clone()) {
+            why = format!("{why} · {}", router::sticky_note(&alias));
+        }
         let forced = ov.model.as_deref().or(sticky.as_deref());
+        // With no model that can run, the decision has no model: the turn says why and stops,
+        // rather than inventing a Sonnet that would fail later with a misleading error.
         let mut d = router::decide(level, effort, axes, why.clone(), source, catalog, &ctx, &opts, forced)
             .unwrap_or_else(|| Decision {
                 level,
                 effort,
-                model: "sonnet".into(),
-                alias: "sonnet".into(),
-                provider: "claude".into(),
+                model: String::new(),
+                alias: String::new(),
+                provider: String::new(),
                 free: false,
                 axes,
                 why,
                 source,
                 elapsed_ms: 0,
-                judge_error: None,
+                judge_error: Some(router::no_model_reasons(&ctx, catalog)),
                 judged_by: None,
                 questions: vec![],
                 fallbacks: vec![],
                 log_id: None,
+                trace: router::Trace::default(),
             });
+        trace.excluded = std::mem::take(&mut d.trace.excluded);
+        d.trace = trace;
         // Each model has its own effort levels: a pick it doesn't offer moves to the nearest one below.
         if let Some(m) = catalog.iter().find(|m| m.id == d.model) {
             let wanted = d.effort;
@@ -977,38 +1030,42 @@ impl Engine {
                 d.why = format!("{} · {} has no {} effort, using {}", d.why, d.alias, wanted.as_str(), d.effort.as_str());
             }
         }
-        d.judge_error = judge_error;
+        if !d.model.is_empty() {
+            d.judge_error = judge_error;
+        }
         d.judged_by = judged_by;
         d.questions = questions;
         d.elapsed_ms = started.elapsed().as_millis() as u64;
         // The route log: observation only. A failed write never stops a turn.
         if let (true, Some(s)) = (cfg.router.enabled, session) {
+            use crate::router_log as log;
             let id = uuid::Uuid::new_v4().to_string();
-            let row = crate::router_log::DecisionRow {
-                id: id.clone(),
-                session: s.id.clone(),
-                ts: now(),
-                prompt_hash: crate::router_log::prompt_hash(&prompt),
-                prompt_chars: prompt.chars().count(),
-                history_msgs: history.len(),
-                attached: 0,
-                mode: mode.to_string(),
-                judged: d.judged_by.is_some(),
-                judge_model: d.judged_by.clone(),
-                judge_error: d.judge_error.clone(),
-                judge_ms,
-                judged_level: judged_pick.0.as_str().to_string(),
-                judged_effort: judged_pick.1.as_str().to_string(),
-                level: d.level.as_str().to_string(),
-                effort: d.effort.as_str().to_string(),
-                model: d.model.clone(),
-                source: format!("{:?}", d.source).to_lowercase(),
-                sticky: sticky.is_some(),
-                fallbacks: d.fallbacks.clone(),
-                prompt_version: crate::router_log::prompt_hash(&Self::judge_prompt()),
-            };
+            let row = log::decision_row(
+                &d,
+                log::DecisionInputs {
+                    id: id.clone(),
+                    session: &s.id,
+                    ts: now(),
+                    prompt: &prompt,
+                    history_msgs: history.len(),
+                    attached,
+                    mode,
+                    judge_ms,
+                    judged_pick,
+                    sticky: sticky.is_some(),
+                    prompt_version: log::prompt_hash(&Self::judge_prompt()),
+                },
+            );
             if let Ok(line) = serde_json::to_string(&row) {
-                let _ = crate::router_log::append(&crate::router_log::log_path(), &line);
+                let _ = log::append(&log::log_path(), &line);
+            }
+            // The prompt after a routed turn says how that turn went (see `router_log::is_correction`).
+            if let Some(prev) = before.and_then(log::last_log_id) {
+                if let Some(row) = log::correction_row(&prev, &prompt) {
+                    if let Ok(line) = serde_json::to_string(&row) {
+                        let _ = log::append(&log::log_path(), &line);
+                    }
+                }
             }
             d.log_id = Some(id);
         }
@@ -1129,10 +1186,10 @@ impl Engine {
 
     /// Text files are put in the prompt; images are copied beside the session for the runners
     /// that can look at them. Returns the text to append and a line naming what was attached.
-    fn take_attachments(&self, session_id: &str, paths: &[String]) -> anyhow::Result<(String, Vec<std::path::PathBuf>, Vec<String>)> {
+    fn take_attachments(&self, session_id: &str, paths: &[String]) -> anyhow::Result<(String, Vec<std::path::PathBuf>, Vec<String>, Vec<String>)> {
         const MAX_TEXT: u64 = 256 * 1024;
         const MAX_IMAGE: u64 = 10 * 1024 * 1024;
-        let (mut text, mut images, mut names) = (String::new(), vec![], vec![]);
+        let (mut text, mut images, mut names, mut notes) = (String::new(), vec![], vec![], vec![]);
         for p in paths {
             let path = std::path::Path::new(p);
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
@@ -1145,15 +1202,17 @@ impl Engine {
                 let copy = dir.join(format!("{}-{name}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
                 std::fs::copy(path, &copy)?;
                 images.push(copy);
+                notes.push(router::attachment_line(&name, None, meta.len()));
             } else {
                 anyhow::ensure!(meta.len() <= MAX_TEXT, "can't attach {name}: text files can be up to 256 KB");
                 let body = std::fs::read(path)?;
                 let body = String::from_utf8(body).map_err(|_| anyhow::anyhow!("can't attach {name}: only text files and images (png, jpg, gif, webp) can be attached"))?;
+                notes.push(router::attachment_line(&name, Some(&body), meta.len()));
                 text.push_str(&format!("\n\n<attached file=\"{}\">\n{}\n</attached>", name.replace('"', "'"), body.trim_end()));
             }
             names.push(name);
         }
-        Ok((text, images, names))
+        Ok((text, images, names, notes))
     }
 
     /// Runs one turn, then the next queued prompt if the turn ended normally.
@@ -1166,7 +1225,7 @@ impl Engine {
             cap <= 0.0 || spent < cap,
             "today's spend cap is reached (${spent:.2} of ${cap:.2}); raise it in the router tab's safety settings, or wait until tomorrow"
         );
-        let (mut attached_text, images, attached_names) = self.take_attachments(&session_id, &opts.attachments)?;
+        let (mut attached_text, images, attached_names, attached_notes) = self.take_attachments(&session_id, &opts.attachments)?;
         let side = session.side_of.as_deref();
         if let Some(main) = side {
             attached_text.push_str(&self.session(main)?.for_side_chat(16_000));
@@ -1232,7 +1291,7 @@ impl Engine {
         let turn_started = std::time::SystemTime::now();
         let turn_clock = Instant::now();
         let entries_before = self.session(&session_id).map(|s| s.entries.len()).unwrap_or(0);
-        let result = self.clone().turn(&session_id, &raw_prompt, &attached_text, &mode, first_turn, &opts, &cancelled).await;
+        let result = self.clone().turn(&session_id, &raw_prompt, &attached_text, &mode, attached_names.len(), &attached_notes, first_turn, &opts, &cancelled).await;
         let failed = result.is_err();
         if let Err(e) = result {
             self.notice(&session_id, "err", e.to_string());
@@ -1276,6 +1335,8 @@ impl Engine {
         raw_prompt: &str,
         attached: &str,
         mode: &str,
+        attached_files: usize,
+        attached_notes: &[String],
         first_turn: bool,
         opts: &SendOpts,
         cancelled: &Arc<AtomicBool>,
@@ -1285,7 +1346,7 @@ impl Engine {
         // The judge can take seconds; a stop during it ends the turn at once (dropping the
         // judge's run kills it).
         let snapshot = self.session(session_id).ok();
-        let routed = self.route_for(raw_prompt, mode, opts.pin.as_deref(), opts.effort, snapshot.as_ref());
+        let routed = self.route_for(raw_prompt, mode, attached_files, attached_notes, opts.pin.as_deref(), opts.effort, snapshot.as_ref());
         tokio::pin!(routed);
         let (decision, mut prompt, go) = loop {
             tokio::select! {
@@ -1298,6 +1359,9 @@ impl Engine {
                 }
             }
         };
+        if decision.model.is_empty() {
+            anyhow::bail!("{}", decision.judge_error.clone().unwrap_or_else(|| "no model can run this".into()));
+        }
         if let Some(err) = &decision.judge_error {
             self.notice(session_id, "dim", format!("judge unavailable ({}), used {} · {}", clip(err, 120), decision.level.as_str(), decision.effort.as_str()));
         }
@@ -1433,13 +1497,25 @@ impl Engine {
                 Ok(end) => end,
                 Err(e) => {
                     self.record(&entry.id, |s| s.failed += 1);
-                    return Err(e);
+                    self.cooldowns.lock().unwrap().park(&entry.id, now());
+                    // A runner that broke before the model did anything (it didn't start, the
+                    // connection dropped) hands the prompt to the next model. Once work has
+                    // begun, a retry elsewhere could repeat it, so the error stands (audit 1.6).
+                    let started = self.session(session_id).map(|s| s.work_since_last_request()).unwrap_or(false);
+                    if !router::falls_back_after_error(started, queue.len()) {
+                        return Err(e);
+                    }
+                    self.notice(session_id, "warn", format!("{} failed ({}), trying the next model", entry.alias, clip(&e.to_string(), 120)));
+                    continue;
                 }
             };
             match &end {
                 TurnEnd::Done => self.record(&entry.id, |s| s.ok += 1),
                 TurnEnd::Refused(_) => self.record(&entry.id, |s| s.refused += 1),
-                TurnEnd::Unavailable(_) => self.record(&entry.id, |s| s.unavailable += 1),
+                TurnEnd::Unavailable(_) => {
+                    self.record(&entry.id, |s| s.unavailable += 1);
+                    self.cooldowns.lock().unwrap().park(&entry.id, now());
+                }
                 TurnEnd::NoAccount => {}
             }
             match end {
@@ -1463,12 +1539,13 @@ impl Engine {
                                 &cfg.router.catalog,
                                 decision.level,
                                 &RouteContext {
+                                    trusted: self.turn_rules(session_id).1,
                                     opencode_available: false,
                                     claude_available: !skipped.contains("claude") && self.claude_available(&cfg),
                                     codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
                                     api_ready: self.api_ready(&cfg),
                                 },
-                                &ChooseOpts { prefer_free: false, free_only: false },
+                                &ChooseOpts { prefer_free: false, ..ChooseOpts::default() },
                             );
                             queue.extend(extra.drain(..).map(|m| m.id).filter(|id| id != &entry.id));
                         }
@@ -1490,12 +1567,13 @@ impl Engine {
                             &cfg.router.catalog,
                             decision.level,
                             &RouteContext {
+                                trusted: self.turn_rules(session_id).1,
                                 opencode_available: self.opencode_available(&cfg),
                                 claude_available: !skipped.contains("claude") && self.claude_available(&cfg),
                                 codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
                                 api_ready: self.api_ready(&cfg),
                             },
-                            &ChooseOpts { prefer_free: true, free_only: false },
+                            &ChooseOpts { prefer_free: true, ..ChooseOpts::default() },
                         );
                         queue.extend(extra.drain(..).map(|m| m.id).filter(|id| id != &entry.id));
                     }
@@ -1684,6 +1762,11 @@ impl Engine {
     /// its read-only sandbox, both in an empty folder of routee's own. Used by the router's judge.
     /// Returns the reply text.
     pub async fn ask_once(&self, model: &str, system: &str, prompt: &str, timeout: Duration) -> anyhow::Result<String> {
+        self.ask_once_as(model, system, prompt, timeout, false).await
+    }
+
+    /// `ask_once`; with `json` an API model is asked for a JSON object reply (the judge's).
+    async fn ask_once_as(&self, model: &str, system: &str, prompt: &str, timeout: Duration, json: bool) -> anyhow::Result<String> {
         let cfg = self.cfg();
         let entry = Self::model_entry(&cfg, model);
         let dir = routee_home().join("assistant");
@@ -1730,7 +1813,7 @@ impl Engine {
                 }
                 Runner::Api(p, model) => {
                     let messages = [Msg::User { text: prompt.to_string() }];
-                    let req = llm::Request { provider: &p, key: Self::provider_key(&cfg, &p), model: &model, system, messages: &messages, tools: &[], effort: Effort::Low };
+                    let req = llm::Request { provider: &p, key: Self::provider_key(&cfg, &p), model: &model, system, messages: &messages, tools: &[], effort: Effort::Low, json };
                     let cancel = Arc::new(AtomicBool::new(false));
                     let reply = llm::complete(&req, &mut llm::Quirks::default(), &mut |_| {}, &cancel).await.map_err(|e| anyhow::anyhow!(e.message))?;
                     Ok(reply.text)
@@ -1835,7 +1918,7 @@ impl Engine {
                    files changed and their current state, commands that matter, open problems and next steps. Be complete but compact."
                 .into(),
         });
-        let req = llm::Request { provider: p, key, model, system: "You write precise handoff summaries of coding sessions.", messages: &log, tools: &[], effort: Effort::Low };
+        let req = llm::Request { provider: p, key, model, system: "You write precise handoff summaries of coding sessions.", messages: &log, tools: &[], effort: Effort::Low, json: false };
         let mut q = llm::Quirks::default();
         let r = llm::complete(&req, &mut q, &mut |_: &str| {}, cancelled).await.map_err(|e| anyhow::anyhow!(e.message))?;
         anyhow::ensure!(!r.text.trim().is_empty(), "empty summary");
@@ -1907,7 +1990,7 @@ impl Engine {
             if cancelled.load(Ordering::SeqCst) {
                 break;
             }
-            let req = llm::Request { provider: p, key: key.clone(), model, system: &system, messages: &log, tools: &tools, effort: d.effort };
+            let req = llm::Request { provider: p, key: key.clone(), model, system: &system, messages: &log, tools: &tools, effort: d.effort, json: false };
             let sink = self.delta_sink(session_id);
             let mut on_text = move |t: &str| sink(t.to_string());
             let reply = match llm::complete(&req, &mut quirks, &mut on_text, cancelled).await {
@@ -3201,6 +3284,7 @@ impl Engine {
             if !zen.is_empty() {
                 report.sync = ranking::sync_catalog(&mut c.router.catalog, &zen, &mut c.router.judge_model, today);
             }
+            ranking::apply_context(&mut c.router.catalog, &zen);
             ranking::apply_fixed(&mut c.router.catalog);
         }) {
             Ok(c) => c,
@@ -3215,6 +3299,10 @@ impl Engine {
             report.sync.back.extend(cs.back);
         }
 
+        let unknown = ranking::unknown_claude_ids(&cfg.router.catalog);
+        if !unknown.is_empty() {
+            report.problems.push(format!("new Claude family in the catalog ({}): kept at strong until routee's Claude family table lists it", unknown.join(", ")));
+        }
         let stats = self.state().model_stats;
         let to_rank: Vec<(&ModelEntry, Option<&ranking::ZenModel>)> = cfg
             .router
@@ -3225,20 +3313,46 @@ impl Engine {
             .collect();
         if !to_rank.is_empty() {
             report.ranked = to_rank.len();
-            let judged = if !cfg.router.judge_enabled {
-                Err("the AI judge is off".to_string())
-            } else if let Some(model) = self.judge_pick(&cfg) {
-                let prompt = ranking::rank_prompt(&to_rank, &stats);
-                self.ask_judge(&cfg, &model, &prompt, Duration::from_secs(180), 3000)
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|t| ranking::parse_ranks(&t))
+            // Ranked in batches, so one long reply can't get cut off and lose every model. Each batch
+            // tries the judges in turn. A batch that fails keeps its models' levels; the rest apply.
+            let mut setup_error: Option<String> = None;
+            let mut batch_results: Vec<Result<Vec<(String, Level, String)>, String>> = vec![];
+            if !cfg.router.judge_enabled {
+                setup_error = Some("the AI judge is off".into());
             } else {
-                Err("no judge model can run".to_string())
-            };
+                let chain = self.judge_chain(&cfg);
+                if chain.is_empty() {
+                    setup_error = Some("no judge model can run".into());
+                }
+                for batch in ranking::rank_batches(&to_rank) {
+                    let prompt = ranking::rank_prompt(batch, &stats);
+                    let mut got: Result<Vec<(String, Level, String)>, String> = Err("no judge answered".into());
+                    // A model doesn't rank itself (audit 8.2): it sits out the batch it is in.
+                    let ids: Vec<String> = batch.iter().map(|(e, _)| e.id.clone()).collect();
+                    for model in &ranking::rank_judges(&chain, &ids) {
+                        let asked = self.ask_judge(&cfg, model, "Answer exactly as the instructions say.", &prompt, Duration::from_secs(180), 3000).await;
+                        got = asked.map_err(|e| e.to_string()).and_then(|t| ranking::parse_ranks(&t));
+                        if got.is_ok() {
+                            break;
+                        }
+                    }
+                    batch_results.push(got);
+                }
+            }
+            let batches_total = batch_results.len();
+            let (ranks, mut failed) = ranking::collect_ranks(batch_results);
+            if let Some(e) = setup_error {
+                failed.insert(0, e);
+            }
+            if !ranks.is_empty() && !failed.is_empty() {
+                report.problems.push(format!("{} of {} ranking batches failed ({}); those models keep their level", failed.len(), batches_total, clip(&failed.join("; "), 120)));
+            }
+            let judged = if ranks.is_empty() { Err(failed.join("; ")) } else { Ok(ranks) };
             let result = match judged {
                 Ok(ranks) => self.update_cfg(|c| {
-                    report.changed = ranking::apply_ranks(&mut c.router.catalog, &ranks, "judge");
+                    // A new level has to come up in two rankings in a row before it replaces the
+                    // old one, so a model doesn't flip between levels from day to day (audit 8.3).
+                    report.changed = ranking::apply_ranks_steady(&mut c.router.catalog, &ranks, &today.to_string());
                     report.ranked_by = "judge".into();
                 }),
                 Err(why) => {
