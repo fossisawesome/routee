@@ -64,7 +64,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import routee.phone.logic.pillUsesGlass
 
 // ---------- text and icons ----------
 
@@ -207,10 +206,7 @@ fun Pill(label: String, modifier: Modifier = Modifier, kind: Kind = Kind.QUIET, 
         modifier
             .press(source)
             .clip(CircleShape)
-            .then(
-                if (pillUsesGlass(LocalGlass.current != null, kind == Kind.QUIET || kind == Kind.DANGER, enabled)) Modifier.surface(100.dp, c.surface, null)
-                else Modifier.background(background),
-            )
+            .background(background)
             .clickable(source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
             .heightIn(min = 48.dp)
             .padding(horizontal = 18.dp, vertical = Space.s3),
@@ -229,8 +225,6 @@ fun Panel(modifier: Modifier = Modifier, edge: Color = LocalColors.current.borde
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier.fillMaxWidth().surface(18.dp, c.surface, edge)
-            // Glass has no hairline, but a warning edge must still show.
-            .then(if (LocalGlass.current != null && edge != c.border) Modifier.border(1.dp, edge, shape) else Modifier)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(Space.s2),
     ) { content() }

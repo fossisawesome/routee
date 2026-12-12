@@ -88,6 +88,45 @@ pub struct ModelItem {
     pub efforts: Vec<String>,
 }
 
+/// One usage ring for the app: a 5h or weekly window, or the day's spend. routee works it out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RingItem {
+    /// "5h", "Week" or "Spend today".
+    pub label: String,
+    /// 0-100, or None when no cap is known.
+    pub pct: Option<u8>,
+    /// "40%" or "$43.44/$1,000".
+    pub text: String,
+    /// When the window resets (unix seconds); 0 when unknown.
+    pub reset: i64,
+    /// "ok", "warn" or "err".
+    pub tone: String,
+}
+
+/// One account's usage rings, a tab in the app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageTab {
+    pub name: String,
+    /// The account the next turn uses: the app opens on it.
+    pub active: bool,
+    pub rings: Vec<RingItem>,
+}
+
+/// One day's output tokens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenDay {
+    /// Local date, `YYYY-MM-DD`.
+    pub day: String,
+    pub tokens: u64,
+}
+
+/// One account's or API's output tokens, day by day, for the app's token graph.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenSource {
+    pub name: String,
+    pub days: Vec<TokenDay>,
+}
+
 /// One approval waiting, for the app's approvals list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingItem {
@@ -228,6 +267,11 @@ pub enum Msg {
     /// routee → phone: what waits behind the running turn of the watched chat, and prompts
     /// that were taken off the queue unrun.
     Queue { session_id: String, items: Vec<String>, returned: Vec<String> },
+    /// routee → phone: the usage rings, sent to an app that says 6 or more, whenever they change.
+    /// Empty: nothing to show.
+    Usage { tabs: Vec<UsageTab> },
+    /// routee → phone: output tokens per day for each account or API, sent with the usage rings.
+    Tokens { sources: Vec<TokenSource> },
     /// phone → routee: take the queued prompt at `index` off. Needs no unlock.
     Unqueue { req: u64, session_id: String, index: u32 },
     /// phone → routee: open the read-only side chat of a chat (the answer names it), or clear it.
@@ -414,6 +458,23 @@ mod tests {
         let j = serde_json::to_string(&theme()).unwrap();
         assert!(j.starts_with(r#"{"t":"theme","name":"nothing""#), "{j}");
         assert_eq!(serde_json::from_str::<Msg>(&j).unwrap(), theme());
+    }
+
+    #[test]
+    fn usage_round_trips() {
+        let ring = RingItem { label: "Spend today".into(), pct: None, text: "$2.00".into(), reset: 0, tone: "ok".into() };
+        let m = Msg::Usage { tabs: vec![UsageTab { name: "work".into(), active: true, rings: vec![ring] }] };
+        let j = serde_json::to_string(&m).unwrap();
+        assert!(j.starts_with(r#"{"t":"usage","tabs":[{"name":"work","active":true,"rings":[{"label":"Spend today""#), "{j}");
+        assert_eq!(serde_json::from_str::<Msg>(&j).unwrap(), m);
+    }
+
+    #[test]
+    fn tokens_round_trip() {
+        let m = Msg::Tokens { sources: vec![TokenSource { name: "work".into(), days: vec![TokenDay { day: "2026-12-12".into(), tokens: 9 }] }] };
+        let j = serde_json::to_string(&m).unwrap();
+        assert!(j.starts_with(r#"{"t":"tokens","sources":[{"name":"work","days":[{"day":"2026-12-12","tokens":9}"#), "{j}");
+        assert_eq!(serde_json::from_str::<Msg>(&j).unwrap(), m);
     }
 
     #[test]

@@ -31,6 +31,7 @@ mod seal;
 mod skills;
 mod store;
 mod themes;
+mod usage;
 mod trust;
 
 use config::{Account, Config, McpServer};
@@ -342,6 +343,12 @@ struct AccountView {
     pct: Option<u8>,
 }
 
+/// Output tokens per day for each account or API, for the token dashboard.
+#[tauri::command]
+fn output_log(e: Eng) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>> {
+    e.state().output_log
+}
+
 #[tauri::command]
 fn list_accounts(e: Eng) -> Vec<AccountView> {
     let cfg = e.cfg();
@@ -524,12 +531,6 @@ fn set_theme(e: Eng, p: Ph, name: String) -> Res<()> {
     e.update_cfg(|c| c.theme = name).map_err(err)?;
     // Paired phones follow the desktop's theme.
     p.push_theme(None);
-    Ok(())
-}
-
-#[tauri::command]
-fn set_ui_theme(e: Eng, name: String) -> Res<()> {
-    e.update_cfg(|c| c.ui_theme = name).map_err(err)?;
     Ok(())
 }
 
@@ -1101,6 +1102,7 @@ pub fn run() {
             read_image_file,
             opencode_models,
             list_accounts,
+            output_log,
             add_account,
             update_account,
             remove_account,
@@ -1118,7 +1120,6 @@ pub fn run() {
             skills_dir,
             list_themes,
             set_theme,
-            set_ui_theme,
             save_theme,
             provider_status,
             test_provider,

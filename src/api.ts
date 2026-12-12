@@ -191,7 +191,6 @@ export interface Config {
   codex: { enabled: boolean; path: string; accounts: CodexAccount[] };
   default_cwd: string | null;
   theme: string;
-  ui_theme: string;
   accounts: Account[];
   failover: {
     auto_switch: boolean;
@@ -464,6 +463,7 @@ export const api = {
   saveJudgePrompt: (text: string) => invoke<void>("save_judge_prompt", { text }),
   opencodeModels: () => invoke<string[]>("opencode_models"),
 
+  outputLog: () => invoke<Record<string, Record<string, number>>>("output_log"),
   listAccounts: () => invoke<AccountView[]>("list_accounts"),
   addAccount: (name: string, plan: string, tokenBudget5h: number) =>
     invoke<Account>("add_account", { name, plan, tokenBudget5h }),
@@ -486,7 +486,6 @@ export const api = {
 
   listThemes: () => invoke<Theme[]>("list_themes"),
   setTheme: (name: string) => invoke<void>("set_theme", { name }),
-  setUiTheme: (name: string) => invoke<void>("set_ui_theme", { name }),
   saveTheme: (theme: Theme) => invoke<string>("save_theme", { theme }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   sideChat: (parent: string) => invoke<Session>("side_chat", { parent }),

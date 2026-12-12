@@ -10,11 +10,13 @@
   import Phone from "./Phone.svelte";
   import Themes from "./Themes.svelte";
   import Tools from "./Tools.svelte";
+  import Usage from "./Usage.svelte";
 
   const PAGES: Record<SettingsPage, Component> = {
     general: General,
     appearance: Themes,
     accounts: Accounts,
+    usage: Usage,
     models: Models,
     tools: Tools,
     phone: Phone,

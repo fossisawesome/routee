@@ -385,7 +385,6 @@ private fun InputBox(text: String, onText: (String) -> Unit, controls: @Composab
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = Space.s2)
             .surface(28.dp, c.surface, edge)
-            .then(if (LocalGlass.current != null && focused) Modifier.border(1.dp, edge, shape) else Modifier)
             .animateContentSize()
             .padding(start = Space.s2, end = 6.dp, top = 14.dp, bottom = Space.s1),
     ) {

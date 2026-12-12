@@ -2,12 +2,13 @@
 // from the chat list. Also what the window needs to tell the user about, and nothing else.
 import type { AccountView, Config, SessionSummary, ToolStatus } from "./api";
 
-export type SettingsPage = "general" | "appearance" | "accounts" | "models" | "tools" | "phone" | "advanced";
+export type SettingsPage = "general" | "appearance" | "accounts" | "usage" | "models" | "tools" | "phone" | "advanced";
 
 export const SETTINGS_PAGES: { id: SettingsPage; label: string }[] = [
   { id: "general", label: "General" },
   { id: "appearance", label: "Appearance" },
   { id: "accounts", label: "Accounts" },
+  { id: "usage", label: "Usage" },
   { id: "models", label: "Models" },
   { id: "tools", label: "Tools" },
   { id: "phone", label: "Phone" },

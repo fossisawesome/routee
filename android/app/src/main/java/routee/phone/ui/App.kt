@@ -76,6 +76,8 @@ import uniffi.routee_phone.Message
 import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.SessionInfo
+import uniffi.routee_phone.TokenSourceInfo
+import uniffi.routee_phone.UsageTabInfo
 
 /** What the screens draw: a copy of [Phone]'s state, taken each time it changes. */
 data class UiState(
@@ -89,6 +91,8 @@ data class UiState(
     val pending: List<PendingInfo>,
     val seen: Set<String>,
     val models: List<ModelInfo>,
+    val usage: List<UsageTabInfo>,
+    val tokens: List<TokenSourceInfo>,
     val watching: String?,
     val transcript: List<EntryInfo>,
     val atStart: Boolean,
@@ -114,7 +118,7 @@ data class UiState(
 
 private fun snapshot() = UiState(
     Phone.link != null, Phone.status, Phone.isUnlocked(), Phone.pcNew, Phone.listed,
-    Phone.sessions, Phone.folders, Phone.pending, Phone.pendingSeen.toSet(), Phone.models, Phone.watching,
+    Phone.sessions, Phone.folders, Phone.pending, Phone.pendingSeen.toSet(), Phone.models, Phone.usage, Phone.tokens, Phone.watching,
     Phone.transcript.toList(), Phone.atStart, Phone.live, Phone.step,
     Phone.drives, Phone.commands, Phone.queue, Phone.returned, Phone.found, Phone.foundFor,
     Phone.files, Phone.attachments, Phone.checkpoints, Phone.changes, Phone.artifactsOk, Phone.artifacts, Phone.lastDone,

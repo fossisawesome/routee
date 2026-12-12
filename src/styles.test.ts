@@ -128,27 +128,9 @@ test("the gallery is only reachable in dev builds", () => {
   assert.equal((main.match(/import\("[^"]*Gallery\.svelte"\)/g) ?? []).length, 1);
 });
 
-test("the glass fallback query accepts Safari's -webkit- prefixed backdrop-filter too", () => {
-  // Safari and WKWebView before 18 support only -webkit-backdrop-filter; without it every glass surface goes opaque.
-  assert.match(rest, /@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\)/);
-});
-
-test("the glass selected segment takes its fill from the theme, not a fixed white", () => {
-  // White reads as nothing on a light theme; the fill must follow --fg like the selected session row does.
-  const rule = rest.match(/\[data-ui="glass"\] \.seg button\[aria-pressed="true"\]\s*\{([^}]*)\}/)?.[1] ?? "";
-  assert.ok(rule, "missing glass selected-segment rule");
-  assert.doesNotMatch(rule, /rgb\(255 255 255/);
-  assert.match(rule, /background:\s*color-mix\(in srgb, var\(--fg\)/);
-});
-
 test("layout helpers use their current names (.hstack, .list-item), not the old ones", () => {
   assert.match(css, /\.hstack\s*\{/);
   assert.match(css, /\.list-item\s*\{/);
   assert.doesNotMatch(css, /\.row-flex\b/);
   assert.doesNotMatch(css, /(^|[\s,>])\.li[\s\[{.,:]/m);
-});
-
-test("the UI theme does not change the radius tokens (design tokens are fixed across themes)", () => {
-  const glass = readFileSync(new URL("./styles/glass.css", import.meta.url), "utf8");
-  assert.doesNotMatch(glass, /--r(-sm|-lg)?\s*:/);
 });

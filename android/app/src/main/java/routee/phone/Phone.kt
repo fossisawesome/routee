@@ -12,6 +12,8 @@ import uniffi.routee_phone.LinkListener
 import uniffi.routee_phone.Message
 import uniffi.routee_phone.ModelInfo
 import uniffi.routee_phone.PendingInfo
+import uniffi.routee_phone.TokenSourceInfo
+import uniffi.routee_phone.UsageTabInfo
 import uniffi.routee_phone.SessionInfo
 import routee.phone.logic.dropsWhenRemoved
 import routee.phone.logic.newlyReturned
@@ -109,6 +111,12 @@ object Phone : LinkListener {
         private set
     /** The slash commands routee offers. */
     var commands: List<String> = emptyList()
+        private set
+    /** The usage rings routee sends: the 5h and weekly windows, or the day's spend. */
+    var usage: List<UsageTabInfo> = emptyList()
+        private set
+    /** Output tokens per day for each account or API, for the token graph. */
+    var tokens: List<TokenSourceInfo> = emptyList()
         private set
     /** The prompts waiting behind the open chat's running turn. */
     var queue: List<String> = emptyList()
@@ -290,6 +298,8 @@ object Phone : LinkListener {
                 val first = transcript.firstOrNull()?.n
                 transcript.addAll(0, m.entries.filter { first == null || it.n < first })
             }
+            is Message.Usage -> usage = m.tabs
+            is Message.Tokens -> tokens = m.sources
             is Message.Queue -> if (m.sessionId == watching) {
                 queue = m.items
                 val back = newlyReturned(returnedSeen, m.returned)
@@ -424,6 +434,8 @@ object Phone : LinkListener {
         pending = emptyList()
         pendingSeen.clear()
         models = emptyList()
+        usage = emptyList()
+        tokens = emptyList()
         pcNew = false
         watching = null
         step = null
