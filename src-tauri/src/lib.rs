@@ -22,6 +22,7 @@ mod opencode;
 mod optimize;
 mod phone;
 mod proc_util;
+mod judge_eval;
 mod ranking;
 mod router;
 mod router_log;

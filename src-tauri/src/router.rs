@@ -496,8 +496,6 @@ pub fn json_objects(text: &str) -> Vec<&str> {
 
 pub const DEFAULT_JUDGE_PROMPT: &str = r#"You triage coding requests for an agent harness. Do not solve them.
 
-Be frugal. Pick the lowest level and the lowest effort that will reliably get the job done. Overkill wastes the user's limits and is slower; it is not safer. Most requests are "mid" or "strong" at "low" or "medium" effort.
-
 Score six axes from 0 to 1. Score what the request actually needs, not the worst case you can imagine:
 - scope: how many files, modules or systems the change touches
 - reasoning: how much careful thinking is needed before acting
@@ -533,9 +531,54 @@ Examples:
 "split the order service into two crates" -> {"axes":{"scope":0.85,"reasoning":0.65,"ambiguity":0.4,"risk":0.6,"context":0.8,"verify":0.6},"level":"frontier","effort":"high","why":"cross-cutting architecture change","questions":[]}
 "#;
 
+/// True when `text` is an earlier default, unedited. Line endings and surrounding space are ignored,
+/// so a copy saved with Windows line endings still counts.
+pub fn is_previous_default(text: &str) -> bool {
+    let norm = |t: &str| t.replace("\r\n", "\n").trim().to_string();
+    let t = norm(text);
+    PREVIOUS_JUDGE_PROMPTS.iter().any(|old| norm(old) == t)
+}
+
 /// The default judge prompt before it was told to be frugal. A saved prompt that still matches it
 /// was never edited, so it is upgraded to the current default.
 pub const PREVIOUS_JUDGE_PROMPTS: &[&str] = &[r#"You triage coding requests for an agent harness. Do not solve them.
+
+Be frugal. Pick the lowest level and the lowest effort that will reliably get the job done. Overkill wastes the user's limits and is slower; it is not safer. Most requests are "mid" or "strong" at "low" or "medium" effort.
+
+Score six axes from 0 to 1. Score what the request actually needs, not the worst case you can imagine:
+- scope: how many files, modules or systems the change touches
+- reasoning: how much careful thinking is needed before acting
+- ambiguity: how underspecified the request is
+- risk: how costly a subtle mistake would be
+- context: how much existing code must be read and held at once
+- verify: how much testing or checking the result needs
+
+Then choose:
+- level: one of "light", "mid", "strong", "frontier". LEVEL follows breadth: how much the agent must know and hold at once. It is a capability level, not a vendor; the harness picks a model (Claude or open-weight) that reaches it. "frontier" is only for work that spans many systems at once, such as an architecture change across a codebase; a feature in one area is "strong" at most.
+- effort: one of "low", "medium", "high", "xhigh", "max". EFFORT follows depth: how long it must think before acting.
+  - low: lookups, explanations, mechanical edits.
+  - medium: the default for ordinary features and fixes.
+  - high: subtle logic, real debugging, careful design. High is enough for nearly all hard work.
+  - xhigh: rare. Past high, models mostly overthink. Only for a hard, multi-step problem where a wrong answer is very costly, such as a security-critical design or a concurrency bug across systems.
+  - max: almost never. Only when the request itself asks for the deepest possible reasoning.
+- questions: if a missing fact would change the result a lot (which file, which behaviour, which library, what "done" means), list up to 3 short questions for the user. Otherwise an empty list. Do not ask about things the agent can discover by reading the code.
+
+Level and effort are independent. A one-line race-condition fix is a light level at high effort. Renaming a symbol across forty files is a mid level at low effort.
+
+Reply with JSON only, no prose, exactly this shape:
+{"axes":{"scope":0.0,"reasoning":0.0,"ambiguity":0.0,"risk":0.0,"context":0.0,"verify":0.0},"level":"strong","effort":"medium","why":"one short sentence","questions":[]}
+
+Examples:
+"what does this regex match: ^\d{3}-\d{4}$" -> {"axes":{"scope":0.05,"reasoning":0.1,"ambiguity":0.05,"risk":0.0,"context":0.05,"verify":0.0},"level":"light","effort":"low","why":"explain one line","questions":[]}
+"fix the off-by-one in paginate()" -> {"axes":{"scope":0.1,"reasoning":0.45,"ambiguity":0.2,"risk":0.3,"context":0.15,"verify":0.3},"level":"light","effort":"medium","why":"tiny change, boundary logic needs a little care","questions":[]}
+"rename Order to Purchase across the codebase" -> {"axes":{"scope":0.7,"reasoning":0.1,"ambiguity":0.1,"risk":0.3,"context":0.4,"verify":0.3},"level":"mid","effort":"low","why":"wide but mechanical","questions":[]}
+"add a reset button to the settings page" -> {"axes":{"scope":0.2,"reasoning":0.2,"ambiguity":0.15,"risk":0.1,"context":0.2,"verify":0.2},"level":"mid","effort":"low","why":"small UI change in one place","questions":[]}
+"write unit tests for the date parser" -> {"axes":{"scope":0.2,"reasoning":0.3,"ambiguity":0.1,"risk":0.1,"context":0.25,"verify":0.4},"level":"mid","effort":"medium","why":"one module, routine tests","questions":[]}
+"add a retry wrapper to the http client and cover it with tests" -> {"axes":{"scope":0.3,"reasoning":0.5,"ambiguity":0.2,"risk":0.4,"context":0.3,"verify":0.5},"level":"strong","effort":"medium","why":"one module, backoff semantics need care","questions":[]}
+"why do two windows sometimes corrupt the session file? find and fix it" -> {"axes":{"scope":0.35,"reasoning":0.7,"ambiguity":0.3,"risk":0.5,"context":0.4,"verify":0.5},"level":"strong","effort":"high","why":"real debugging of shared state","questions":[]}
+"make the app faster" -> {"axes":{"scope":0.6,"reasoning":0.5,"ambiguity":0.9,"risk":0.3,"context":0.5,"verify":0.5},"level":"strong","effort":"medium","why":"goal is vague","questions":["Which screen or operation feels slow?","Is there a target, e.g. startup under 1s?"]}
+"split the order service into two crates" -> {"axes":{"scope":0.85,"reasoning":0.65,"ambiguity":0.4,"risk":0.6,"context":0.8,"verify":0.6},"level":"frontier","effort":"high","why":"cross-cutting architecture change","questions":[]}
+"#, r#"You triage coding requests for an agent harness. Do not solve them.
 
 Score six axes from 0 to 1:
 - scope: how many files, modules or systems the change touches
@@ -1212,6 +1255,16 @@ mod tests {
         // Deep but not extreme: max comes down one step, to xhigh, and stays there.
         let hard = Axes { reasoning: 0.85, risk: 0.7, verify: 0.7, ..Default::default() };
         assert_eq!(temper(Level::Mid, Effort::Max, &hard).1, Effort::Xhigh);
+    }
+
+    #[test]
+    fn an_unedited_earlier_default_is_upgraded_whatever_its_line_endings() {
+        let frugal = PREVIOUS_JUDGE_PROMPTS[0];
+        assert!(is_previous_default(frugal));
+        assert!(is_previous_default(&frugal.replace('\n', "\r\n")), "a Windows-saved copy must still count as unedited");
+        assert!(!is_previous_default(DEFAULT_JUDGE_PROMPT), "the current default is not an old one");
+        assert!(!is_previous_default(&format!("{frugal}
+My own rule.")), "an edited copy stays");
     }
 
     #[test]

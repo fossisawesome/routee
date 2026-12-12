@@ -756,7 +756,7 @@ impl Engine {
         let p = Self::judge_prompt_path();
         match std::fs::read_to_string(&p) {
             // An older default nobody edited moves to the current one; an edited prompt stays.
-            Ok(t) if !t.trim().is_empty() && !router::PREVIOUS_JUDGE_PROMPTS.iter().any(|old| old.trim() == t.trim()) => t,
+            Ok(t) if !t.trim().is_empty() && !router::is_previous_default(&t) => t,
             _ => {
                 let _ = std::fs::create_dir_all(p.parent().unwrap());
                 let _ = std::fs::write(&p, router::DEFAULT_JUDGE_PROMPT);
