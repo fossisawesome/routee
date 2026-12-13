@@ -84,7 +84,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     accounts: [],
     failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, model_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
     router: {
-      enabled: true, judge_enabled: true, judge_model: "zen/qwen-free", judge_timeout_ms: 8000, skip_short_chars: 24,
+      enabled: true, judge_enabled: true, judge_model: "", judge_timeout_ms: 8000, skip_short_chars: 24,
       prefer_free: true, learn_from_overrides: true, ask_when_unclear: true, two_phase: false, mid_turn_escalation: false, mode: "balanced", project_policies: [], decompose: false, artificial_analysis_key: "", unclear_threshold: 0.7,
       catalog, rank_every_hours: 24, catalog_rev: 3,
     },

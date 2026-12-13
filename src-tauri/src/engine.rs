@@ -710,14 +710,10 @@ impl Engine {
     /// The judges to try, in order: the chosen judge if it can run, then the backups that can run
     /// (see `router::judge_order`).
     fn judge_chain(&self, cfg: &Config) -> Vec<String> {
-        let chosen = &cfg.router.judge_model;
+        let auto = router::auto_judge(cfg.first_sign_in.as_deref(), cfg.accounts.iter().any(|a| a.enabled));
+        let chosen = &router::judge_choice(&cfg.router.judge_model, auto, &cfg.router.catalog);
         let runs = self.can_ask(cfg, chosen);
-        let free = if self.api_ready(cfg).iter().any(|p| p == "zen") {
-            cfg.router.catalog.iter().find(|m| m.enabled && m.free && m.provider == "zen").map(|m| m.id.clone())
-        } else {
-            None
-        };
-        router::judge_order(chosen, runs, self.claude_available(cfg), self.codex_available(cfg), free)
+        router::judge_order(chosen, runs, self.claude_available(cfg), self.codex_available(cfg))
     }
 
     /// One question to a judge model. Claude, Codex and API judges get at least 30 seconds.

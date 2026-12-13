@@ -1259,9 +1259,42 @@ impl JudgeBreaker {
     }
 }
 
+/// The judge the router uses when the user hasn't picked one: Claude's Haiku when Claude was the
+/// first sign-in, GPT Luna (Codex's `gpt-6-luna`, through the Codex CLI) when Codex was. With no
+/// record, a Claude account means Haiku; otherwise GPT Luna. routee judges with paid models only.
+pub const AUTO_JUDGE_CLAUDE: &str = "haiku";
+pub const AUTO_JUDGE_CODEX: &str = "codex/gpt-6-luna";
+/// The fixed free defaults of older configs. They still read as automatic.
+pub const LEGACY_FREE_DEFAULTS: [&str; 2] = ["zen/deepseek-v4.1-flash-free", "opencode/deepseek-v4.1-flash-free"];
+
+pub fn auto_judge(first_sign_in: Option<&str>, has_claude_account: bool) -> &'static str {
+    match first_sign_in {
+        Some("claude") => AUTO_JUDGE_CLAUDE,
+        Some("codex") => AUTO_JUDGE_CODEX,
+        _ if has_claude_account => AUTO_JUDGE_CLAUDE,
+        _ => AUTO_JUDGE_CODEX,
+    }
+}
+
+/// An empty judge model, or one of the old free defaults, means automatic.
+pub fn is_auto_judge(judge_model: &str) -> bool {
+    judge_model.is_empty() || LEGACY_FREE_DEFAULTS.contains(&judge_model)
+}
+
+/// The judge to ask first: the chosen model, unless it is automatic or a free model, which are never
+/// used to judge (routee doesn't use free models).
+pub fn judge_choice(judge_model: &str, auto: &str, catalog: &[ModelEntry]) -> String {
+    let free = catalog.iter().any(|m| m.id == judge_model && m.free);
+    if is_auto_judge(judge_model) || free {
+        auto.to_string()
+    } else {
+        judge_model.to_string()
+    }
+}
+
 /// The judges to try, in order: the chosen one if it can run, then the backups that can run:
-/// Claude's Haiku, Codex's default, then a free Zen model. Each judge appears once.
-pub fn judge_order(chosen: &str, chosen_runs: bool, claude: bool, codex: bool, free_zen: Option<String>) -> Vec<String> {
+/// Claude's Haiku, then Codex's default. Each judge appears once.
+pub fn judge_order(chosen: &str, chosen_runs: bool, claude: bool, codex: bool) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut push = |id: String| {
         if !out.contains(&id) {
@@ -1276,9 +1309,6 @@ pub fn judge_order(chosen: &str, chosen_runs: bool, claude: bool, codex: bool, f
     }
     if codex {
         push("codex/default".into());
-    }
-    if let Some(f) = free_zen {
-        push(f);
     }
     out
 }
@@ -2335,10 +2365,10 @@ mod tests {
 
     #[test]
     fn judges_are_tried_in_order_once_each() {
-        let order = judge_order("opus", true, true, false, Some("zen/free".into()));
-        assert_eq!(order, vec!["opus", "haiku", "zen/free"]);
-        assert_eq!(judge_order("haiku", true, true, true, None), vec!["haiku", "codex/default"]);
-        assert_eq!(judge_order("opus", false, false, false, None), Vec::<String>::new());
+        let order = judge_order("opus", true, true, false);
+        assert_eq!(order, vec!["opus", "haiku"]);
+        assert_eq!(judge_order("haiku", true, true, true), vec!["haiku", "codex/default"]);
+        assert_eq!(judge_order("opus", false, false, false), Vec::<String>::new());
     }
 
     #[test]
@@ -2869,5 +2899,39 @@ mod mode_and_folder_tests {
             sticky: StickyCtx { tokens: 0, idle_secs: None, prefer_free: false },
             opts,
         }
+    }
+}
+
+#[cfg(test)]
+mod auto_judge_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_sign_in_picks_the_judge() {
+        assert_eq!(auto_judge(Some("claude"), false), "haiku");
+        assert_eq!(auto_judge(Some("codex"), true), AUTO_JUDGE_CODEX, "the first sign-in wins over a later Claude account");
+    }
+
+    #[test]
+    fn without_a_record_a_claude_account_means_haiku_and_otherwise_luna() {
+        assert_eq!(auto_judge(None, true), "haiku");
+        assert_eq!(auto_judge(None, false), AUTO_JUDGE_CODEX);
+    }
+
+    #[test]
+    fn empty_and_the_old_free_defaults_are_automatic_but_a_chosen_model_is_not() {
+        assert!(is_auto_judge(""));
+        assert!(is_auto_judge("zen/deepseek-v4.1-flash-free"));
+        assert!(is_auto_judge("opencode/deepseek-v4.1-flash-free"));
+        assert!(!is_auto_judge("haiku"));
+    }
+
+    #[test]
+    fn a_free_judge_is_never_used() {
+        let cat = default_catalog();
+        let free = cat.iter().find(|m| m.free).expect("the catalog has a free model").id.clone();
+        assert_eq!(judge_choice(&free, "haiku", &cat), "haiku", "a free model is replaced by the automatic judge");
+        assert_eq!(judge_choice("", "haiku", &cat), "haiku");
+        assert_eq!(judge_choice("sonnet", "haiku", &cat), "sonnet", "a paid choice stays");
     }
 }

@@ -26,6 +26,9 @@ pub struct Config {
     pub default_cwd: Option<String>,
     pub theme: String,
     pub accounts: Vec<Account>,
+    /// The first provider the user signed in with ("claude" or "codex"); picks the automatic judge.
+    /// None on configs from before this was recorded.
+    pub first_sign_in: Option<String>,
     pub failover: FailoverPolicy,
     pub router: RouterConfig,
     /// Only read from configs made before the opencode CLI was dropped (see `migrate`); never written.
@@ -111,6 +114,7 @@ impl Default for PhoneConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            first_sign_in: None,
             claude_path: "claude".into(),
             codex: CodexConfig::default(),
             default_cwd: None,
@@ -327,7 +331,8 @@ impl Default for FailoverPolicy {
 pub struct RouterConfig {
     pub enabled: bool,
     pub judge_enabled: bool,
-    /// Model id (`provider/model`) of the judge that ranks prompts.
+    /// Model id (`provider/model`) of the judge that ranks prompts. Empty: automatic, see
+    /// `router::auto_judge` (Haiku or GPT Luna, by the first sign-in). Free models are never used.
     pub judge_model: String,
     pub judge_timeout_ms: u64,
     /// Prompts shorter than this skip the judge and take mid level, medium effort.
@@ -417,7 +422,7 @@ impl Default for RouterConfig {
         Self {
             enabled: true,
             judge_enabled: true,
-            judge_model: "zen/deepseek-v4.1-flash-free".into(),
+            judge_model: String::new(),
             judge_timeout_ms: 8000,
             skip_short_chars: 40,
             prefer_free: true,

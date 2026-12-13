@@ -436,6 +436,7 @@ fn add_account(e: Eng, name: String, plan: String, token_budget_5h: u64) -> Res<
     let a = acct.clone();
     e.update_cfg(|c| {
         c.accounts.push(a);
+        c.first_sign_in.get_or_insert_with(|| "claude".into());
     })
     .map_err(err)?;
     e.emit(UiEvent::Accounts);
@@ -705,6 +706,11 @@ async fn codex_login(e: Eng<'_>, id: String) -> Res<String> {
     let r = codex::login(&bin, home.as_deref()).await;
     CODEX_LOGIN_BUSY.store(false, Ordering::SeqCst);
     let r = r.map_err(err)?;
+    if matches!(r, codex::Login::Done) {
+        let _ = e.update_cfg(|c| {
+            c.first_sign_in.get_or_insert_with(|| "codex".into());
+        });
+    }
     e.with_state(|s| {
         let st = s.codex_accounts.entry(id.clone()).or_default();
         if st.last_error.as_deref() == Some("not signed in") {

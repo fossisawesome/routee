@@ -38,7 +38,8 @@
   const AXES = ["scope", "reasoning", "ambiguity", "risk", "context", "verify"] as const;
 
   const c = untrack(() => store.config);
-  const judgeOpts = Array.from(new Set([c.router.judge_model, ...c.router.catalog.filter((m) => m.enabled).map((m) => m.id)]));
+  // Paid models only: routee doesn't judge with free ones.
+  const judgeOpts = Array.from(new Set([c.router.judge_model, ...c.router.catalog.filter((m) => m.enabled && !m.free).map((m) => m.id)])).filter((m) => m && !c.router.catalog.some((e) => e.id === m && e.free));
 
   const all = routes();
   const last = all[all.length - 1];
@@ -73,7 +74,7 @@
 
 <div class="page-inner">
   <PageHeader title="Models">
-    <span class="dim">{c.router.enabled ? `Judge · ${c.router.judge_model.split("/").pop()}` : "Off"}</span>
+    <span class="dim">{c.router.enabled ? `Judge · ${c.router.judge_model ? c.router.judge_model.split("/").pop() : "auto"}` : "Off"}</span>
   </PageHeader>
   <div class="cols">
     <div class="stack-lg">
@@ -153,7 +154,7 @@
         <div class="form">
           <label for="judge-model">Judge model</label>
           <Select id="judge-model" value={c.router.judge_model} onchange={(v) => store.saveConfig((x) => (x.router.judge_model = v))}
-            options={judgeOpts.map((m) => ({ value: m, label: m }))} />
+            options={[{ value: "", label: "Auto: Haiku or GPT Luna, by first sign-in" }, ...judgeOpts.map((m) => ({ value: m, label: m }))]} />
           <Field id="judge-timeout" label="Timeout (ms)" get={(x) => x.router.judge_timeout_ms} save={(x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000))} type="number" width="120px" />
           <Field id="skip-short" label="Skip under (chars)" get={(x) => x.router.skip_short_chars} save={(x, v) => (x.router.skip_short_chars = Math.max(0, Number(v) || 0))} type="number" width="120px" />
           <Field id="unclear" label="Ask at ambiguity ≥" get={(x) => x.router.unclear_threshold} save={(x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7)))} type="number" step={0.05} width="120px" />

@@ -529,18 +529,12 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
         });
     }
 
-    // If the judge model itself is gone, hand the job to the best free model left.
+    // If the judge model itself left Zen, the judge goes back to automatic (Haiku or GPT Luna).
+    // routee doesn't use free models, so none is picked to take over.
     if let Some(name) = judge_model.strip_prefix("zen/") {
         if !zen.iter().any(|m| m.id == name) {
-            let newest = |e: &ModelEntry| zen.iter().find(|m| m.id == model_name(e)).map(|m| m.release_date.clone()).unwrap_or_default();
-            let best = catalog
-                .iter()
-                .filter(|e| e.provider == "zen" && e.free && e.enabled)
-                .max_by(|a, b| a.level.cmp(&b.level).then_with(|| newest(a).cmp(&newest(b))));
-            if let Some(b) = best {
-                r.judge_replaced = Some((judge_model.clone(), b.id.clone()));
-                *judge_model = b.id.clone();
-            }
+            r.judge_replaced = Some((judge_model.clone(), "automatic".into()));
+            judge_model.clear();
         }
     }
     r
@@ -1008,11 +1002,10 @@ mod tests {
     #[test]
     fn a_vanished_judge_goes_back_to_automatic_not_to_a_free_model() {
         let mut cat = default_catalog();
-        let mut judge = "zen/gone-model-free".to_string();
+        let mut judge = "zen/gone-model".to_string();
         let r = sync_catalog(&mut cat, &zen(), &mut judge, today());
-        assert!(r.judge_replaced.is_some());
-        assert!(judge.starts_with("zen/"));
-        assert!(cat.iter().any(|e| e.id == judge && e.enabled && e.free));
+        assert_eq!(r.judge_replaced, Some(("zen/gone-model".into(), "automatic".into())));
+        assert!(judge.is_empty(), "automatic, so no free model takes the job");
     }
 
     #[test]
