@@ -119,6 +119,10 @@ data class UiState(
     val questions: List<QuestionItemInfo> = emptyList(),
     val questionOpen: String? = null,
     val questionsShown: Set<String> = emptySet(),
+    /** routee takes route votes and previews; the preview for the draft, if it sent one; votes it took. */
+    val routes: Boolean = false,
+    val routeEstimate: String? = null,
+    val voted: Map<String, String> = emptyMap(),
 )
 
 private fun snapshot() = UiState(
@@ -128,6 +132,7 @@ private fun snapshot() = UiState(
     Phone.drives, Phone.commands, Phone.queue, Phone.returned, Phone.found, Phone.foundFor,
     Phone.files, Phone.attachments, Phone.checkpoints, Phone.changes, Phone.artifactsOk, Phone.artifacts, Phone.lastDone,
     Phone.questions, Phone.questionOpen, Phone.questionsShown.toSet(),
+    Phone.routes, Phone.routeEstimate, Phone.voted,
 )
 
 @Composable

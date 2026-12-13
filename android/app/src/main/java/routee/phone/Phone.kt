@@ -21,6 +21,7 @@ import routee.phone.logic.dropsWhenRemoved
 import routee.phone.logic.newlyReturned
 import routee.phone.logic.parts
 import routee.phone.logic.reasks
+import routee.phone.logic.withVote
 import routee.phone.logic.ARTIFACT_MAX_PARTS
 import routee.phone.logic.ArtifactParts
 import routee.phone.logic.artifactTrouble
@@ -151,6 +152,14 @@ object Phone : LinkListener {
     var changes: ChangesView? = null
         private set
     private var changesReq = 0UL
+    /** What routee says the draft in the box would be routed as ("Estimate: Opus · high"); null when it hasn't said. */
+    var routeEstimate: String? = null
+        private set
+    private var estimateReq = 0UL
+    /** Route votes routee has taken: route id to "higher" or "lower". */
+    var voted: Map<String, String> = emptyMap()
+        private set
+    private val voteReqs = ConcurrentHashMap<ULong, Pair<String, String>>()
     /** The watched chat's pages and documents, while their sheet is on screen. */
     var artifacts: ArtifactsView? = null
         private set
@@ -341,10 +350,15 @@ object Phone : LinkListener {
             is Message.Live -> if (m.sessionId == watching) live = m.text
             // The desktop's theme: the open screens rebuild in it.
             is Message.Theme -> Palette.apply(m, app)
+            is Message.RouteEstimated -> if (m.req == estimateReq) routeEstimate = m.label
             // An upload's answer is for its chip; the screens' own request must not see it.
             is Message.Done -> if (m.req in uploadReqs) {
                 replies[m.req]?.offer(m)
+            } else if (m.req == estimateReq) {
+                // A refused preview isn't a warning about the prompt: it just shows nothing.
+                routeEstimate = null
             } else {
+                voteReqs.remove(m.req)?.let { (id, direction) -> voted = withVote(voted, id, direction, m.ok) }
                 lastDone = m
             }
             // Sent by the phone, never received.
@@ -352,7 +366,7 @@ object Phone : LinkListener {
             is Message.Ping, is Message.Pong, is Message.Subscribe, is Message.Watch, is Message.SendPrompt,
             is Message.StopTurn, is Message.NewSession, is Message.Decide, is Message.Answer, is Message.Hello,
             is Message.Older, is Message.Rename, is Message.Delete, is Message.Step, is Message.Mark, is Message.Search,
-            is Message.Unqueue, is Message.Side, is Message.Changes, is Message.Artifacts, is Message.ArtifactGet, is Message.Rewind, is Message.UploadStart,
+            is Message.Unqueue, is Message.Side, is Message.Changes, is Message.Artifacts, is Message.ArtifactGet, is Message.Rewind, is Message.RouteVote, is Message.RouteEstimate, is Message.UploadStart,
             is Message.UploadChunk, is Message.UploadEnd, is Message.UploadDrop -> {}
         }
         changed()
@@ -372,6 +386,8 @@ object Phone : LinkListener {
         if (id == watching) return
         watching = id
         step = null
+        routeEstimate = null
+        estimateReq = 0UL
         checkpoints = emptySet()
         changes = null
         dropArtifacts()
@@ -462,6 +478,8 @@ object Phone : LinkListener {
         pcNew = false
         watching = null
         step = null
+        routeEstimate = null
+        estimateReq = 0UL
         checkpoints = emptySet()
         changes = null
         dropArtifacts()
@@ -495,6 +513,35 @@ object Phone : LinkListener {
     ): ULong = request { Message.SendPrompt(it, sessionId, text, mode, model, effort, files) }
 
     // ---------- rewind, changes and files (routee level 4) ----------
+
+    // ---------- route votes and previews (routee level 6) ----------
+
+    /** Whether routee takes route votes and previews of a draft's route. */
+    val routes get() = pc >= 6
+
+    /** Says the route of the turn that [routeId] names should have been [direction] ("higher" or "lower"). */
+    fun voteRoute(sessionId: String, routeId: String, direction: String) {
+        // Noted before it's sent, so its answer can't come first.
+        request { req ->
+            voteReqs[req] = routeId to direction
+            Message.RouteVote(req, sessionId, routeId, direction)
+        }
+    }
+
+    /** Asks what route the draft would get. The answer lands in [routeEstimate]; nothing is sent as a prompt. */
+    fun estimateRoute(sessionId: String?, text: String, mode: String, model: String?, effort: String?) {
+        if (!routes || link == null) return
+        estimateReq = nextReq++
+        send(Message.RouteEstimate(estimateReq, sessionId, text, mode, model, effort))
+    }
+
+    /** The draft is empty or gone: forgets the last answer, and any still on its way. */
+    fun clearEstimate() {
+        if (routeEstimate == null && estimateReq == 0UL) return
+        estimateReq = 0UL
+        routeEstimate = null
+        changed()
+    }
 
     /** Whether routee takes rewinds, folder changes and files with a prompt. */
     val files get() = pc >= 4

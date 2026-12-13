@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import routee.phone.FileState
 import routee.phone.Phone
@@ -93,7 +94,11 @@ import routee.phone.logic.Arrivals
 import routee.phone.logic.ChatItem
 import routee.phone.logic.chatItems
 import routee.phone.logic.MAX_FILES
+import routee.phone.logic.ESTIMATE_DELAY_MS
 import routee.phone.logic.commandMatches
+import routee.phone.logic.estimateWanted
+import routee.phone.logic.routeVote
+import routee.phone.logic.voteLabel
 import routee.phone.logic.rewindBlock
 import uniffi.routee_phone.PendingInfo
 import uniffi.routee_phone.SessionInfo
@@ -177,6 +182,7 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
     val entries = if (state.watching == id) state.transcript else emptyList()
     val live = if (state.watching == id) state.live else ""
     val action = remember(entries) { routee.phone.logic.resultAction(entries) }
+    val vote = remember(entries) { routeVote(entries) }
     val arrivals = remember(id) { Arrivals() }
     val items = remember(entries) { chatItems(entries).also { all -> arrivals.update(all.map { it.n }) }.asReversed() }
     val asking = state.pending.filter { it.sessionId == id }
@@ -237,6 +243,18 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
                         is ChatItem.You -> Yours(item.text, if (state.files && item.ts != 0L && Nav.side == null) ({ held = item }) else null)
                         is ChatItem.Reply -> Column {
                             Reply(item.text)
+                            if (vote != null && vote.first == item.n && !busy && session != null && state.routes) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    for (direction in listOf("higher", "lower")) {
+                                        val voted = state.voted[vote.second]
+                                        Pill(
+                                            voteLabel(direction, voted),
+                                            enabled = state.connected && state.unlocked && voted == null,
+                                            onClick = { Phone.voteRoute(id, vote.second, direction) },
+                                        )
+                                    }
+                                }
+                            }
                             if (action != null && action.first == item.n && !busy && session != null) {
                                 Pill(action.second,
                                     enabled = state.connected && state.unlocked && Composer.sending == null,
@@ -560,6 +578,19 @@ private fun ChatInput(state: UiState, host: Host, id: String?, session: SessionI
 
     if (state.watching == id && state.queue.isNotEmpty()) QueueStrip(state.queue)
     CommandList(commands) { Composer.drafts[key] = "$it " }
+    // What the router would pick for this draft, once typing pauses. Only a guess: the judge isn't asked.
+    val routeMode = Composer.modes[key] ?: "auto"
+    LaunchedEffect(text, routeMode, Composer.models[key], Composer.efforts[key], id, state.routes, state.connected) {
+        if (state.routes && state.connected && estimateWanted(text)) {
+            delay(ESTIMATE_DELAY_MS)
+            Phone.estimateRoute(id, text.trim(), routeMode, Composer.models[key], Composer.efforts[key])
+        } else {
+            Phone.clearEstimate()
+        }
+    }
+    if (estimateWanted(text) && state.routeEstimate != null) {
+        Text(state.routeEstimate, Modifier.padding(horizontal = 18.dp, vertical = 2.dp), color = c.dim, fontSize = TypeScale.fsSm)
+    }
     FileChips(files)
     UsageStrip(state.usage)
     AttachSheet(attaching, { attaching = false }, host)
