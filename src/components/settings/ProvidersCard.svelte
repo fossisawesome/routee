@@ -45,7 +45,7 @@
   function add() {
     const pid = id.trim().toLowerCase().replace(/[^a-z0-9-]/g, "");
     if (!pid || !url.trim()) { toast("Id and base URL are required", "err"); return; }
-    if (["claude", "opencode"].includes(pid) || cfg.providers.some((p) => p.id === pid)) { toast("That id is taken", "err"); return; }
+    if (["claude", "codex"].includes(pid) || cfg.providers.some((p) => p.id === pid)) { toast("That id is taken", "err"); return; }
     const base_url = url.trim();
     const key_env = env.trim();
     const k = kind;

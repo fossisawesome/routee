@@ -1,4 +1,4 @@
-<!-- The Tools page: MCP servers, skills, the CLIs routee runs and opencode's options. -->
+<!-- The Tools page: MCP servers, skills and the CLIs routee runs. -->
 <script lang="ts" module>
   import { SvelteMap } from "svelte/reactivity";
   import type { Skill } from "../api";
@@ -20,7 +20,6 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Row from "../components/Row.svelte";
   import Switch from "../components/Switch.svelte";
-  import Toggle from "../components/Toggle.svelte";
   import { toast } from "../toasts.svelte";
   import { store } from "../state.svelte";
 
@@ -108,7 +107,6 @@
 
   const cli = $derived([
     { name: "Claude Code", path: tools?.claude_path, version: tools?.claude_version, missing: "err" as const },
-    { name: "opencode", path: tools?.opencode_path, version: tools?.opencode_version, missing: "err" as const },
     { name: "Codex", path: tools?.codex_path, version: tools?.codex_version, missing: "idle" as const },
   ]);
 </script>
@@ -135,7 +133,7 @@
               {/each}
             </Group>
           {:else}
-            <Empty title="No servers yet" hint="routee's own server (approvals, opencode subagent) is always loaded." />
+            <Empty title="No servers yet" hint="routee's own server (approvals and questions) is always loaded." />
           {/if}
         </Card>
         <Card title="Add a server">
@@ -214,14 +212,8 @@
         </Group>
         <div class="form">
           <Field id="claude-path" label="claude path" get={(c) => c.claude_path} save={(c, v) => (c.claude_path = v.trim() || "claude")} />
-          <Field id="oc-path" label="opencode path" get={(c) => c.opencode_path} save={(c, v) => (c.opencode_path = v.trim() || "opencode")} />
           <Field id="codex-path" label="codex path" get={(c) => c.codex.path} save={(c, v) => (c.codex.path = v.trim() || "codex")} />
         </div>
-      </Card>
-      <Card title="opencode">
-        <Toggle label="opencode on" get={(x) => x.opencode.enabled} set={(x, v) => (x.opencode.enabled = v)} />
-        <Toggle label="Claude may hand side tasks to opencode subagents" get={(x) => x.opencode.allow_subagent} set={(x, v) => (x.opencode.allow_subagent = v)} />
-        <Toggle label="Send effort as a model variant (#high)" get={(x) => x.opencode.use_variants} set={(x, v) => (x.opencode.use_variants = v)} />
       </Card>
     </div>
   </div>

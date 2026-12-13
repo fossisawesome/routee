@@ -1,7 +1,7 @@
 //! routee design: a canvas of HTML artboards that people and agents work on together.
 //!
 //! Everything lives in plain files under `<project>/.routee/design/`, so any agent can use it:
-//! Claude through the `mcp__routee__design_*` tools, opencode by editing the files directly.
+//! Claude through the `mcp__routee__design_*` tools, other models by editing the files directly.
 //!
 //! ```text
 //! .routee/design/

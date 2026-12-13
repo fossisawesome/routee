@@ -22,15 +22,15 @@ pub fn config_path() -> PathBuf {
 pub struct Config {
     /// Program name or absolute path of the Claude Code CLI.
     pub claude_path: String,
-    /// Program name or absolute path of the opencode CLI.
-    pub opencode_path: String,
     pub codex: CodexConfig,
     pub default_cwd: Option<String>,
     pub theme: String,
     pub accounts: Vec<Account>,
     pub failover: FailoverPolicy,
     pub router: RouterConfig,
-    pub opencode: OpencodeConfig,
+    /// Only read from configs made before the opencode CLI was dropped (see `migrate`); never written.
+    #[serde(skip_serializing)]
+    pub opencode: LegacyOpencode,
     pub mcp_servers: Vec<McpServer>,
     pub skills: SkillsConfig,
     pub compact: CompactConfig,
@@ -112,14 +112,13 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             claude_path: "claude".into(),
-            opencode_path: "opencode".into(),
             codex: CodexConfig::default(),
             default_cwd: None,
             theme: "wisteria".into(),
             accounts: vec![Account::default_account()],
             failover: FailoverPolicy::default(),
             router: RouterConfig::default(),
-            opencode: OpencodeConfig::default(),
+            opencode: LegacyOpencode::default(),
             mcp_servers: vec![],
             skills: SkillsConfig::default(),
             compact: CompactConfig::default(),
@@ -196,13 +195,13 @@ fn provider(id: &str, name: &str, kind: &str, base_url: &str, key_env: &str, ena
     }
 }
 
+/// OpenCode Zen's OpenAI-compatible endpoint (https://opencode.ai/docs/zen). Its models are the
+/// catalog's `zen/…` entries.
+pub const ZEN_BASE_URL: &str = "https://opencode.ai/zen/v1";
+
 pub fn default_providers() -> Vec<ApiProvider> {
     vec![
-        provider("zen", "opencode Zen", "openai", crate::opencode::ZEN_BASE_URL, "OPENCODE_API_KEY", true),
-        provider("anthropic", "Anthropic API", "anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY", true),
-        provider("openai", "OpenAI API", "openai", "https://api.openai.com/v1", "OPENAI_API_KEY", true),
-        provider("openrouter", "OpenRouter", "openai", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", true),
-        provider("local", "Local (Ollama / LM Studio)", "openai", "http://localhost:11434/v1", "", false),
+        provider("zen", "Zen", "openai", ZEN_BASE_URL, "OPENCODE_API_KEY", true),
     ]
 }
 
@@ -293,7 +292,10 @@ pub struct FailoverPolicy {
     /// Switch before the next turn once the estimated window usage passes this percentage (0 = off).
     pub switch_early_pct: u8,
     pub carry_context: bool,
-    pub opencode_fallback: bool,
+    /// When accounts are out, let the turn move on to other models (Zen included, Claude and Codex
+    /// included). Read from the old `opencode_fallback` key too.
+    #[serde(alias = "opencode_fallback")]
+    pub model_fallback: bool,
     /// "priority" (config order), "round-robin" or "least-used".
     pub order: String,
     /// How long a limited account is skipped when no reset time could be parsed.
@@ -311,7 +313,7 @@ impl Default for FailoverPolicy {
             auto_switch: true,
             switch_early_pct: 95,
             carry_context: true,
-            opencode_fallback: true,
+            model_fallback: true,
             order: "priority".into(),
             cooldown_minutes: 60,
             retry_limit_attempts: 3,
@@ -325,7 +327,7 @@ impl Default for FailoverPolicy {
 pub struct RouterConfig {
     pub enabled: bool,
     pub judge_enabled: bool,
-    /// opencode model selector (`provider/model`) used to rank prompts.
+    /// Model id (`provider/model`) of the judge that ranks prompts.
     pub judge_model: String,
     pub judge_timeout_ms: u64,
     /// Prompts shorter than this skip the judge and take mid level, medium effort.
@@ -335,11 +337,15 @@ pub struct RouterConfig {
     pub learn_from_overrides: bool,
     /// Stop and show the judge's questions when a prompt is too vague for a good result.
     pub ask_when_unclear: bool,
+    /// A strong model writes a read-only plan before a lower-level model makes the edits. Off by default.
+    pub two_phase: bool,
+    /// Let a running model hand off to a stronger model. Off by default.
+    pub mid_turn_escalation: bool,
     /// Ambiguity score (0..1) at or above which questions are shown.
     pub unclear_threshold: f32,
-    /// Every routable model, Claude and opencode alike.
+    /// Every routable model, Claude, Codex and the APIs alike.
     pub catalog: Vec<crate::router::ModelEntry>,
-    /// Re-rank automatic levels (and look for new free opencode models) this often. 0 = only by hand.
+    /// Re-rank automatic levels (and look for new free Zen models) this often. 0 = only by hand.
     pub rank_every_hours: u32,
     /// Catalog migrations already applied to this config. Missing in old files, so it reads as 0.
     #[serde(default)]
@@ -347,7 +353,7 @@ pub struct RouterConfig {
 }
 
 /// The newest catalog migration (see `migrate`).
-pub const CATALOG_REV: u32 = 2;
+pub const CATALOG_REV: u32 = 3;
 
 /// OpenAI's Codex CLI, driven through `codex app-server` (or `codex exec` on older versions),
 /// signed in by the user through Codex's own ChatGPT sign-in.
@@ -403,12 +409,14 @@ impl Default for RouterConfig {
         Self {
             enabled: true,
             judge_enabled: true,
-            judge_model: "opencode/deepseek-v4.1-flash-free".into(),
+            judge_model: "zen/deepseek-v4.1-flash-free".into(),
             judge_timeout_ms: 8000,
             skip_short_chars: 40,
             prefer_free: true,
             learn_from_overrides: true,
             ask_when_unclear: true,
+            two_phase: false,
+            mid_turn_escalation: false,
             unclear_threshold: 0.7,
             catalog: crate::router::default_catalog(),
             rank_every_hours: 24,
@@ -417,30 +425,12 @@ impl Default for RouterConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What older configs kept under `[opencode]`, when routee drove the opencode CLI. Only the key
+/// matters now: `migrate` moves it to the Zen provider.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct OpencodeConfig {
-    pub enabled: bool,
-    pub free_for_trivial: bool,
-    pub allow_subagent: bool,
-    /// Optional key for paid opencode models; the OPENCODE_API_KEY environment variable also works.
+pub struct LegacyOpencode {
     pub api_key: Option<String>,
-    pub paid_fallback: bool,
-    /// Append `#<effort>` variants to model selectors. Retried without one if the model rejects it.
-    pub use_variants: bool,
-}
-
-impl Default for OpencodeConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            free_for_trivial: true,
-            allow_subagent: true,
-            api_key: None,
-            paid_fallback: false,
-            use_variants: true,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -515,8 +505,9 @@ pub struct OptimizeConfig {
 pub struct SafetyConfig {
     /// When a model's safety filter refuses a turn, retry on the next model that fits.
     pub fallback_on_refusal: bool,
-    /// Let that retry go to an opencode model.
-    pub allow_opencode_downgrade: bool,
+    /// Let that retry go to a Zen model. Read from the old `allow_opencode_downgrade` key too.
+    #[serde(alias = "allow_opencode_downgrade")]
+    pub allow_zen_downgrade: bool,
     /// Case-insensitive regexes that mark a turn as refused.
     pub refusal_patterns: Vec<String>,
     /// Most one Claude turn may spend, in US dollars (0 = no limit). Passed to Claude Code as
@@ -524,7 +515,7 @@ pub struct SafetyConfig {
     pub max_turn_usd: f64,
     /// Most routee may spend in a day across every account, in US dollars (0 = no limit). A new
     /// turn is refused once the day's reported cost reaches it. Only providers that report a
-    /// cost count (Claude does; routee's API loop and opencode report none yet).
+    /// cost count (Claude does; routee's API loop reports none yet).
     pub max_day_usd: f64,
 }
 
@@ -534,7 +525,7 @@ impl Default for SafetyConfig {
             max_turn_usd: 0.0,
             max_day_usd: 0.0,
             fallback_on_refusal: true,
-            allow_opencode_downgrade: true,
+            allow_zen_downgrade: true,
             refusal_patterns: vec![
                 r"stop_reason\W+refusal".into(),
                 r"violat\w* (our |the )?usage polic".into(),
@@ -563,6 +554,27 @@ pub fn migrate(cfg: &mut Config) -> bool {
             cfg.codex.accounts.push(CodexAccount::default_account());
         }
         cfg.router.catalog_rev = 2;
+    }
+    if cfg.router.catalog_rev < 3 {
+        // Rev 3: the opencode CLI is gone. Zen is only an API provider now, and its models are
+        // `zen/…` entries. Its key, if one was saved under [opencode], moves to the Zen provider.
+        for m in cfg.router.catalog.iter_mut().filter(|m| m.provider == "opencode") {
+            m.provider = "zen".into();
+            if let Some(rest) = m.id.strip_prefix("opencode/") {
+                m.id = format!("zen/{rest}");
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        cfg.router.catalog.retain(|m| seen.insert(m.id.clone()));
+        if let Some(rest) = cfg.router.judge_model.strip_prefix("opencode/") {
+            cfg.router.judge_model = format!("zen/{rest}");
+        }
+        if let Some(key) = cfg.opencode.api_key.take() {
+            if let Some(zen) = cfg.providers.iter_mut().find(|p| p.id == "zen") {
+                zen.api_key.get_or_insert(key);
+            }
+        }
+        cfg.router.catalog_rev = 3;
     }
     cfg.router.catalog_rev != start
 }
@@ -595,7 +607,9 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub fn load() -> Config {
-    load_from(&config_path())
+    let mut cfg = load_from(&config_path());
+    crate::ranking::apply_openai_ranks(&mut cfg.router.catalog);
+    cfg
 }
 
 /// What to tell the person when the config couldn't be read this run.
@@ -762,6 +776,15 @@ mod tests {
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back.accounts.len(), 1);
         assert!(back.router.catalog.iter().any(|m| m.id == "opus"));
+        assert!(!back.router.two_phase, "off by default");
+        assert!(!back.router.mid_turn_escalation, "off by default");
+    }
+
+    #[test]
+    fn older_router_configs_default_two_phase_to_off() {
+        let cfg: RouterConfig = toml::from_str("enabled = true\njudge_enabled = true").unwrap();
+        assert!(!cfg.two_phase);
+        assert!(!cfg.mid_turn_escalation);
     }
 
     #[test]
@@ -806,8 +829,45 @@ enabled = true
         assert!(migrate(&mut cfg));
         assert_eq!(cfg.router.catalog[0].id, "codex/default");
         assert_eq!(cfg.router.catalog.len(), 2);
+        assert_eq!(cfg.router.catalog[1].id, "zen/big-pickle", "Zen's models are zen/ entries now");
+        assert_eq!(cfg.router.catalog[1].provider, "zen");
+        assert_eq!(cfg.router.judge_model, "zen/deepseek-v4.1-flash-free");
         assert!(!migrate(&mut cfg), "runs once");
         assert_eq!(cfg.router.rank_every_hours, 24);
+    }
+
+    #[test]
+    fn new_configs_ship_only_the_zen_provider() {
+        let ids: Vec<String> = default_providers().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec!["zen".to_string()], "the other APIs are added by the user, not seeded");
+    }
+
+    #[test]
+    fn a_saved_opencode_key_moves_to_the_zen_provider() {
+        let old = "[opencode]
+api_key = \"sk-old\"
+
+[router]
+catalog_rev = 2
+";
+        let mut cfg: Config = toml::from_str(old).unwrap();
+        assert!(migrate(&mut cfg));
+        let zen = cfg.providers.iter().find(|p| p.id == "zen").unwrap();
+        assert_eq!(zen.key().as_deref(), Some("sk-old"));
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!text.contains("[opencode]"), "the old section is not written back");
+    }
+
+    #[test]
+    fn old_fallback_switches_keep_their_setting() {
+        let back: Config = toml::from_str("[failover]
+opencode_fallback = false
+
+[safety]
+allow_opencode_downgrade = false
+").unwrap();
+        assert!(!back.failover.model_fallback);
+        assert!(!back.safety.allow_zen_downgrade);
     }
 
     #[test]

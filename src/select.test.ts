@@ -48,9 +48,10 @@ test("typeahead with no text or no match is -1", () => {
 });
 
 test("filterChoices keeps values containing the text, case-insensitively, in order", () => {
-  const list = ["openai/gpt-5", "anthropic/claude-opus-5-5", "opencode/Big-Model"];
+  const list = ["openai/gpt-5", "anthropic/claude-opus-5-5", "zen/Big-Model"];
   assert.deepEqual(filterChoices(list, ""), list);
-  assert.deepEqual(filterChoices(list, "OPEN"), ["openai/gpt-5", "opencode/Big-Model"]);
+  assert.deepEqual(filterChoices(list, "OPEN"), ["openai/gpt-5"]);
+  assert.deepEqual(filterChoices(list, "BIG"), ["zen/Big-Model"]);
   assert.deepEqual(filterChoices(list, "nope"), []);
 });
 

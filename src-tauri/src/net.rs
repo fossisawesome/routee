@@ -1,4 +1,4 @@
-//! Outbound HTTPS for routee's own requests (model APIs, opencode Zen, remote MCP servers).
+//! Outbound HTTPS for routee's own requests (model APIs, Zen, remote MCP servers).
 //!
 //! Every client is built from one TLS config that uses the aws-lc-rs provider and offers the
 //! hybrid post-quantum key exchange X25519MLKEM768 first. A server that supports it gets a

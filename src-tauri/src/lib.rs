@@ -1,4 +1,4 @@
-//! routee: a minimal, TUI-style harness around Claude Code and opencode.
+//! routee: a minimal, TUI-style harness around Claude Code and Codex.
 
 mod accounts;
 mod alerts;
@@ -19,7 +19,6 @@ mod mcp;
 mod memory;
 mod net;
 pub mod mcp_server;
-mod opencode;
 mod optimize;
 mod phone;
 mod proc_util;
@@ -81,8 +80,6 @@ fn save_config(e: Eng, cfg: Config) -> Res<()> {
 struct ToolStatus {
     claude_path: Option<String>,
     claude_version: Option<String>,
-    opencode_path: Option<String>,
-    opencode_version: Option<String>,
     codex_path: Option<String>,
     codex_version: Option<String>,
     routee_home: String,
@@ -93,11 +90,9 @@ async fn check_tools(e: Eng<'_>) -> Res<ToolStatus> {
     let cfg = e.cfg();
     Ok(ToolStatus {
         claude_path: proc_util::resolve_program(&cfg.claude_path).map(|p| p.display().to_string()),
-        claude_version: opencode::version(&cfg.claude_path).await,
-        opencode_path: proc_util::resolve_program(&cfg.opencode_path).map(|p| p.display().to_string()),
-        opencode_version: opencode::version(&cfg.opencode_path).await,
+        claude_version: proc_util::version(&cfg.claude_path).await,
         codex_path: proc_util::resolve_program(&cfg.codex.path).map(|p| p.display().to_string()),
-        codex_version: opencode::version(&cfg.codex.path).await,
+        codex_version: proc_util::version(&cfg.codex.path).await,
         routee_home: config::routee_home().display().to_string(),
     })
 }
@@ -339,11 +334,6 @@ fn save_judge_prompt(text: String) -> Res<()> {
     std::fs::create_dir_all(p.parent().unwrap()).map_err(err)?;
     let text = if text.trim().is_empty() { router::DEFAULT_JUDGE_PROMPT.to_string() } else { text };
     std::fs::write(p, text).map_err(err)
-}
-
-#[tauri::command]
-async fn opencode_models(e: Eng<'_>) -> Res<Vec<String>> {
-    Ok(opencode::list_models(&e.cfg()).await)
 }
 
 // ---------- accounts ----------
@@ -727,7 +717,7 @@ fn codex_add_account(e: Eng, name: String) -> Res<Config> {
     e.update_cfg(|c| c.codex.accounts.push(acct)).map_err(err)
 }
 
-/// Syncs free opencode models and re-ranks automatic levels now.
+/// Syncs free Zen models and re-ranks automatic levels now.
 #[tauri::command]
 async fn rank_models(e: Eng<'_>) -> Res<engine::RankReport> {
     let r = e.rank_models().await;
@@ -1072,13 +1062,13 @@ pub fn run() {
             let e4 = engine.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                // Codex's model list on every start, so new Codex models show up without waiting
-                // for the next ranking.
-                if let Some(r) = e4.sync_codex_models().await {
-                    if !(r.added.is_empty() && r.turned_off.is_empty() && r.back.is_empty()) {
+                // Refresh CLI models on every start, without waiting for the next ranking.
+                let (codex, claude) = tokio::join!(e4.sync_codex_models(), e4.sync_claude_models());
+                for (provider, report) in [("Codex", codex), ("Claude", claude)] {
+                    if let Some(r) = report {
                         let mut parts = vec![];
                         if !r.added.is_empty() {
-                            parts.push(format!("Codex models added: {}", r.added.join(", ")));
+                            parts.push(format!("{provider} models added: {}", r.added.join(", ")));
                         }
                         if !r.turned_off.is_empty() {
                             parts.push(format!("turned off: {}", r.turned_off.join(", ")));
@@ -1151,7 +1141,6 @@ pub fn run() {
             save_judge_prompt,
             save_pasted_image,
             read_image_file,
-            opencode_models,
             list_accounts,
             spend_today,
             output_log,

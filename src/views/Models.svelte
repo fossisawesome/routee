@@ -5,7 +5,6 @@
   // Kept between visits.
   let preview = $state.raw<Decision | null>(null);
   let testText = $state("");
-  let ocModels: string[] = [];
   let showAll = $state(false);
 </script>
 
@@ -32,8 +31,7 @@
   const AXES = ["scope", "reasoning", "ambiguity", "risk", "context", "verify"] as const;
 
   const c = untrack(() => store.config);
-  const judgeOpts = Array.from(new Set([c.router.judge_model, ...c.router.catalog.filter((m) => m.enabled).map((m) => m.id), ...ocModels]));
-  api.opencodeModels().then((m) => (ocModels = m));
+  const judgeOpts = Array.from(new Set([c.router.judge_model, ...c.router.catalog.filter((m) => m.enabled).map((m) => m.id)]));
 
   const all = routes();
   const last = all[all.length - 1];
@@ -138,6 +136,8 @@
         <Toggle label="AI judge ranks prompts" get={(x) => x.router.judge_enabled} set={(x, v) => (x.router.judge_enabled = v)} hint="Strong · medium when off or failing" />
         <Toggle label="Prefer free models when one is good enough" get={(x) => x.router.prefer_free} set={(x, v) => (x.router.prefer_free = v)} />
         <Toggle label="Ask for more context when a prompt is vague" get={(x) => x.router.ask_when_unclear} set={(x, v) => (x.router.ask_when_unclear = v)} />
+        <Toggle label="Plan with a strong model, edit with the routed model" get={(x) => x.router.two_phase} set={(x, v) => (x.router.two_phase = v)} hint="For judged light or mid tasks: a strong model plans in read-only mode, then the routed model makes the changes. Extra model call." />
+        <Toggle label="Allow mid-turn escalation" get={(x) => x.router.mid_turn_escalation} set={(x, v) => (x.router.mid_turn_escalation = v)} hint="The running model can request one stronger model when it gets stuck. Work so far is handed off. Extra model call." />
         <Toggle label="Learn from overrides" get={(x) => x.router.learn_from_overrides} set={(x, v) => (x.router.learn_from_overrides = v)} hint="Your /picks become judge examples" />
         <div class="form">
           <label for="judge-model">Judge model</label>
@@ -151,7 +151,7 @@
     </div>
   </div>
   <div class="part">
-    {#key rev}<Catalog models={() => ocModels} {showAll} onshowall={() => { showAll = true; refresh(); }} {refresh} />{/key}
+    {#key rev}<Catalog {showAll} onshowall={() => { showAll = true; refresh(); }} {refresh} />{/key}
   </div>
   <Card title="Judge prompt">
     <div class="dim t-small">~/.routee/router/judge.md · the judge scores six axes and replies with JSON: axes, level, effort, why, questions.</div>

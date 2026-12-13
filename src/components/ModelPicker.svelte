@@ -37,7 +37,7 @@
   function apply() {
     const models = enabled();
     const want = localStorage.getItem(sessionKey("model")) ?? "";
-    // Grouped by who runs them, so Codex's and opencode's models are listed like Claude's.
+    // Grouped by who runs them, so Codex's and Zen's models are listed like Claude's.
     const byProvider = new Map<string, ModelEntry[]>();
     for (const m of models) byProvider.set(m.provider, [...(byProvider.get(m.provider) ?? []), m]);
     groups = Array.from(byProvider, ([provider, list]) => ({ label: store.config.providers.find((x) => x.id === provider)?.name ?? provider, models: list }));

@@ -1,12 +1,12 @@
 //! routee's own MCP server. Claude Code launches `routee.exe mcp-serve` over stdio; each tool
 //! call is forwarded over a local TCP bridge to the running app, which shows approval prompts
-//! and runs opencode subagents. Tools:
+//! and runs the other agents' subagents. Tools:
 //! - `approve`: used with `--permission-prompt-tool` so manual mode can ask the user.
-//! - `opencode_task`: hands a side task to a free opencode model.
 //! - `design_*`: read and edit the project's routee design canvas (see `design.rs`).
 //! - `memory_*`: read and edit the notes kept between sessions (see `memory.rs`).
 //! - `ask_user_question`: multiple-choice questions for the user (see `questions.rs`). Codex gets
-//!   only this tool; Claude Code gets it in modes where its own `AskUserQuestion` can't ask.
+//!   it alongside `claude_task`; Claude Code gets it in modes where its own `AskUserQuestion` can't ask.
+//! - `codex_task` and `claude_task`: delegate self-contained work to the other CLI.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -19,18 +19,47 @@ pub const APPROVE_TOOL: &str = "mcp__routee__approve";
 pub const ENV_QUESTIONS: &str = "ROUTEE_MCP_QUESTIONS";
 /// When set, only these tools (comma-separated) are listed or run.
 pub const ENV_ONLY: &str = "ROUTEE_MCP_ONLY";
+pub const ENV_CODEX_TASK: &str = "ROUTEE_MCP_CODEX_TASK";
+pub const ENV_ESCALATE: &str = "ROUTEE_MCP_ESCALATE";
+pub const CODEX_TASK: &str = "codex_task";
+pub const CLAUDE_TASK: &str = "claude_task";
+pub const ESCALATE_TOOL: &str = "escalate_to_stronger_model";
+pub const PEER_TIMEOUT_SECS: u64 = 120;
 
 /// Whether this server offers `name`, given its environment.
-fn offered(name: &str, only: Option<&str>, questions: bool) -> bool {
+fn offered(name: &str, only: Option<&str>, questions: bool, codex_task: bool, escalate: bool) -> bool {
     match only {
         Some(list) => list.split(',').any(|t| t.trim() == name),
-        None => name != routee_phone_core::question::TOOL || questions,
+        None => match name {
+            routee_phone_core::question::TOOL => questions,
+            CODEX_TASK => codex_task,
+            CLAUDE_TASK => false,
+            ESCALATE_TOOL => escalate,
+            _ => true,
+        },
     }
 }
 
 fn offered_here(name: &str) -> bool {
     let only = std::env::var(ENV_ONLY).ok();
-    offered(name, only.as_deref(), std::env::var(ENV_QUESTIONS).is_ok_and(|v| v == "1"))
+    offered(name, only.as_deref(), std::env::var(ENV_QUESTIONS).is_ok_and(|v| v == "1"),
+        std::env::var(ENV_CODEX_TASK).is_ok_and(|v| v == "1"),
+        std::env::var(ENV_ESCALATE).is_ok_and(|v| v == "1"))
+}
+
+fn peer_task_tool(name: &str, provider: &str) -> Value {
+    json!({
+        "name": name,
+        "description": format!("When the user requests delegation, send a self-contained task to {provider} and get its answer. Include any relevant code and context in the prompt. The subagent starts outside the project without this conversation and returns text for you to review and apply."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Task and all context needed to answer it."},
+                "model": {"type": "string", "description": format!("Optional enabled {provider} model ID from routee's catalog.")}
+            },
+            "required": ["prompt"]
+        }
+    })
 }
 
 /// The design tools, for routee's own agent loop (which calls them directly, not over MCP).
@@ -46,6 +75,11 @@ pub fn memory_tool_defs() -> Vec<crate::llm::ToolDef> {
 /// The question tool, for routee's own agent loop.
 pub fn question_tool_defs() -> Vec<crate::llm::ToolDef> {
     tool_defs_with_prefix(routee_phone_core::question::TOOL)
+}
+
+/// The mid-turn escalation tool for routee's own agent loop.
+pub fn escalation_tool_defs() -> Vec<crate::llm::ToolDef> {
+    tool_defs_with_prefix(ESCALATE_TOOL)
 }
 
 fn tool_defs_with_prefix(prefix: &str) -> Vec<crate::llm::ToolDef> {
@@ -64,6 +98,17 @@ fn tool_defs_with_prefix(prefix: &str) -> Vec<crate::llm::ToolDef> {
 
 fn tools() -> Value {
     json!([
+        peer_task_tool(CODEX_TASK, "Codex"),
+        peer_task_tool(CLAUDE_TASK, "Claude"),
+        {
+            "name": ESCALATE_TOOL,
+            "description": "If you are stuck or the task is beyond your capabilities, ask routee to hand the work to a stronger model. Include why and what has already been done. Routee will carry the session's work forward.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"reason": {"type": "string", "description": "Why a stronger model is needed and what remains."}},
+                "required": ["reason"]
+            }
+        },
         {
             "name": "approve",
             "description": "Ask the routee user whether a tool call may run. Used by the harness, not by the model.",
@@ -75,19 +120,6 @@ fn tools() -> Value {
                     "tool_use_id": {"type": "string"}
                 },
                 "required": ["tool_name", "input"]
-            }
-        },
-        {
-            "name": "opencode_task",
-            "description": "Delegate a self-contained side task (doc comments, search, boilerplate, simple tests, summaries) to a free opencode model working in the same folder. It cannot see this conversation, so give it everything it needs. Returns its final answer.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "prompt": {"type": "string", "description": "Complete instructions for the subagent."},
-                    "model": {"type": "string", "description": "Optional opencode model, provider/model."},
-                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]}
-                },
-                "required": ["prompt"]
             }
         },
         {
@@ -298,7 +330,7 @@ mod tests {
     fn lists_harness_and_design_tools() {
         let r = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"approve") && names.contains(&"opencode_task"));
+        assert!(names.contains(&"approve") && !names.contains(&"opencode_task"));
         assert_eq!(names.iter().filter(|n| n.starts_with("design_")).count(), 7);
         assert_eq!(names.iter().filter(|n| n.starts_with("memory_")).count(), 3);
         assert_eq!(memory_tool_defs().len(), 3);
@@ -308,15 +340,36 @@ mod tests {
     fn the_question_tool_is_offered_only_where_asked_for() {
         let q = routee_phone_core::question::TOOL;
         // Claude in manual and accept-edits has its own; plan and auto get routee's.
-        assert!(!offered(q, None, false));
-        assert!(offered(q, None, true));
-        assert!(offered("design_read", None, false));
-        // Codex gets the question tool and nothing else.
-        assert!(offered(q, Some("ask_user_question"), false));
-        assert!(!offered("approve", Some("ask_user_question"), false));
-        assert!(!offered("memory_write", Some("ask_user_question"), true));
+        assert!(!offered(q, None, false, false, false));
+        assert!(offered(q, None, true, false, false));
+        assert!(offered("design_read", None, false, false, false));
+        assert!(offered(q, Some("ask_user_question"), false, false, false));
+        assert!(!offered("approve", Some("ask_user_question"), false, false, false));
+        assert!(!offered("memory_write", Some("ask_user_question"), true, false, false));
         assert_eq!(question_tool_defs().len(), 1);
         assert_eq!(question_tool_defs()[0].schema["properties"]["questions"]["maxItems"], 4);
+    }
+
+    #[test]
+    fn peer_tasks_are_offered_only_to_the_opposite_runner() {
+        assert!(!offered(CODEX_TASK, None, false, false, false));
+        assert!(offered(CODEX_TASK, None, false, true, false));
+        assert!(!offered(CLAUDE_TASK, None, false, true, false));
+        let only = Some("ask_user_question,claude_task");
+        assert!(offered(CLAUDE_TASK, only, false, false, false));
+        assert!(!offered(CODEX_TASK, only, false, true, false));
+        for name in [CODEX_TASK, CLAUDE_TASK] {
+            let tools = tools();
+            let tool = tools.as_array().unwrap().iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["inputSchema"]["required"], json!(["prompt"]));
+        }
+    }
+
+    #[test]
+    fn escalation_tool_is_hidden_until_a_stronger_target_exists() {
+        assert!(!offered(ESCALATE_TOOL, None, false, false, false));
+        assert!(offered(ESCALATE_TOOL, None, false, false, true));
+        assert!(!offered(ESCALATE_TOOL, Some("ask_user_question"), false, false, true));
     }
 
     #[test]

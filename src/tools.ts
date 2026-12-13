@@ -23,7 +23,6 @@ export function designRequest(text: string): string | null {
 }
 
 export function toolLabel(name: string) {
-  if (name === "mcp__routee__opencode_task" || name === "opencode_task") return "opencode";
   if (name.startsWith("mcp__routee__design_")) return `design ${name.slice("mcp__routee__design_".length)}`;
   if (name.startsWith("design_")) return `design ${name.slice("design_".length)}`;
   if (name.startsWith("mcp__")) return name.slice(5).replace("__", ":");
@@ -32,7 +31,6 @@ export function toolLabel(name: string) {
 
 export function toolSummary(name: string, input: any): string {
   if (!input || typeof input !== "object") return "";
-  if (name === "mcp__routee__opencode_task" || name === "opencode_task") return String(input.prompt ?? "").split("\n")[0].slice(0, 120);
   if (name === "TodoWrite") return `${(input.todos ?? []).length} tasks`;
   if (name.startsWith("mcp__routee__design_") || name.startsWith("design_")) {
     return [input.name, input.id, input.width && `${input.width}×${input.height}`, input.reply].filter(Boolean).join(" · ");

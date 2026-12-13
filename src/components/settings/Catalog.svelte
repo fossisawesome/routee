@@ -15,15 +15,15 @@
 
   const LIMIT = 50;
   const LEVELS: Level[] = ["light", "mid", "strong", "frontier"];
-  const SOURCE: Record<string, string> = { judge: "Judge", metadata: "Estimate", family: "Fixed", codex: "Fixed", "": "Guess" };
+  const SOURCE: Record<string, string> = { judge: "Judge", metadata: "Estimate", family: "Fixed", codex: "Fixed", benchmark: "Benchmark", unbenchmarked: "Unbenchmarked", "": "Guess" };
 
-  let { models, showAll, onshowall, refresh }: { models: () => string[]; showAll: boolean; onshowall: () => void; refresh: () => void } = $props();
+  let { showAll, onshowall, refresh }: { showAll: boolean; onshowall: () => void; refresh: () => void } = $props();
 
   const c = untrack(() => store.config);
   const all = c.router.catalog;
   const shown = untrack(() => showAll) ? all : all.slice(0, LIMIT);
 
-  const suggestions = untrack(() => models());
+  const suggestions: string[] = [];
   let adding = $state("");
   let ranking = $state(false);
 
@@ -31,8 +31,8 @@
   // Edits find their entry by id, so a re-rank that adds models meanwhile can't misdirect them.
   const upd = (id: string, f: (e: ModelEntry) => void) => save((l) => { const e = l.find((x) => x.id === id); if (e) f(e); });
 
-  /** Providers a catalog model can use: Claude Code, the opencode CLI, and each API provider. */
-  const providerIds = (current: string) => Array.from(new Set(["claude", "opencode", "codex", ...c.providers.map((p) => p.id), current]));
+  /** Providers a catalog model can use: Claude Code, Codex, and each API provider (Zen included). */
+  const providerIds = (current: string) => Array.from(new Set(["claude", "codex", ...c.providers.map((p) => p.id), current]));
 
   function remove(id: string) {
     save((l) => { const i = l.findIndex((x) => x.id === id); if (i >= 0) l.splice(i, 1); });
@@ -65,10 +65,10 @@
   function add() {
     const id = adding.trim();
     if (!id) return;
-    // The part before the first "/" names the provider: opencode, codex, or an API provider id.
+    // The part before the first "/" names the provider: claude, codex, or an API provider id (zen included).
     const head = id.includes("/") ? id.split("/")[0] : "claude";
-    const provider = ["claude", "opencode", "codex"].includes(head) || c.providers.some((p) => p.id === head) ? head : "opencode";
-    const free = provider === "opencode" && /free|pickle/.test(id);
+    const provider = ["claude", "codex"].includes(head) || c.providers.some((p) => p.id === head) ? head : "zen";
+    const free = provider === "zen" && /free|pickle/.test(id);
     save((l) => l.push({ id, alias: id.split("/").pop()!.split("-")[0], provider, level: "mid", free, enabled: true, pinned: false, level_by: "", level_note: "", unlisted: false, efforts: [] }));
   }
 </script>
@@ -76,7 +76,7 @@
 <Card title="Model catalog">
   <div class="hstack wrap">
     <Button disabled={ranking} onclick={rank}>{ranking ? "Ranking…" : "Rank now"}</Button>
-    <span class="dim t-small">Checks opencode Zen for new or retired free models, then the judge ranks every automatic level. Every</span>
+    <span class="dim t-small">Checks Zen for new or retired free models, then the judge ranks every automatic level. Every</span>
     <NumberInput min={0} value={String(c.router.rank_every_hours)} ariaLabel="Re-rank every N hours" width="80px" onchange={(e) => { const v = e.currentTarget.value; store.saveConfig((x) => (x.router.rank_every_hours = Math.max(0, Math.round(Number(v)) || 0))); }} />
     <span class="dim t-small">hours (0 = only by hand)</span>
   </div>
@@ -89,7 +89,7 @@
             <input class="field" value={m.alias} aria-label="Alias for {m.id}" onchange={(ev) => { const v = ev.currentTarget.value.trim(); upd(m.id, (e) => (e.alias = v || e.alias)); }} />
             <span class="cat-id">
               <span class="mono ellipsis" title={m.id}>{m.id}</span>
-              {#if m.unlisted}<span class="warn t-small">No longer free on Zen</span>{/if}
+              {#if m.unlisted}<span class="warn t-small">{m.provider === "claude" ? "No longer listed by Claude Code" : "No longer free on Zen"}</span>{/if}
             </span>
             <Select ariaLabel="Provider for {m.alias}" value={m.provider} onchange={(v) => upd(m.id, (e) => (e.provider = v))}
               options={providerIds(m.provider).map((p) => ({ value: p, label: p }))} />
@@ -100,7 +100,7 @@
               {#if m.pinned}
                 <button class="src-btn" title="You set this level. Click to let ranking decide again." onclick={() => unpin(m.id)}>Pinned</button>
               {:else}
-                <span class={["src", m.level_by === "judge" ? "" : m.level_by === "family" || m.level_by === "codex" ? "dim" : "warn"]} title={m.level_note || undefined}>{SOURCE[m.level_by] ?? m.level_by}</span>
+                <span class={["src", ["judge", "benchmark"].includes(m.level_by) ? "" : ["family", "codex"].includes(m.level_by) ? "dim" : "warn"]} title={m.level_note || undefined}>{SOURCE[m.level_by] ?? m.level_by}</span>
               {/if}
             </span>
             <label class="mini-switch"><span>Free</span><Switch on={m.free} onchange={() => upd(m.id, (e) => (e.free = !e.free))} label="{m.alias} is free" /></label>
@@ -111,10 +111,10 @@
       </Group>
     </div>
   {:else}
-    <Empty title="No models yet" hint="Add one below: a Claude alias, an opencode model or an API model." />
+    <Empty title="No models yet" hint="Add one below: a Claude alias, a Codex model, a Zen model or an API model." />
   {/if}
   <div class="hstack">
-    <Combobox id="add-model" placeholder="claude alias · opencode/model · codex/model · anthropic/claude-opus-5-5 · openrouter/vendor/model" ariaLabel="Model to add" {suggestions} bind:value={adding} />
+    <Combobox id="add-model" placeholder="claude alias · zen/model · codex/model · anthropic/claude-opus-5-5 · openrouter/vendor/model" ariaLabel="Model to add" {suggestions} bind:value={adding} />
     <Button kind="primary" icon="plus" onclick={add}>Add</Button>
   </div>
   <div class="dim t-small">Claude levels are fixed by tier (Opus frontier, Sonnet strong, Haiku mid, whatever the version), and Codex's default is frontier. Everything else is ranked by the judge from each model's published details and how it has done here. Pick a level yourself to pin it.</div>

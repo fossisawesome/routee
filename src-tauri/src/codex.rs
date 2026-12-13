@@ -112,6 +112,11 @@ fn exec_item_events(item: &Value, ty: &str) -> Vec<CodexEv> {
             let t = str_at(item, "/text");
             if t.trim().is_empty() { vec![] } else { vec![CodexEv::Text(t.to_string())] }
         }
+        // The "…" placeholder is what Codex writes when it hides the reasoning text.
+        "reasoning" if done => {
+            let t = str_at(item, "/text").trim();
+            if t.is_empty() || t == "…" { vec![] } else { vec![CodexEv::Thinking(t.to_string())] }
+        }
         "agent_message" | "reasoning" => vec![],
         "command_execution" => {
             let command = str_at(item, "/command").to_string();
@@ -479,24 +484,33 @@ fn toml_str(s: &str) -> String {
     out
 }
 
-/// `-c` overrides that give a Codex turn routee's MCP server with only `ask_user_question` on
-/// it, so Codex asks the user through routee's question popup. Codex gives an MCP tool 60
-/// seconds by default; this one waits as long as routee waits for an answer, and a little more.
-pub fn question_server_config(exe: &str, port: u16, token: &str, session: &str, wait_secs: u64) -> Vec<String> {
+/// Give Codex routee's question tool and, when available, its Claude delegation tool.
+pub fn routee_server_config(exe: &str, port: u16, token: &str, session: &str, wait_secs: u64, claude_task: bool, escalate: bool) -> Vec<String> {
+    let mut tools = routee_phone_core::question::TOOL.to_string();
+    let mut timeout = wait_secs;
+    if claude_task {
+        tools.push(',');
+        tools.push_str(crate::mcp_server::CLAUDE_TASK);
+        timeout = timeout.max(crate::mcp_server::PEER_TIMEOUT_SECS);
+    }
+    if escalate {
+        tools.push(',');
+        tools.push_str(crate::mcp_server::ESCALATE_TOOL);
+    }
     let env = format!(
         "{{ROUTEE_BRIDGE_PORT = {}, ROUTEE_BRIDGE_TOKEN = {}, ROUTEE_SESSION = {}, {} = {}}}",
         toml_str(&port.to_string()),
         toml_str(token),
         toml_str(session),
         crate::mcp_server::ENV_ONLY,
-        toml_str(routee_phone_core::question::TOOL),
+        toml_str(&tools),
     );
     let pre = format!("mcp_servers.{}", crate::mcp_server::SERVER_NAME);
     [
         format!("{pre}.command={}", toml_str(exe)),
         format!("{pre}.args=[\"mcp-serve\"]"),
         format!("{pre}.env={env}"),
-        format!("{pre}.tool_timeout_sec={}", wait_secs + 30),
+        format!("{pre}.tool_timeout_sec={}", timeout + 30),
     ]
     .into_iter()
     .flat_map(|kv| ["-c".to_string(), kv])
@@ -937,6 +951,16 @@ mod tests {
     }
 
     #[test]
+    fn exec_reasoning_text_is_shown_as_thinking() {
+        assert_eq!(
+            parse_line(r#"{"type":"item.completed","item":{"id":"r2","type":"reasoning","text":"Checking the diff first."}}"#),
+            vec![CodexEv::Thinking("Checking the diff first.".into())]
+        );
+        // Still nothing for a started reasoning item, which has no text yet.
+        assert!(parse_line(r#"{"type":"item.started","item":{"id":"r2","type":"reasoning","text":""}}"#).is_empty());
+    }
+
+    #[test]
     fn unknown_and_partial_exec_items_never_break_parsing() {
         assert!(parse_line("not json").is_empty());
         assert!(parse_line(r#"{"type":"something.new"}"#).is_empty());
@@ -975,7 +999,7 @@ mod tests {
     #[test]
     fn codex_gets_routees_question_server_as_toml_overrides() {
         let exe = r"C:\Program Files\routee\routee.exe";
-        let a = question_server_config(exe, 4711, "t\"k", "s1", 600);
+        let a = routee_server_config(exe, 4711, "t\"k", "s1", 600, false, false);
         assert_eq!(a.iter().filter(|x| *x == "-c").count(), 4);
         let kv: Vec<&String> = a.iter().filter(|x| *x != "-c").collect();
         assert_eq!(kv[0], r#"mcp_servers.routee.command="C:\\Program Files\\routee\\routee.exe""#);
@@ -995,6 +1019,13 @@ mod tests {
                 assert_eq!(doc["x"]["ROUTEE_MCP_ONLY"].as_str(), Some("ask_user_question"));
             }
         }
+    }
+
+    #[test]
+    fn codex_advertises_claude_delegation_with_time_to_finish() {
+        let a = routee_server_config("routee", 4711, "token", "s1", 30, true, true);
+        assert!(a[5].contains(r#"ROUTEE_MCP_ONLY = "ask_user_question,claude_task,escalate_to_stronger_model""#));
+        assert_eq!(a[7], "mcp_servers.routee.tool_timeout_sec=150");
     }
 
     #[test]

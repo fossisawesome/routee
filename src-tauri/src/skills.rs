@@ -122,7 +122,7 @@ pub fn list(cfg: &Config) -> Vec<Skill> {
     out
 }
 
-/// The skill list for a prompt that can't load plugins (Codex, opencode): one line per enabled
+/// The skill list for a prompt that can't load plugins (Codex, Zen): one line per enabled
 /// skill with its SKILL.md path, so the model can read the ones that fit. Empty when none are enabled.
 /// Ends with a newline when not empty.
 pub fn prompt_section_for(skills: &[Skill]) -> String {

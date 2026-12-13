@@ -24,7 +24,7 @@
   </Card>
   <Card title="Safety filter">
     <Toggle label="Retry on the next model when a turn is declined" get={(x) => x.safety.fallback_on_refusal} set={(x, v) => (x.safety.fallback_on_refusal = v)} />
-    <Toggle label="Allow that retry to go to opencode" get={(x) => x.safety.allow_opencode_downgrade} set={(x, v) => (x.safety.allow_opencode_downgrade = v)} />
+    <Toggle label="Allow that retry to go to a Zen model" get={(x) => x.safety.allow_zen_downgrade} set={(x, v) => (x.safety.allow_zen_downgrade = v)} />
   </Card>
   <Card title="Token saver · experimental">
     <Toggle label="On" get={(x) => x.optimize.enabled} set={(x, v) => (x.optimize.enabled = v)} />

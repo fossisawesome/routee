@@ -10,7 +10,6 @@ test("a design brief shows only what was asked", () => {
 });
 
 test("tool names are shortened", () => {
-  assert.equal(toolLabel("mcp__routee__opencode_task"), "opencode");
   assert.equal(toolLabel("mcp__routee__design_write"), "design write");
   assert.equal(toolLabel("design_read"), "design read");
   assert.equal(toolLabel("mcp__linear__list_issues"), "linear:list_issues");
@@ -21,7 +20,6 @@ test("the summary names what the tool works on", () => {
   assert.equal(toolSummary("Grep", { pattern: "x", path: "src" }), "x in src");
   assert.equal(toolSummary("Read", { file_path: "a.rs", limit: 3 }), "a.rs");
   assert.equal(toolSummary("TodoWrite", { todos: [1, 2] }), "2 tasks");
-  assert.equal(toolSummary("opencode_task", { prompt: "look\nmore" }), "look");
   assert.equal(toolSummary("design_write", { name: "home", width: 390, height: 844 }), "home · 390×844");
   assert.equal(toolSummary("Mystery", { a: 1 }), '{"a":1}');
   assert.equal(toolSummary("Mystery", { a: "y".repeat(200) }).length, 141);

@@ -53,8 +53,8 @@ test("context size shows from 70% of the compact threshold", () => {
   assert.equal(showContext(70_000, 100_000), true);
 });
 
-const config = { opencode: { enabled: true }, codex: { enabled: false }, optimize: { enabled: false } };
-const tools = { claude_path: "claude", opencode_path: "opencode", codex_path: null };
+const config = { codex: { enabled: false }, optimize: { enabled: false } };
+const tools = { claude_path: "claude", codex_path: null };
 const account = (over = {}) => ({ account: { name: "work", enabled: true }, signed_in: true, active: true, limited_until: null, pct: 10, ...over });
 const notices = (c: any = config, t: any = tools, a: any = [account()]) => statusNotices(c, t, a).map((n) => n.text);
 
@@ -65,7 +65,6 @@ test("a healthy setup says nothing", () => {
 
 test("only what needs the user is listed", () => {
   assert.deepEqual(notices(config, { ...tools, claude_path: null }), ["Claude Code not found"]);
-  assert.deepEqual(notices(config, { ...tools, opencode_path: null }), ["opencode not found"]);
   assert.deepEqual(notices({ ...config, codex: { enabled: true } }), ["Codex not found"]);
   assert.deepEqual(notices(config, tools, [account({ signed_in: false })]), ["work: sign in needed"]);
   assert.deepEqual(notices(config, tools, [account({ pct: 80 })]), ["work: 80% used"]);

@@ -8,9 +8,8 @@ routee runs coding turns three ways, and one chat can move between all of them:
   subscription tokens.
 - **ChatGPT plans** run through OpenAI's **Codex CLI** (`codex app-server`), signed in through
   Codex's own ChatGPT sign-in, in the same way.
-- **Model APIs** (opencode Zen, Anthropic, OpenAI, OpenRouter, a local Ollama or LM Studio, or any
+- **Model APIs** (Zen, Anthropic, OpenAI, OpenRouter, a local Ollama or LM Studio, or any
   OpenAI-compatible endpoint) run in **routee's own agent loop**, with its own tools and approvals.
-- **Free opencode models** run through the **opencode CLI**.
 
 On top of these it adds a router, multi-account failover, an approval bridge and a model catalog.
 
@@ -18,11 +17,11 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 
 ## What it does
 
-- **Router.** An AI judge (any model: Claude, Codex, opencode or an API one; DeepSeek on opencode by default) scores each prompt on six axes. From
+- **Router.** An AI judge (any model: Claude, Codex, Zen or another API one; DeepSeek on Zen by default) scores each prompt on six axes. From
   those scores it picks a **capability level** (light, mid, strong, frontier) and an **effort**
   (low … max), and the two are chosen independently. The judge's instructions live in
   `~/.routee/router/judge.md` (an unedited copy of an older default is upgraded automatically). While the
-  chosen judge can't run, Claude's Haiku, then Codex, then a free opencode model stands in. If the
+  chosen judge can't run, Claude's Haiku, then Codex, then a free Zen model stands in. If the
   judge is off, slow or returns bad JSON, the prompt gets strong level and medium effort; prompts under
   40 characters aren't judged and get mid level and medium effort.
   - The judge is told to be frugal, and routee holds it to its own scores: xhigh and max need deep
@@ -32,17 +31,21 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   - The judge sees the last 12 messages of the chat, with each prompt tagged with the model and
     effort that answered it, and leans towards keeping the chat on the model it already uses: a
     switch makes the new model re-read the whole conversation.
-- **Model catalog.** Claude, Codex, opencode and API models compete on equal terms. Any enabled model
+- **Model catalog.** Claude, Codex, Zen and API models compete on equal terms. Any enabled model
   that reaches the needed level can take a prompt. With "prefer free" on, free models with no token cap
   win whenever one is good enough. A free model running just under its level gets one notch more effort,
   up to high.
 - **Levels rank themselves.**
   - Claude's tiers are fixed whatever the version: Opus is frontier, Sonnet strong, Haiku mid. The same
-    goes for API ids such as `anthropic/claude-sonnet-6-1`. Codex's default model is frontier.
-  - Free opencode models change often. Every 24 hours (or on "rank now"), routee reads opencode Zen's
+    goes for API ids such as `anthropic/claude-sonnet-6-1`.
+  - OpenAI models use published coding scores across Codex and API providers. The model catalog
+    shows the benchmark and score on each ranked entry. An OpenAI model without a cataloged score
+    uses the light fallback and is marked unbenchmarked. `codex/default` is a frontier routing
+    alias used before Codex provides concrete model IDs.
+  - Free Zen models change often. Every 24 hours (or on "rank now"), routee reads Zen's
     public model list, adds new free chat models, and turns off ones that have left it. If the judge
     model itself disappears, the best remaining free model takes over.
-  - The judge model then ranks every automatic entry. It sees each model's published details (release
+  - The judge model ranks the other automatic entries. It sees each model's published details (release
     date, context size, reasoning, description) and how the model has done in routee: turns finished,
     failed and refused.
   - If the judge can't run, new models keep a cautious estimate from the same details, labelled
@@ -56,7 +59,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   - `/go` to skip the clarify step
 - **routee's own agent loop.** Models on an API provider run in routee itself, not inside another CLI:
   - Tools named like Claude Code's: Read, Write, Edit, Bash, Grep, Glob, LS and TodoWrite, plus the
-    design tools and `opencode_task`. On Windows, Bash runs Git Bash when it is installed, otherwise
+    design tools. On Windows, Bash runs Git Bash when it is installed, otherwise
     PowerShell.
   - The same modes and approval prompt as Claude turns. Plan mode refuses edits. Auto mode still asks
     before commands that look destructive, and before edits outside the project.
@@ -70,8 +73,8 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     `<provider>/<model>`, e.g. `anthropic/claude-opus-5-5` or `openrouter/qwen/qwen3-coder`.
     A key typed there is saved in `config.toml`; an environment variable such as
     `ANTHROPIC_API_KEY` keeps it out of the file.
-  - Paid opencode models use Zen (`https://opencode.ai/zen/v1`) in this loop once
-    `OPENCODE_API_KEY` is set. Free opencode models keep using the opencode CLI.
+  - Zen models (`zen/…`) use Zen's API (`https://opencode.ai/zen/v1`) in this loop once a Zen key is
+    set: in the provider list, or in `OPENCODE_API_KEY`.
 - **Codex.** routee drives OpenAI's Codex CLI through `codex app-server`, so Codex asks routee
   before commands and edits, and its commands, file changes, plan and replies show in the chat.
   - Several ChatGPT accounts, each with its own `CODEX_HOME` (the first uses your normal `~/.codex`;
@@ -87,12 +90,19 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   - Older CLIs without app-server run through `codex exec`, which can't ask for approval: there
     manual and plan run read-only.
   - Codex's models are listed one by one, like Claude's: routee asks Codex for its model list
-    (`model/list`) at start and on each ranking and adds them as `codex/<model>`. Codex's default
-    model is frontier; the others are ranked by the judge. `codex/default` (let Codex choose) is
+    (`model/list`) at start and on each ranking and adds them as `codex/<model>`. The same
+    benchmark tiers apply to the CLI's preferred model. `codex/default` (let Codex choose) is
     turned off once the list arrives, and is used when Codex can't list its models.
-- **Effort per model.** Each model offers its own effort levels, and the effort picker shows only
-  those. Codex's and opencode's lists come from the providers; Claude's are
-  the Claude CLI's global list (`low` to `max`), since it exposes no per-model levels. A `/high` or picker choice a model doesn't offer moves down to
+- **Claude Code models.** At startup and on each ranking, routee asks Claude Code for the model
+  picker list using the first enabled Claude account. If discovery fails, the catalog keeps its
+  last entries, including the starting aliases on a fresh install.
+- **Claude and Codex subagents.** In a trusted main chat, ask Claude Code to delegate to Codex,
+  or Codex app-server to delegate to Claude Code. Both use the configured CLI accounts and accept
+  an optional enabled model ID from the catalog. The parent supplies the task and relevant context.
+  The subagent runs outside the project and returns an answer for the parent to review and apply.
+  The result appears in the chat on desktop and phone.
+- **Effort per model.** The effort picker uses the levels reported by Claude Code, Codex and
+  Zen where available. A `/high` or picker choice a model doesn't offer moves down to
   the nearest level it does.
 - **Attachments.** Attach files with "+ attach" or by dropping them on the window. Text files (up to
   256 KB) go into the prompt; images (png, jpg, gif, webp, up to 10 MB) go to Claude and to Codex
@@ -108,8 +118,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   phone paired, `{"unavailable": true, "reason": "no user connected"}`. routee's own loop has the tool;
   Claude Code's built-in `AskUserQuestion` goes to the same popup (through the approval prompt in
   manual and accept-edits, swapped for routee's MCP tool in plan and auto); Codex gets it from routee's
-  MCP server. The opencode CLI doesn't have it yet: its one shared server can't tell routee which chat
-  a call comes from.
+  MCP server.
 - **Layout.** The sidebar lists chats under the project folder they work in; the `+` beside a project
   starts another there. The folder button under the prompt offers recent folders, the system dialog or
   a new empty one in `~/routee-scratch`. Everything set once is in Settings (Ctrl+,).
@@ -155,9 +164,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   - Manual and accept-edits use `--permission-prompt-tool`, backed by routee's own MCP server, so
     approval prompts appear in the app (allow, always allow, deny).
   - Auto uses Claude Code's classifier mode. It never uses bypassPermissions.
-- **opencode.** Free models handle whatever the router gives them. Claude can also hand side tasks to an
-  opencode subagent through the `mcp__routee__opencode_task` tool. Paid opencode models work with an API
-  key.
+- **Zen.** Zen's models are an API provider like any other: a Zen key is all they need.
 - **Auto-compact.** routee runs Claude Code's `/compact` before a turn once the context passes a
   threshold (140k tokens by default).
 - **Skills.** Skills from `~/.routee/skills` and `~/.claude/skills` are passed to every account as a
@@ -167,7 +174,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 - **Token saver (experimental).** Strips filler from prompts (code is never touched) and asks models for
   terse replies.
 - **Safety fallback.** If a model's safety filter declines a turn, routee retries on the next model that
-  fits, which can be an opencode model if you allow it.
+  fits, which can be a Zen model if you allow it.
 - **Design canvas.** A pannable, zoomable board of HTML artboards that you and the agents work on
   together:
   - Pin comments on an artboard (press `c`, then click). Agents read them, fix the design and
@@ -178,7 +185,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
   - Drag a label to move an artboard; drag its corner to resize. `f` fits the view.
   - It's all plain files in `<project>/.routee/design/` (`canvas.json`, `tokens.css`,
     `boards/<id>.html`). Claude edits them with routee's `mcp__routee__design_*` tools, which
-    are approved automatically because they only touch that folder. opencode edits the files
+    are approved automatically because they only touch that folder. Other models edit the files
     directly. The canvas reloads whenever they change.
   - Previews run in a sandboxed frame with scripts off.
 - **Phone app (off by default).** Pair an Android phone in Settings, under Phone, and control routee from
@@ -195,14 +202,14 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 
 ## Post-quantum TLS
 
-routee's own HTTPS requests (model APIs, opencode Zen, the judge, remote MCP servers) use rustls
+routee's own HTTPS requests (model APIs, Zen, the judge, remote MCP servers) use rustls
 with the aws-lc-rs provider. They offer the hybrid **X25519MLKEM768** key exchange first, so traffic
 recorded today can't be decrypted later by a quantum computer, as long as the server supports it.
 Servers that don't support it fall back to classical X25519.
 
 What this does not cover:
 
-- The Claude Code, Codex and opencode CLIs make their own connections with their own TLS stacks.
+- The Claude Code and Codex CLIs make their own connections with their own TLS stacks.
 - Server certificates and code signing still use classical signatures. That only matters at
   handshake time, not for recorded traffic.
 - Local `http://` endpoints (Ollama, LM Studio) have no TLS at all.
@@ -217,7 +224,6 @@ cd src-tauri; cargo test probe_provider_hosts -- --ignored --nocapture
 ## Requirements
 
 - [Claude Code](https://code.claude.com) CLI (`claude`) on PATH, or its path set under accounts › tools
-- [opencode](https://opencode.ai) CLI (`opencode`) for free models, the judge and subagents (optional)
 - [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`) for a ChatGPT plan's Codex (optional)
 - API keys for any model APIs you want to use (optional)
 - To build: Rust (stable), Node 20+, and on Windows the

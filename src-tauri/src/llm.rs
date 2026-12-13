@@ -1,7 +1,7 @@
 //! Streaming model clients for routee's own agent loop.
 //!
 //! Two wire formats cover almost every provider:
-//! - "openai": OpenAI-compatible chat completions (opencode Zen, OpenAI, OpenRouter, Ollama,
+//! - "openai": OpenAI-compatible chat completions (Zen, OpenAI, OpenRouter, Ollama,
 //!   LM Studio, vLLM, …)
 //! - "anthropic": the Anthropic Messages API, with an API key.
 //!
@@ -145,6 +145,7 @@ async fn call_once(
     let base = req.provider.base_url.trim_end_matches('/');
     let (url, body) = match req.provider.kind.as_str() {
         "anthropic" => (format!("{base}/v1/messages"), anthropic_body(req, quirks)),
+        _ if uses_responses(req.provider) => (format!("{base}/responses"), responses_body(req, quirks)),
         _ => (format!("{base}/chat/completions"), openai_body(req, quirks)),
     };
     let client = crate::net::client_builder()
@@ -204,7 +205,13 @@ async fn call_once(
         }
     });
 
-    let mut parser = if req.provider.kind == "anthropic" { Parser::anthropic() } else { Parser::openai() };
+    let mut parser = if req.provider.kind == "anthropic" {
+        Parser::anthropic()
+    } else if uses_responses(req.provider) {
+        Parser::responses()
+    } else {
+        Parser::openai()
+    };
     let mut buf = String::new();
     loop {
         let next = tokio::select! {
@@ -306,6 +313,57 @@ fn openai_body(req: &Request<'_>, q: &Quirks) -> Value {
     body
 }
 
+/// OpenAI's own API. Only its Responses API streams reasoning summaries; chat completions doesn't.
+fn uses_responses(p: &ApiProvider) -> bool {
+    p.kind == "openai" && p.base_url.contains("api.openai.com")
+}
+
+/// Conversation as Responses API input items.
+pub fn responses_input(messages: &[Msg]) -> Vec<Value> {
+    let mut out = vec![];
+    for m in messages {
+        match m {
+            Msg::User { text } => out.push(json!({"role": "user", "content": text})),
+            Msg::Assistant { text, calls, .. } => {
+                if !text.is_empty() {
+                    out.push(json!({"role": "assistant", "content": text}));
+                }
+                for c in calls {
+                    out.push(json!({"type": "function_call", "call_id": c.id, "name": c.name, "arguments": c.args.to_string()}));
+                }
+            }
+            Msg::Tool { id, content, .. } => out.push(json!({"type": "function_call_output", "call_id": id, "output": content})),
+        }
+    }
+    out
+}
+
+fn responses_body(req: &Request<'_>, q: &Quirks) -> Value {
+    let mut body = json!({
+        "model": req.model,
+        "instructions": req.system,
+        "input": responses_input(req.messages),
+        "stream": true,
+        "store": false,
+    });
+    if !req.tools.is_empty() {
+        body["tools"] = Value::Array(
+            req.tools
+                .iter()
+                .map(|t| json!({"type": "function", "name": t.name, "description": t.description, "parameters": t.schema, "strict": false}))
+                .collect(),
+        );
+    }
+    if req.json && !q.no_effort {
+        body["text"] = json!({"format": {"type": "json_object"}});
+    }
+    if !q.no_effort {
+        // `summary` makes the model send its reasoning summaries back, shown as thinking.
+        body["reasoning"] = json!({"effort": openai_effort(req.effort), "summary": "auto"});
+    }
+    body
+}
+
 /// Anthropic accepts tool ids matching [A-Za-z0-9_-]+; other providers' ids (e.g. "functions.Write:0") are rewritten
 /// the same way on both the call and its result, so a session can move between providers.
 fn anthropic_id(id: &str) -> String {
@@ -357,7 +415,7 @@ pub fn anthropic_messages(messages: &[Msg], with_thinking: bool) -> Vec<Value> {
 
 fn thinking_budget(e: Effort) -> u32 {
     match e {
-        Effort::Low => 0,
+        Effort::Low => 1_024,
         Effort::Medium => 2_048,
         Effort::High => 8_192,
         Effort::Xhigh => 16_384,
@@ -365,8 +423,14 @@ fn thinking_budget(e: Effort) -> u32 {
     }
 }
 
+/// Thinking budget for an Anthropic call. The judge's JSON call stays without it: it runs under a
+/// short timeout and only needs a verdict.
+fn anthropic_budget(req: &Request<'_>, q: &Quirks) -> u32 {
+    if q.no_effort || (req.json && req.effort == Effort::Low) { 0 } else { thinking_budget(req.effort) }
+}
+
 fn anthropic_body(req: &Request<'_>, q: &Quirks) -> Value {
-    let budget = if q.no_effort { 0 } else { thinking_budget(req.effort) };
+    let budget = anthropic_budget(req, q);
     let mut body = json!({
         "model": req.model,
         "max_tokens": 16_000 + budget,
@@ -416,6 +480,7 @@ struct Block {
 
 struct Parser {
     anthropic: bool,
+    responses: bool,
     text: String,
     reasoning: String,
     calls: BTreeMap<usize, PartialCall>,
@@ -427,14 +492,21 @@ struct Parser {
 
 impl Parser {
     fn openai() -> Self {
-        Self { anthropic: false, text: String::new(), reasoning: String::new(), calls: BTreeMap::new(), blocks: BTreeMap::new(), stop: None, input_tokens: 0, output_tokens: 0 }
+        Self { anthropic: false, responses: false, text: String::new(), reasoning: String::new(), calls: BTreeMap::new(), blocks: BTreeMap::new(), stop: None, input_tokens: 0, output_tokens: 0 }
     }
 
     fn anthropic() -> Self {
         Self { anthropic: true, ..Self::openai() }
     }
 
+    fn responses() -> Self {
+        Self { responses: true, ..Self::openai() }
+    }
+
     fn feed(&mut self, v: &Value, on_text: &mut (dyn FnMut(&str) + Send)) -> Result<(), CallError> {
+        if self.responses {
+            return self.feed_responses(v, on_text);
+        }
         if let Some(e) = v.get("error") {
             let msg = e.get("message").and_then(|m| m.as_str()).unwrap_or("stream error").to_string();
             let t = e.get("type").and_then(|m| m.as_str()).unwrap_or("");
@@ -446,6 +518,50 @@ impl Parser {
             return Err(cerr(kind, msg));
         }
         if self.anthropic { self.feed_anthropic(v, on_text) } else { self.feed_openai(v, on_text) }
+        Ok(())
+    }
+
+    /// Responses API events: text and reasoning summaries stream as deltas, and each finished
+    /// function call arrives whole in `response.output_item.done`.
+    fn feed_responses(&mut self, v: &Value, on_text: &mut (dyn FnMut(&str) + Send)) -> Result<(), CallError> {
+        let s = |p: &str| v.get(p).and_then(|x| x.as_str()).unwrap_or("");
+        match s("type") {
+            "response.output_text.delta" => {
+                let t = s("delta");
+                if !t.is_empty() {
+                    self.text.push_str(t);
+                    on_text(t);
+                }
+            }
+            "response.reasoning_summary_text.delta" => self.reasoning.push_str(s("delta")),
+            "response.output_item.done" => {
+                let item = v.get("item").cloned().unwrap_or(json!({}));
+                if item.get("type").and_then(|t| t.as_str()) == Some("function_call") {
+                    let idx = v.get("output_index").and_then(|i| i.as_u64()).unwrap_or(self.calls.len() as u64) as usize;
+                    let p = self.calls.entry(idx).or_default();
+                    p.id = item.get("call_id").and_then(|x| x.as_str()).unwrap_or("").into();
+                    p.name = item.get("name").and_then(|x| x.as_str()).unwrap_or("").into();
+                    p.args = item.get("arguments").and_then(|x| x.as_str()).unwrap_or("").into();
+                }
+            }
+            "response.completed" | "response.incomplete" => {
+                if let Some(u) = v.pointer("/response/usage") {
+                    self.input_tokens = u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                    self.output_tokens = u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                }
+                self.stop = Some(match v.pointer("/response/incomplete_details/reason").and_then(|r| r.as_str()) {
+                    Some("max_output_tokens") => "length".into(),
+                    Some("content_filter") => "content_filter".into(),
+                    _ => "stop".into(),
+                });
+            }
+            "response.failed" | "error" => {
+                let msg = v.pointer("/response/error/message").or_else(|| v.get("message")).and_then(|m| m.as_str()).unwrap_or("stream error");
+                let kind = if msg.to_lowercase().contains("rate limit") { ErrKind::RateLimit } else { ErrKind::Other };
+                return Err(cerr(kind, msg));
+            }
+            _ => {}
+        }
         Ok(())
     }
 
@@ -635,6 +751,74 @@ mod tests {
         assert!(openai_body(&req(false), &Quirks::default()).get("response_format").is_none());
         let retried = Quirks { no_effort: true, no_stream_options: true };
         assert!(openai_body(&req(true), &retried).get("response_format").is_none(), "a provider that rejected it is retried without");
+    }
+
+    #[test]
+    fn anthropic_low_effort_turns_think_but_the_judge_does_not() {
+        let p: ApiProvider = serde_json::from_value(json!({"id": "a", "name": "A", "kind": "anthropic", "base_url": "http://a"})).unwrap();
+        let msgs = [Msg::User { text: "hi".into() }];
+        let req = |json| Request { provider: &p, key: None, model: "m", system: "s", messages: &msgs, tools: &[], effort: Effort::Low, json };
+        assert_eq!(anthropic_body(&req(false), &Quirks::default())["thinking"]["budget_tokens"], 1024);
+        assert!(anthropic_body(&req(true), &Quirks::default()).get("thinking").is_none(), "the judge's JSON call stays quick");
+        assert!(anthropic_body(&req(false), &Quirks { no_effort: true, no_stream_options: true }).get("thinking").is_none());
+    }
+
+    #[test]
+    fn only_openais_own_api_uses_the_responses_api() {
+        let mut p = provider();
+        assert!(!uses_responses(&p));
+        p.base_url = "https://api.openai.com/v1".into();
+        assert!(uses_responses(&p));
+    }
+
+    #[test]
+    fn responses_body_asks_for_reasoning_summaries() {
+        let mut p = provider();
+        p.base_url = "https://api.openai.com/v1".into();
+        let msgs = [
+            Msg::User { text: "hi".into() },
+            Msg::Assistant { text: String::new(), calls: vec![Call { id: "c1".into(), name: "Read".into(), args: json!({"file_path": "a.rs"}) }], thinking: vec![] },
+            Msg::Tool { id: "c1".into(), name: "Read".into(), content: "ok".into(), is_error: false },
+        ];
+        let req = Request { provider: &p, key: None, model: "gpt-5", system: "s", messages: &msgs, tools: &[], effort: Effort::Medium, json: false };
+        let body = responses_body(&req, &Quirks::default());
+        assert_eq!(body["reasoning"], json!({"effort": "medium", "summary": "auto"}));
+        assert_eq!(body["instructions"], "s");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["input"][0], json!({"role": "user", "content": "hi"}));
+        assert_eq!(body["input"][1]["type"], "function_call");
+        assert_eq!(body["input"][2], json!({"type": "function_call_output", "call_id": "c1", "output": "ok"}));
+        let plain = responses_body(&req, &Quirks { no_effort: true, no_stream_options: true });
+        assert!(plain.get("reasoning").is_none(), "a model that rejected it is retried without");
+    }
+
+    #[test]
+    fn responses_stream_keeps_reasoning_apart_and_reads_calls() {
+        let mut p = Parser::responses();
+        let seen = feed_all(&mut p, &[
+            r#"{"type":"response.reasoning_summary_text.delta","delta":"Checking "}"#,
+            r#"{"type":"response.reasoning_summary_text.delta","delta":"the file."}"#,
+            r#"{"type":"response.output_text.delta","delta":"Reading."}"#,
+            r#"{"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","call_id":"call_9","name":"Read","arguments":"{\"file_path\":\"a.rs\"}"}}"#,
+            r#"{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":50,"output_tokens":7}}}"#,
+        ]);
+        let r = p.finish();
+        assert_eq!(seen, "Reading.");
+        assert_eq!(r.reasoning, "Checking the file.");
+        assert_eq!(r.text, "Reading.");
+        assert_eq!(r.stop, Stop::ToolUse);
+        assert_eq!(r.calls, vec![Call { id: "call_9".into(), name: "Read".into(), args: json!({"file_path": "a.rs"}) }]);
+        assert_eq!((r.input_tokens, r.output_tokens), (50, 7));
+    }
+
+    #[test]
+    fn responses_stream_failures_and_limits_are_reported() {
+        let mut p = Parser::responses();
+        let failed = json!({"type": "response.failed", "response": {"error": {"message": "bad model"}}});
+        assert_eq!(p.feed(&failed, &mut |_| {}).unwrap_err().message, "bad model");
+        let mut p = Parser::responses();
+        feed_all(&mut p, &[r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#]);
+        assert_eq!(p.finish().stop, Stop::MaxTokens);
     }
 
     fn feed_all(p: &mut Parser, lines: &[&str]) -> String {

@@ -102,7 +102,6 @@ export function statusNotices(config: Config, tools: ToolStatus | null, accounts
   const on = accounts.filter((a) => a.account.enabled);
   if (tools) {
     if (!tools.claude_path && on.length) out.push({ text: "Claude Code not found", page: "tools", tone: "err" });
-    if (config.opencode.enabled && !tools.opencode_path) out.push({ text: "opencode not found", page: "tools", tone: "warn" });
     if (config.codex.enabled && !tools.codex_path) out.push({ text: "Codex not found", page: "tools", tone: "warn" });
   }
   for (const a of on) {

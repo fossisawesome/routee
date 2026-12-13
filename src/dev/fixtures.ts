@@ -27,7 +27,6 @@ export interface Fixture {
   sessions: Session[];
   codex: CodexStatus[];
   providerStatus: ProviderStatus[];
-  ocModels: string[];
   skills: Skill[];
   phone: PhoneStatus;
   ifaces: PhoneIface[];
@@ -70,8 +69,8 @@ const DEMO_CATALOG: ModelEntry[] = [
   model("opus", "opus", "claude", "frontier", { level_by: "family" }),
   model("sonnet", "sonnet", "claude", "strong", { level_by: "family" }),
   model("haiku", "haiku", "claude", "mid", { level_by: "family" }),
-  model("opencode/deepseek-free", "deepseek", "opencode", "strong", { free: true, level_note: "strong on code benchmarks" }),
-  model("opencode/qwen-free", "qwen", "opencode", "mid", { free: true }),
+  model("zen/deepseek-free", "deepseek", "zen", "strong", { free: true, level_note: "strong on code benchmarks" }),
+  model("zen/qwen-free", "qwen", "zen", "mid", { free: true }),
   model("codex/gpt-5-codex", "codex", "codex", "frontier", { level_by: "codex" }),
   model("anthropic/claude-opus-5-5", "opus-api", "anthropic", "frontier", { level_by: "family" }),
 ];
@@ -79,18 +78,16 @@ const DEMO_CATALOG: ModelEntry[] = [
 function baseConfig(catalog: ModelEntry[]): Config {
   return {
     claude_path: "claude",
-    opencode_path: "opencode",
     codex: { enabled: true, path: "codex", accounts: [{ id: "default", name: "Codex", home: null, enabled: true }] },
     default_cwd: "C:/Users/sam/projects/shop-api",
     theme: "wisteria",
     accounts: [],
-    failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, opencode_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
+    failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, model_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
     router: {
-      enabled: true, judge_enabled: true, judge_model: "opencode/qwen-free", judge_timeout_ms: 8000, skip_short_chars: 24,
-      prefer_free: true, learn_from_overrides: true, ask_when_unclear: true, unclear_threshold: 0.7,
+      enabled: true, judge_enabled: true, judge_model: "zen/qwen-free", judge_timeout_ms: 8000, skip_short_chars: 24,
+      prefer_free: true, learn_from_overrides: true, ask_when_unclear: true, two_phase: false, mid_turn_escalation: false, unclear_threshold: 0.7,
       catalog, rank_every_hours: 24, catalog_rev: 3,
     },
-    opencode: { enabled: true, free_for_trivial: true, allow_subagent: true, api_key: null, paid_fallback: false, use_variants: true },
     mcp_servers: [
       mcp("github", "npx", ["-y", "@modelcontextprotocol/server-github"]),
       mcp("linear", "", [], "https://mcp.linear.app/mcp"),
@@ -98,7 +95,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     skills: { disabled: [], autoload: ["review"] },
     compact: { enabled: true, threshold_tokens: 140000 },
     optimize: { enabled: false, compress_prompts: true, terse_replies: false },
-    safety: { fallback_on_refusal: true, allow_opencode_downgrade: false, refusal_patterns: [], max_turn_usd: 0, max_day_usd: 0 },
+    safety: { fallback_on_refusal: true, allow_zen_downgrade: false, refusal_patterns: [], max_turn_usd: 0, max_day_usd: 0 },
     limit_patterns: [],
     providers: [
       provider("anthropic", "anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY"),
@@ -193,8 +190,7 @@ const JUDGE_PROMPT = "You route prompts for routee. Score six axes from 0 to 1: 
 
 const TOOLS: ToolStatus = {
   claude_path: "C:/Users/sam/AppData/Roaming/npm/claude.cmd", claude_version: "2.1.104",
-  opencode_path: "C:/Users/sam/.opencode/bin/opencode.exe", opencode_version: "1.4.2",
-  codex_path: "C:/Users/sam/AppData/Roaming/npm/codex.cmd", codex_version: "0.61.0",
+    codex_path: "C:/Users/sam/AppData/Roaming/npm/codex.cmd", codex_version: "0.61.0",
   routee_home: "C:/Users/sam/.routee",
 };
 
@@ -244,7 +240,6 @@ function demo(): Fixture {
       { id: "anthropic", ready: true, key_source: "env" },
       { id: "openrouter", ready: false, key_source: "none" },
     ],
-    ocModels: ["opencode/deepseek-free", "opencode/qwen-free", "opencode/kimi-free"],
     skills: [
       skill("review", "Review the current diff for bugs before committing."),
       skill("release", "Cut a release: bump the version, tag, and write the changelog."),
@@ -289,16 +284,16 @@ function worst(): Fixture {
   const longPrompt = "Aleksandra's checkout-flake investigation: why does tests/checkout.rs::retries_after_timeout fail only on the windows-2025 runner, and only when the payment mock at https://example.com/workspaces/acme/projects/q3-launch/docs/9f8e7d6c5b4a?tab=comments&filter=unresolved is slow?\n\nAlso check whether the retry budget (3) is enough.";
   const catalog: ModelEntry[] = [
     model("openrouter/qwen/qwen3-coder-480b-a35b-instruct:free", "qwen3-coder-480b-a35b-instruct", "openrouter", "strong", { free: true, level_note: "Ranked strong: 480B MoE with 35B active, 256k context, tops SWE-bench Verified among open models as of the last sync; slower than deepseek on long diffs." }),
-    model("opencode/kimi-k2.5-free", "kimi", "opencode", "mid", { free: true, unlisted: true, enabled: false }),
+    model("zen/kimi-k2.5-free", "kimi", "zen", "mid", { free: true, unlisted: true, enabled: false }),
     model("northwind-azure-openai-eastus2-prod/gpt-5-codex-2026-10-01", "gpt5codex-azure-eastus2", "northwind-azure-openai-eastus2-prod", "frontier", { pinned: true, level_by: "you" }),
     model("opus", "opus", "claude", "frontier", { level_by: "family" }),
     model("j", "j", "claude", "light", { level_by: "" }),
     model("openrouter/anthropic/claude-opus-5-5-20261101-thinking-extended", "o", "openrouter", "frontier", { level_by: "metadata" }),
-    model("opencode/deepseek-v3.2-exp-reasoner-free", "deepseek-v3.2-exp-reasoner", "opencode", "strong", { free: true }),
+    model("zen/deepseek-v3.2-exp-reasoner-free", "deepseek-v3.2-exp-reasoner", "zen", "strong", { free: true }),
     model("codex/gpt-5-codex", "codex", "codex", "frontier", { level_by: "codex" }),
   ];
   const cfg = baseConfig(catalog);
-  cfg.router.judge_model = "opencode/qwen3-coder-480b-a35b-instruct-free-preview";
+  cfg.router.judge_model = "zen/qwen3-coder-480b-a35b-instruct-free-preview";
   cfg.theme = "wisteria";
   cfg.default_cwd = LONG_CWD;
   cfg.codex.accounts = [
@@ -345,7 +340,7 @@ function worst(): Fixture {
       new_string: Array.from({ length: 30 }, (_, i) => `    let backoff_${i} = jittered(BASE_BACKOFF_MS, ${i}, &mut rng);`).join("\n"),
     }, subagent: false },
     { kind: "tool_result", tool_use_id: "w3", content: "ok", is_error: false },
-    { kind: "subagent", model: "opencode/deepseek-v3.2-exp-reasoner-free", prompt: "Read every test in packages/checkout-service-v2/tests and list the ones that use a fixed sleep instead of waiting on a signal, with file:line", output: "tests/checkout.rs:41\ntests/checkout.rs:88\ntests/cart.rs:12\ntests/refunds.rs:301", ok: false, elapsed_ms: 412_000 },
+    { kind: "subagent", model: "zen/deepseek-v3.2-exp-reasoner-free", prompt: "Read every test in packages/checkout-service-v2/tests and list the ones that use a fixed sleep instead of waiting on a signal, with file:line", output: "tests/checkout.rs:41\ntests/checkout.rs:88\ntests/cart.rs:12\ntests/refunds.rs:301", ok: false, elapsed_ms: 412_000 },
     { kind: "notice", level: "warn", text: "Aleksandra Wiśniewska-Kowalczyk (personal) hit its 5-hour limit. Switching to Jo; the session continues there with a summary. Resets in 4h 59m." },
     { kind: "clarify", prompt: "fix it", questions: [
       "Which runner: windows-2025, windows-2025-arm64, or both?",
@@ -388,7 +383,7 @@ function worst(): Fixture {
       account("a3", "Jo", "max 20x", { pct: 81, window_tokens: 1000, week_tokens: 1_000_000 }),
       disabled(account("a4", "🦊 work", "team", { pct: 0 })),
     ],
-    tools: { ...TOOLS, opencode_path: null, opencode_version: null, claude_version: "2.1.104 (Claude Code) built 2026-11-28 from 9f8e7d6c5b4a", routee_home: "C:/Users/Łukasz Żółkiewski-Brzęczyszczykiewicz/.routee" },
+    tools: { ...TOOLS, claude_version: "2.1.104 (Claude Code) built 2026-11-28 from 9f8e7d6c5b4a", routee_home: "C:/Users/Łukasz Żółkiewski-Brzęczyszczykiewicz/.routee" },
     sessions,
     codex: [
       codexStatus("default", { signed_in: null }, { installed: true }),
@@ -400,7 +395,6 @@ function worst(): Fixture {
       { id: "g", ready: true, key_source: "not needed" },
       { id: "openrouter", ready: false, key_source: "none" },
     ],
-    ocModels: Array.from({ length: 40 }, (_, i) => `opencode/model-${i}-free`),
     skills: [
       skill("frontend-design-system-audit-and-token-migration", "Audit every component against the design tokens, list each hard-coded colour, radius and spacing value with file:line, then migrate them in batches of ten with a visual diff per batch.", "~/.claude/plugins/marketplaces/northwind-industries-holdings/skills"),
       skill("x", ""),
@@ -465,11 +459,10 @@ function empty(): Fixture {
     themes: BUILTIN,
     // The backend always has its default account.
     accounts: [account("default", "default", "pro", { signed_in: false })],
-    tools: { ...TOOLS, claude_path: null, claude_version: null, opencode_path: null, opencode_version: null, codex_path: null, codex_version: null },
+    tools: { ...TOOLS, claude_path: null, claude_version: null, codex_path: null, codex_version: null },
     sessions: [],
     codex: [],
     providerStatus: [],
-    ocModels: [],
     skills: [],
     phone: phone({ enabled: false, listening: [], devices: [], fingerprint: null }),
     ifaces: [],

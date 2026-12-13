@@ -87,7 +87,7 @@
         <p>
           routee hasn't been told to trust this folder, so every turn runs in plan mode: models can read and plan,
           but nothing edits files or runs commands, and the folder's own hooks, MCP servers, plugins and
-          AGENTS.md / CLAUDE.md instructions are not loaded. Codex and the opencode CLI are skipped here.
+          AGENTS.md / CLAUDE.md instructions are not loaded. Codex is skipped here.
         </p>
         <p class="dim">Only trust folders whose contents you trust: a repo can carry settings that run code as soon as an agent starts in it.</p>
       </div>
@@ -114,7 +114,6 @@
         <div>Then choose the folder it works in. If you don't choose one, it starts from a scratch folder.</div>
         <div style="margin-top: var(--s-3);"><Button kind="primary" onclick={() => view.newSession()}>New chat<kbd class="kbd">Ctrl N</kbd></Button></div>
         {#if store.tools && !store.tools.claude_path}<div class="notice err" style="margin-top: var(--s-4);">Claude Code CLI not found. Install it, or set its path in Settings, under Tools.</div>{/if}
-        {#if store.tools && !store.tools.opencode_path}<div class="dim t-small" style="margin-top: var(--s-2);">opencode isn't installed: free models, the judge and subagents are off until it is.</div>{/if}
       </div>
     {/if}
     {#each log.items as item (item.id)}

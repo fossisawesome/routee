@@ -76,16 +76,32 @@ struct Scored {
     error: Option<String>,
 }
 
-/// The same split the app makes (engine.rs `judges_on_opencode` and `ask_once`): opencode ids go
-/// through the opencode CLI or Zen, anything else is a Claude alias run with `claude -p` in
-/// routee's assistant folder, with the same flags and the judge input on stdin.
+/// The same split the app makes (engine.rs `ask_once_entry`): a model of an API provider (Zen
+/// included) is asked through routee's own model client, anything else is a Claude alias run with
+/// `claude -p` in routee's assistant folder, with the same flags and the judge input on stdin.
 async fn ask(cfg: &crate::config::Config, model: &str, input: &str, timeout: Duration) -> anyhow::Result<String> {
-    let is_opencode = match cfg.router.catalog.iter().find(|m| m.id == model) {
-        Some(m) => m.provider == "opencode",
-        None => model.split_once('/').is_some_and(|(p, _)| p != "codex" && !cfg.providers.iter().any(|x| x.id == p)),
+    let provider = match cfg.router.catalog.iter().find(|m| m.id == model) {
+        Some(m) => m.provider.clone(),
+        None => model.split_once('/').map(|(p, _)| p.to_string()).unwrap_or_default(),
     };
-    if is_opencode {
-        return crate::opencode::ask(cfg, model, input, timeout, 400).await;
+    if let Some(p) = cfg.providers.iter().find(|p| p.id == provider && provider != "claude" && provider != "codex") {
+        let name = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
+        let messages = [crate::llm::Msg::User { text: input.to_string() }];
+        let req = crate::llm::Request {
+            provider: p,
+            key: p.key(),
+            model: name,
+            system: "Answer exactly as the instructions say.",
+            messages: &messages,
+            tools: &[],
+            effort: crate::router::Effort::Low,
+            json: false,
+        };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (mut quirks, mut on_text) = (crate::llm::Quirks::default(), |_: &str| {});
+        let fut = crate::llm::complete(&req, &mut quirks, &mut on_text, &cancel);
+        let reply = tokio::time::timeout(timeout, fut).await.map_err(|_| anyhow::anyhow!("{model} timed out"))?.map_err(|e| anyhow::anyhow!(e.message))?;
+        return Ok(reply.text);
     }
     let dir = crate::config::routee_home().join("assistant");
     std::fs::create_dir_all(&dir)?;

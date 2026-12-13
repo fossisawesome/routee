@@ -51,7 +51,7 @@ pub fn shell() -> Shell {
     }
 }
 
-pub fn defs(design: &[ToolDef], subagent: bool, shell_label: &str) -> Vec<ToolDef> {
+pub fn defs(design: &[ToolDef], shell_label: &str) -> Vec<ToolDef> {
     let mut v = vec![
         def("Read", "Read a text file. Returns numbered lines. Use offset/limit for large files.", json!({
             "type": "object",
@@ -116,13 +116,6 @@ pub fn defs(design: &[ToolDef], subagent: bool, shell_label: &str) -> Vec<ToolDe
         })),
     ];
     v.extend(design.iter().cloned());
-    if subagent {
-        v.push(def(
-            "opencode_task",
-            "Delegate a self-contained side task (doc comments, search, boilerplate, simple tests, summaries) to an opencode model working in the same folder. It cannot see this conversation, so give it complete instructions. Returns its answer.",
-            json!({"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"]}),
-        ));
-    }
     v
 }
 
@@ -214,12 +207,6 @@ pub fn gate(name: &str, args: &Value, mode: &str, cwd: &str, trusted: bool) -> G
         "memory_write" | "memory_edit" => {
             if mode == "plan" { Gate::Deny("Plan mode: don't change memory yet.".into()) } else { Gate::Allow }
         }
-        "opencode_task" => match mode {
-            // The subagent edits and runs commands on its own, so plan mode can't let it run.
-            "plan" => Gate::Deny("Plan mode: opencode subagents can change files, so they don't run now.".into()),
-            "manual" => Gate::Ask,
-            _ => Gate::Allow,
-        },
         _ => Gate::Ask,
     }
 }
@@ -621,7 +608,6 @@ mod tests {
                 ("Write", json!({"file_path": "a.rs", "content": ""})),
                 ("Edit", json!({"file_path": "a.rs"})),
                 ("Bash", json!({"command": "git status"})),
-                ("opencode_task", json!({"prompt": "x"})),
                 ("design_write", json!({"name": "x", "html": "x"})),
                 ("some_future_tool", json!({})),
             ] {
@@ -638,11 +624,6 @@ mod tests {
                 assert_eq!(gate("ask_user_question", &q, mode, "C:/proj", trusted), Gate::Allow, "{mode} trusted={trusted}");
             }
         }
-    }
-
-    #[test]
-    fn plan_mode_never_runs_the_subagent() {
-        assert!(matches!(gate("opencode_task", &json!({"prompt": "x"}), "plan", "C:/proj", true), Gate::Deny(_)));
     }
 
     #[tokio::test]

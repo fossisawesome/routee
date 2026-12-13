@@ -65,10 +65,6 @@ pub struct Session {
     /// The Codex account whose CODEX_HOME holds `codex_thread`; a thread can't move between homes.
     #[serde(default)]
     pub codex_account: Option<String>,
-    /// The opencode server's session id for this conversation, so the next opencode turn continues
-    /// it instead of being handed a summary. It belongs to the folder it started in.
-    #[serde(default)]
-    pub opencode_session: Option<String>,
     /// Set on sessions from the removed chat tab. They are kept on disk but never listed.
     #[serde(default)]
     pub chat: bool,
@@ -155,7 +151,6 @@ impl Session {
         self.codex_thread = None;
         self.codex_sandbox = None;
         self.codex_account = None;
-        self.opencode_session = None;
         self.agent_log.clear();
         self.seen.clear();
         self.replay = true;
@@ -180,7 +175,6 @@ impl Session {
             codex_thread: None,
             codex_sandbox: None,
             codex_account: None,
-            opencode_session: None,
             chat: false,
             side_of: None,
             replay: false,
@@ -203,7 +197,6 @@ impl Session {
         self.codex_thread = None;
         self.codex_sandbox = None;
         self.codex_account = None;
-        self.opencode_session = None;
         self.checkpoints.clear();
         for n in self.seen.values_mut() {
             *n = 0;
@@ -688,9 +681,6 @@ pub struct RuntimeState {
     /// Before several Codex accounts: the one account's state. Moved into `codex_accounts`.
     #[serde(default, skip_serializing)]
     pub codex: Option<AccountState>,
-    /// opencode's usage limit, kept like an account's. While it's limited, routee doesn't call opencode.
-    #[serde(default)]
-    pub opencode: AccountState,
     /// Output tokens per day (`YYYY-MM-DD`, local) for each account or API, by name. Kept for good,
     /// for the token dashboard in Settings.
     #[serde(default)]
@@ -783,7 +773,6 @@ mod tests {
         s.checkpoints = vec![Checkpoint { entry: 0, commit: "a".into(), ts: 1 }, Checkpoint { entry: 2, commit: "b".into(), ts: 2 }];
         s.claude_session_id = Some("c".into());
         s.codex_thread = Some("t".into());
-        s.opencode_session = Some("o".into());
         s.seen.insert("claude".into(), 4);
         s.context_tokens = 900;
         s
@@ -804,7 +793,7 @@ mod tests {
         assert!(s.rewind_conversation(2, 2));
         assert_eq!(s.entries.len(), 2);
         assert_eq!(s.checkpoints.len(), 1);
-        assert!(s.claude_session_id.is_none() && s.codex_thread.is_none() && s.opencode_session.is_none());
+        assert!(s.claude_session_id.is_none() && s.codex_thread.is_none());
         assert!(s.seen.is_empty() && s.agent_log.is_empty());
         assert_eq!(s.context_tokens, 0);
     }

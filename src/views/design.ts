@@ -1,6 +1,6 @@
 // routee design: a pannable canvas of HTML artboards that you and the agents work on together.
 // Artboards live as files in <project>/.routee/design, so Claude (through the design_* MCP tools)
-// and opencode (by editing files) can both change them. The canvas reloads when files change.
+// and the other models (by editing files) can both change them. The canvas reloads when files change.
 //
 // Mouse: drag the background to pan, ctrl+wheel to zoom, drag an artboard's label to move it,
 // drag its corner to resize. Keys: c comment mode, f fit, esc leave comment mode.

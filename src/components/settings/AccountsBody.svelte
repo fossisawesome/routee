@@ -1,4 +1,4 @@
-<!-- Claude and Codex subscription accounts, failover policy, model APIs and the opencode key. -->
+<!-- Claude and Codex subscription accounts, failover policy and model APIs (Zen's key lives with them). -->
 <script lang="ts">
   import { confirm } from "../../confirm";
   import { untrack } from "svelte";
@@ -139,7 +139,7 @@
   <Card title="Failover">
     <Toggle label="Switch automatically when a limit is hit" get={(c) => c.failover.auto_switch} set={(c, v) => (c.failover.auto_switch = v)} />
     <Toggle label="Carry chat context to the next account" get={(c) => c.failover.carry_context} set={(c, v) => (c.failover.carry_context = v)} />
-    <Toggle label="Continue on other models when every account is limited" get={(c) => c.failover.opencode_fallback} set={(c, v) => (c.failover.opencode_fallback = v)} />
+    <Toggle label="Continue on other models when every account is limited" get={(c) => c.failover.model_fallback} set={(c, v) => (c.failover.model_fallback = v)} />
     <Toggle label="Wait for a limit to reset when nothing else can take the turn" get={(c) => c.failover.wait_for_reset} set={(c, v) => (c.failover.wait_for_reset = v)} />
     <div class="form">
       <Field id="early" label="Switch early at %" get={(c) => c.failover.switch_early_pct} save={(c, v) => (c.failover.switch_early_pct = clampInt(v, 0, 100))} type="number" width="100px" />
@@ -152,9 +152,4 @@
 
   <CodexCard {refresh} {act} />
   <ProvidersCard {refresh} />
-  <Card title="opencode">
-    <div class="form">
-      <Field id="oc-key" label="API key (paid models)" get={(x) => x.opencode.api_key ?? ""} save={(x, v) => (x.opencode.api_key = v.trim() || null)} type="password" placeholder="Or set OPENCODE_API_KEY" />
-    </div>
-  </Card>
 </div>

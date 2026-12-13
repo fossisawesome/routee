@@ -1,6 +1,84 @@
 //! Driving the Claude Code CLI in print mode and turning its stream-json output into events.
 
 use serde_json::Value;
+use std::{path::PathBuf, process::Stdio, time::Duration};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeModel {
+    pub value: String,
+    pub resolved_model: Option<String>,
+    #[serde(default)]
+    pub supported_effort_levels: Vec<String>,
+}
+
+fn model_response(line: &str) -> anyhow::Result<Option<Vec<ClaudeModel>>> {
+    let Ok(event) = serde_json::from_str::<Value>(line) else { return Ok(None) };
+    let response = &event["response"];
+    if event["type"] != "control_response" || response["request_id"] != "routee-models" {
+        return Ok(None);
+    }
+    anyhow::ensure!(response["subtype"] == "success", "Claude initialization failed");
+    let mut models: Vec<ClaudeModel> = serde_json::from_value(response["response"]["models"].clone())?;
+    anyhow::ensure!(!models.is_empty() && models.iter().all(|m| !m.value.trim().is_empty()), "invalid Claude model list");
+    // Omit the picker shortcut when it resolves to another entry in the same list.
+    let redundant_default = models.iter().find(|m| m.value == "default")
+        .and_then(|m| m.resolved_model.as_deref())
+        .is_some_and(|id| models.iter().any(|m| m.value != "default" && m.resolved_model.as_deref() == Some(id)));
+    if redundant_default {
+        models.retain(|m| m.value != "default");
+    }
+    Ok(Some(models))
+}
+
+#[cfg(test)]
+#[test]
+fn picker_response_keeps_selectors_and_skips_redundant_default() {
+    let response = r#"{"type":"control_response","response":{"subtype":"success","request_id":"routee-models","response":{"models":[
+        {"value":"default","resolvedModel":"claude-opus-next"},
+        {"value":"opus","resolvedModel":"claude-opus-next"},
+        {"value":"claude-new[1m]","supportedEffortLevels":["low","high"]}
+    ]}}}"#;
+    let models = model_response(response).unwrap().unwrap();
+    assert_eq!(models.iter().map(|m| m.value.as_str()).collect::<Vec<_>>(), ["opus", "claude-new[1m]"]);
+    assert_eq!(models[1].supported_effort_levels, ["low", "high"]);
+    assert!(model_response(r#"{"type":"system","subtype":"init"}"#).unwrap().is_none());
+    assert!(model_response(&response.replace("claude-new[1m]", "")).is_err());
+}
+
+/// Ask the CLI for picker metadata through the Agent SDK handshake, without sending a user prompt.
+pub async fn list_models(bin: &PathBuf, config_dir: Option<&str>) -> anyhow::Result<Vec<ClaudeModel>> {
+    let cwd = std::env::temp_dir().join(format!("routee-models-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir(&cwd).await?;
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut cmd = crate::proc_util::command(bin);
+        cmd.current_dir(&cwd)
+            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                "--verbose", "--no-session-persistence", "--safe-mode", "--strict-mcp-config",
+                "--setting-sources", "user", "--tools", ""])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        if let Some(dir) = config_dir {
+            cmd.env("CLAUDE_CONFIG_DIR", dir);
+        }
+        let mut child = crate::proc_util::spawn(&mut cmd)?;
+        let result = async {
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(b"{\"type\":\"control_request\",\"request_id\":\"routee-models\",\"request\":{\"subtype\":\"initialize\"}}\n").await?;
+            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+            while let Some(line) = lines.next_line().await? {
+                if let Some(models) = model_response(&line)? {
+                    return Ok(models);
+                }
+            }
+            anyhow::bail!("Claude closed before listing its models")
+        }.await;
+        let _ = child.kill().await;
+        result
+    }).await;
+    let _ = tokio::fs::remove_dir(&cwd).await;
+    result?
+}
 
 /// Permission modes as routee names them, mapped to Claude Code's `--permission-mode`.
 pub fn permission_mode_flag(mode: &str) -> &'static str {

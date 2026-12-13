@@ -55,9 +55,8 @@ function handle(f: Fixture, mode: Mode, cmd: string, a: Record<string, any>): un
       return mode === "one" ? ["model-1"] : ["gpt-5-codex", "gpt-5", "gpt-5-mini"];
     case "rank_models":
       return mode === "worst"
-        ? { sync: { added: ["opencode/kimi-k2.5-free", "opencode/deepseek-v3.2-exp-reasoner-free"], turned_off: ["opencode/qwen3-coder-480b-a35b-instruct-free-preview"], back: [], judge_replaced: null }, ranked_by: "metadata", ranked: 1, changed: 0, problems: ["the judge timed out after 8000 ms, so metadata ranked the rest"] }
+        ? { sync: { added: ["zen/kimi-k2.5-free", "zen/deepseek-v3.2-exp-reasoner-free"], turned_off: ["zen/qwen3-coder-480b-a35b-instruct-free-preview"], back: [], judge_replaced: null }, ranked_by: "metadata", ranked: 1, changed: 0, problems: ["the judge timed out after 8000 ms, so metadata ranked the rest"] }
         : { sync: { added: [], turned_off: [], back: [], judge_replaced: null }, ranked_by: "judge", ranked: 4, changed: 1, problems: [] };
-    case "opencode_models": return clone(f.ocModels);
     case "route_preview": return preview(f, mode);
     case "get_judge_prompt": return f.judgePrompt;
     case "save_judge_prompt": f.judgePrompt = a.text || "default judge prompt"; return null;
@@ -327,7 +326,7 @@ function approvals(f: Fixture, mode: Mode) {
 function toasts(mode: Mode) {
   const long = mode === "worst";
   const summaries = long
-    ? ["added opencode/kimi-k2.5-free, opencode/deepseek-v3.2-exp-reasoner-free · turned off opencode/qwen3-coder-480b-a35b-instruct-free-preview · 1 ranked by metadata, 0 changed", "1 ranked by the judge, 1 changed", "nothing to rank"]
+    ? ["added zen/kimi-k2.5-free, zen/deepseek-v3.2-exp-reasoner-free · turned off zen/qwen3-coder-480b-a35b-instruct-free-preview · 1 ranked by metadata, 0 changed", "1 ranked by the judge, 1 changed", "nothing to rank"]
     : ["4 ranked by the judge, 1 changed", "nothing to rank", "2 ranked by the judge, 0 changed"];
   for (const summary of summaries) emit(EVENT, { type: "config", summary });
 }

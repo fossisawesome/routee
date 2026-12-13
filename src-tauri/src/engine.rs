@@ -12,7 +12,6 @@ use crate::llm::{self, ErrKind, Msg, Stop};
 use crate::mcp;
 use crate::mcp_server;
 use crate::memory;
-use crate::opencode;
 use crate::trust;
 use crate::optimize;
 use crate::proc_util;
@@ -124,6 +123,10 @@ struct RunHandle {
     mode: String,
     /// Whether the session's folder was trusted when the turn started.
     trusted: bool,
+    /// A stronger routable model for the current model to hand off to, if one exists.
+    escalation_target: Option<String>,
+    /// Reason requested by the running model; consumed by try_models after the runner exits.
+    escalation_reason: Option<String>,
 }
 
 pub struct PermReply {
@@ -156,7 +159,7 @@ pub struct Engine {
     judge_breaker: Mutex<router::JudgeBreaker>,
     /// Recent judgments, so a repeat of the same request isn't judged twice.
     judge_cache: Mutex<router::JudgeCache>,
-    /// Models that failed a moment ago and are skipped for a short while.
+    /// The provider that first answered as judge in each session. Later judgments in the session
     cooldowns: Mutex<router::Cooldowns>,
     sessions: Mutex<HashMap<String, Session>>,
     running: Mutex<HashMap<String, RunHandle>>,
@@ -181,6 +184,7 @@ pub struct Engine {
 /// How one run of one provider ended.
 enum Outcome {
     Done,
+    Escalate(String),
     Limit(String),
     SignedOut(String),
     Refused(String),
@@ -194,6 +198,7 @@ enum Outcome {
 /// How a turn on one model ended, after account failover.
 enum TurnEnd {
     Done,
+    Escalate(String),
     Refused(String),
     /// The runner's accounts are all unusable (limited or signed out): Claude's, or Codex's.
     NoAccount,
@@ -204,6 +209,7 @@ enum TurnEnd {
 /// How a Codex run on one account ended.
 enum CodexRun {
     Done,
+    Escalate(String),
     Refused(String),
     Unavailable(String),
     /// This account is parked (limit or signed out); the next one can try.
@@ -222,9 +228,10 @@ enum AppEnd {
 enum Runner {
     Claude,
     Codex,
-    OpencodeCli,
     /// routee's own agent loop: provider and the model name it expects.
     Api(ApiProvider, String),
+    /// A model API that isn't set up (no key, or not in the provider list): the name of the provider.
+    NotReady(String),
 }
 
 impl Runner {
@@ -233,8 +240,7 @@ impl Runner {
         match self {
             Runner::Claude => "claude",
             Runner::Codex => "codex",
-            Runner::OpencodeCli => "opencode",
-            Runner::Api(..) => "routee",
+            Runner::Api(..) | Runner::NotReady(_) => "routee",
         }
     }
 }
@@ -363,6 +369,7 @@ impl Engine {
         let mut c = g.clone();
         f(&mut c);
         config::clip_names(&mut c);
+        ranking::apply_openai_ranks(&mut c.router.catalog);
         config::save(&c)?;
         *g = c.clone();
         Ok(c)
@@ -687,72 +694,31 @@ impl Engine {
 
     // ---------- routing ----------
 
-    /// Installed, on, and not parked for a usage limit.
-    pub fn opencode_available(&self, cfg: &Config) -> bool {
-        cfg.opencode.enabled && proc_util::resolve_program(&cfg.opencode_path).is_some() && !self.opencode_limited()
-    }
-
-    /// Whether the judge model goes through opencode. Ids from `opencode models` need not be in
-    /// the catalog.
-    fn judges_on_opencode(cfg: &Config, model: &str) -> bool {
-        match cfg.router.catalog.iter().find(|m| m.id == model) {
-            Some(m) => m.provider == "opencode",
-            None => model.split_once('/').is_some_and(|(p, _)| p != "codex" && !cfg.providers.iter().any(|x| x.id == p)),
-        }
-    }
-
     /// The judges to try, in order: the chosen judge if it can run, then the backups that can run
     /// (see `router::judge_order`).
     fn judge_chain(&self, cfg: &Config) -> Vec<String> {
         let chosen = &cfg.router.judge_model;
-        let runs = if Self::judges_on_opencode(cfg, chosen) {
-            let paid_with_key = !Self::model_entry(cfg, chosen).free && opencode::api_key(cfg).is_some();
-            !self.opencode_limited() && (self.opencode_available(cfg) || paid_with_key)
-        } else {
-            self.can_ask(cfg, chosen)
-        };
-        let free = if self.opencode_available(cfg) {
-            cfg.router.catalog.iter().find(|m| m.enabled && m.free && m.provider == "opencode").map(|m| m.id.clone())
+        let runs = self.can_ask(cfg, chosen);
+        let free = if self.api_ready(cfg).iter().any(|p| p == "zen") {
+            cfg.router.catalog.iter().find(|m| m.enabled && m.free && m.provider == "zen").map(|m| m.id.clone())
         } else {
             None
         };
         router::judge_order(chosen, runs, self.claude_available(cfg), self.codex_available(cfg), free)
     }
 
-    /// One question to a judge model. A CLI takes a while to start, so Claude, Codex and API
-    /// judges get at least 30 seconds.
-    /// `system` is the standing instructions and goes in the system slot where the runner has one
-    /// (Claude, Codex, API models); opencode has none, so it gets both in one message (audit 1.22).
+    /// One question to a judge model. Claude, Codex and API judges get at least 30 seconds.
+    /// `system` is the standing instructions and goes in the system slot where the runner has one.
     /// Every call is counted against the judge model (audit 6.4).
-    async fn ask_judge(&self, cfg: &Config, model: &str, system: &str, user: &str, timeout: Duration, max_tokens: u32) -> anyhow::Result<String> {
+    async fn ask_judge(&self, model: &str, system: &str, user: &str, timeout: Duration) -> anyhow::Result<String> {
         self.record(model, |s| s.judge_calls += 1);
-        if Self::judges_on_opencode(cfg, model) {
-            opencode::ask(cfg, model, &format!("{system}{user}"), timeout, max_tokens).await
-        } else {
-            self.ask_once_as(model, system, user, timeout.max(Duration::from_secs(30)), true).await
-        }
-    }
-
-    /// Is opencode parked for a usage limit right now?
-    pub fn opencode_limited(&self) -> bool {
-        self.state().opencode.is_limited(now())
-    }
-
-    /// Parks opencode after a usage limit, so routing and judging skip it until then.
-    fn park_opencode(&self, until: i64, why: &str, estimated: bool) {
-        self.with_state(|s| {
-            s.opencode.limited_until = Some(until);
-            s.opencode.last_error = Some(clip(why, 200));
-            s.opencode.limit_estimated = estimated;
-        });
-        self.emit(UiEvent::Accounts);
+        self.ask_once_as(model, system, user, timeout.max(Duration::from_secs(30)), true).await
     }
 
     /// What is usable right now: the input to `router::usable`.
     pub fn route_context(&self, cfg: &Config, trusted: bool) -> RouteContext {
         RouteContext {
             trusted,
-            opencode_available: self.opencode_available(cfg),
             claude_available: self.claude_available(cfg),
             codex_available: self.codex_available(cfg),
             api_ready: self.api_ready(cfg),
@@ -869,10 +835,8 @@ impl Engine {
         };
         // Attached files: the judge gets their names and sizes (the bodies stay out).
         let judged = router::judged_with_attachments(&judged, attached_notes);
-        let opencode_ok = self.opencode_available(&cfg);
         let ctx = RouteContext {
             trusted: session.is_some_and(|s| self.is_trusted(&s.cwd)),
-            opencode_available: opencode_ok,
             claude_available: self.claude_available(&cfg),
             codex_available: self.codex_available(&cfg),
             api_ready: self.api_ready(&cfg),
@@ -884,6 +848,7 @@ impl Engine {
             needs_vision: router::notes_have_images(attached_notes),
             needs_tokens: router::needed_tokens(conv_tokens, prompt.chars().count(), 0),
             cooling: self.cooldowns.lock().unwrap().active(now()),
+            home_provider: session.and_then(|s| router::home_provider(&s.entries)),
         };
         let cache_key = router::judge_cache_key(&judged, &history, last.as_deref());
         let cached_judgment = self.judge_cache.lock().unwrap().get(&cache_key, now());
@@ -924,7 +889,7 @@ impl Engine {
             let current = last.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| format!("{} ({})", m.alias, m.level.as_str()));
             let system = router::judge_system(&Self::judge_prompt());
             // A judge outside the user's own Claude and Codex accounts sees less of the chat.
-            let outside = chain.first().is_some_and(|m| Self::judges_on_opencode(&cfg, m));
+            let outside = chain.first().is_some_and(|m| !matches!(Self::model_entry(&cfg, m).provider.as_str(), "claude" | "codex"));
             let seen = if outside { router::clip_history(&history, 150, 1500) } else { history.clone() };
             let user = router::judge_user(&Self::learned_examples(), &judged, &seen, current.as_deref());
             let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
@@ -933,7 +898,7 @@ impl Engine {
             why = "judge failed".into();
             let mut run = router::JudgeRun::new(chain.clone());
             while let Some(model) = run.next().map(str::to_string) {
-                let reply = self.ask_judge(&cfg, &model, &system, &user, timeout, 400).await.map_err(|e| e.to_string());
+                let reply = self.ask_judge(&model, &system, &user, timeout).await.map_err(|e| e.to_string());
                 run.record(reply);
             }
             if chain.is_empty() {
@@ -1257,7 +1222,10 @@ impl Engine {
                 }
                 anyhow::bail!(ALREADY_RUNNING);
             }
-            running.insert(session_id.clone(), RunHandle { pid: None, cancelled: cancelled.clone(), mode: mode.clone(), trusted });
+            running.insert(session_id.clone(), RunHandle {
+                pid: None, cancelled: cancelled.clone(), mode: mode.clone(), trusted,
+                escalation_target: None, escalation_reason: None,
+            });
         }
         self.emit(UiEvent::Busy { session_id: session_id.clone(), busy: true });
         if !images.is_empty() {
@@ -1426,6 +1394,67 @@ impl Engine {
         // Attached text files go after the request, untouched by the token saver.
         prompt.push_str(attached);
 
+        // Optional two-phase routing: a stronger model reads and plans, then the original routed
+        // model makes the edits. Explicit model/effort choices and plan-mode turns stay single-phase.
+        if cfg.router.two_phase
+            && cfg.router.enabled
+            && mode != "plan"
+            && !go
+            && opts.pin.is_none()
+            && opts.effort.is_none()
+            && decision.source == Source::Judge
+        {
+            let cwd = self.session(session_id).map(|s| s.cwd).unwrap_or_default();
+            let ctx = self.route_context(&cfg, self.is_trusted(&cwd));
+            let images = self.turn_images.lock().unwrap().get(session_id).is_some_and(|v| !v.is_empty());
+            let planner = router::planner_for(
+                &decision,
+                &cfg.router.catalog,
+                &ctx,
+                &ChooseOpts { prefer_free: false, needs_vision: images || router::notes_have_images(attached_notes), ..ChooseOpts::default() },
+            );
+            if let Some(planner) = planner {
+                let before = self.session(session_id).map(|s| s.entries.len()).unwrap_or(0);
+                let mut plan_decision = decision.clone();
+                plan_decision.level = planner.level;
+                plan_decision.effort = Effort::High.clamp_to(&planner.effort_options());
+                plan_decision.model = planner.id.clone();
+                plan_decision.alias = planner.alias.clone();
+                plan_decision.provider = planner.provider.clone();
+                plan_decision.free = planner.free;
+                plan_decision.fallbacks.clear();
+                plan_decision.questions.clear();
+                plan_decision.why = "two-phase routing · strong model planning".into();
+                self.notice(session_id, "dim", format!("{} plans read-only · {} will make the edits", planner.alias, decision.alias));
+                let plan_prompt = router::two_phase_plan_prompt(&prompt);
+                let plan_result = self.clone().try_models(session_id, &plan_decision, &plan_prompt, "plan", cancelled).await;
+                if cancelled.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                let plan = match plan_result {
+                    Ok(None) => self.session(session_id).ok().and_then(|s| {
+                        s.entries.iter().skip(before).rev().find_map(|e| match e {
+                            Entry::Assistant { text, provider } if provider == &planner.id && !text.trim().is_empty() => Some(text.clone()),
+                            _ => None,
+                        })
+                    }),
+                    Ok(Some((_, why))) => {
+                        self.notice(session_id, "warn", format!("{} couldn't plan ({}) · continuing without a plan", planner.alias, clip(&why, 120)));
+                        None
+                    }
+                    Err(e) => {
+                        self.notice(session_id, "warn", format!("{} plan failed ({}) · continuing without a plan", planner.alias, clip(&e.to_string(), 120)));
+                        None
+                    }
+                };
+                if let Some(plan) = plan.filter(|p| !p.trim().is_empty()) {
+                    prompt = router::two_phase_edit_prompt(&prompt, &clip(&plan, 12_000));
+                } else {
+                    self.notice(session_id, "dim", "no plan reply · continuing with the original route");
+                }
+            }
+        }
+
         // Try the routed model, then its fallbacks on safety refusals. When every account is limited
         // and nothing else can take the turn, wait for a reset and go round again.
         let request = prompt.clone();
@@ -1463,6 +1492,9 @@ impl Engine {
     ) -> anyhow::Result<Option<(HashSet<String>, String)>> {
         let cfg = self.cfg();
         let mut queue: Vec<String> = std::iter::once(decision.model.clone()).chain(decision.fallbacks.clone()).collect();
+        let mut active_decision = decision.clone();
+        let original_prompt = prompt.to_string();
+        let mut active_prompt = original_prompt.clone();
         let mut refusals = 0;
         // Runners whose accounts are all unusable for the rest of this turn ("claude", "codex").
         let mut skipped: HashSet<String> = HashSet::new();
@@ -1476,35 +1508,41 @@ impl Engine {
             if skipped.contains(&entry.provider) {
                 continue;
             }
-            // opencode hit its usage limit earlier: its models are out until it resets.
-            if entry.provider == "opencode" && self.opencode_limited() {
-                continue;
-            }
-            let d = with_model(decision, &entry);
+            let trusted = self.turn_rules(session_id).1;
+            let images = self.turn_images.lock().unwrap().get(session_id).is_some_and(|v| !v.is_empty());
+            let escalation_target = if cfg.router.mid_turn_escalation && mode != "plan" && trusted && active_decision.source != Source::Override {
+                router::escalation_target(
+                    &entry,
+                    &cfg.router.catalog,
+                    &self.route_context(&cfg, trusted),
+                    &ChooseOpts { prefer_free: false, needs_vision: images, ..ChooseOpts::default() },
+                )
+                .map(|m| m.id)
+            } else {
+                None
+            };
+            self.set_escalation_target(session_id, escalation_target);
+            let d = with_model(&active_decision, &entry);
             let runner = self.runner(&cfg, &entry);
-            // The opencode CLI loads the folder's own config and plugins, and Codex runs commands even
-            // in its read-only sandbox, so neither runs in an untrusted folder; the request moves on.
+            // Codex runs commands even in its read-only sandbox, so it doesn't run in an untrusted
+            // folder; the request moves on.
             let images = self.turn_images.lock().unwrap().get(session_id).map(|v| v.len()).unwrap_or(0);
             if images > 0 && !matches!(runner, Runner::Claude | Runner::Codex) {
                 self.notice(session_id, "warn", format!("{} can't see images here, so the {images} attached image(s) were left out", entry.alias));
             }
-            if matches!(runner, Runner::OpencodeCli | Runner::Codex) && !self.turn_rules(session_id).1 {
-                let what = if matches!(runner, Runner::Codex) { "Codex" } else { "the opencode CLI" };
-                self.notice(session_id, "dim", format!("skipped {}: {what} doesn't run in untrusted folders", entry.alias));
+            if matches!(runner, Runner::Codex) && !self.turn_rules(session_id).1 {
+                self.notice(session_id, "dim", format!("skipped {}: Codex doesn't run in untrusted folders", entry.alias));
                 skipped_for_trust = true;
                 continue;
             }
             let res = match &runner {
-                Runner::OpencodeCli => {
-                    self.push(session_id, Entry::Route { decision: d.clone(), account: None });
-                    self.opencode_turn(session_id, &d, prompt, mode, cancelled).await
-                }
+                Runner::NotReady(p) => Ok(TurnEnd::Unavailable(format!("{p} has no API key set"))),
                 Runner::Api(p, model) => {
                     self.push(session_id, Entry::Route { decision: d.clone(), account: Some(p.name.clone()) });
-                    self.agent_turn(session_id, &d, prompt, mode, p, model, cancelled).await
+                    self.agent_turn(session_id, &d, &active_prompt, mode, p, model, cancelled).await
                 }
-                Runner::Claude => self.claude_turns(session_id, &d, prompt, mode, cancelled).await,
-                Runner::Codex => self.codex_turn(session_id, &d, prompt, mode, cancelled).await,
+                Runner::Claude => self.claude_turns(session_id, &d, &active_prompt, mode, cancelled).await,
+                Runner::Codex => self.codex_turn(session_id, &d, &active_prompt, mode, cancelled).await,
             };
             let end = match res {
                 Ok(end) => end,
@@ -1522,6 +1560,23 @@ impl Engine {
                     continue;
                 }
             };
+            let end = match end {
+                TurnEnd::Escalate(reason) => {
+                    let target = self.take_escalation_target(session_id);
+                    if let Some(next) = target.and_then(|id| cfg.router.catalog.iter().find(|m| m.id == id)).cloned() {
+                        self.notice(session_id, "warn", format!("{} requested escalation · continuing on {} · carrying the session's work", entry.alias, next.alias));
+                        active_prompt = router::escalation_prompt(&original_prompt, &entry.alias, &reason);
+                        active_decision = with_model(&active_decision, &next);
+                        active_decision.effort = active_decision.effort.clamp_to(&next.effort_options());
+                          queue.retain(|id| id != &next.id);
+                        queue.insert(0, next.id.clone());
+                        continue;
+                    }
+                    self.notice(session_id, "warn", format!("{} requested escalation, but no stronger model is available · keeping its partial work", entry.alias));
+                    return Ok(None);
+                }
+                other => other,
+            };
             match &end {
                 TurnEnd::Done => self.record(&entry.id, |s| s.ok += 1),
                 TurnEnd::Refused(_) => self.record(&entry.id, |s| s.refused += 1),
@@ -1530,6 +1585,7 @@ impl Engine {
                     self.cooldowns.lock().unwrap().park(&entry.id, now());
                 }
                 TurnEnd::NoAccount => {}
+                TurnEnd::Escalate(_) => unreachable!("escalation handled above"),
             }
             match end {
                 TurnEnd::Done => {
@@ -1542,21 +1598,21 @@ impl Engine {
                     });
                     return Ok(None);
                 }
+                TurnEnd::Escalate(_) => unreachable!("escalation handled above"),
                 TurnEnd::Unavailable(why) => {
-                    if entry.provider == "opencode" {
-                        // opencode is out: the turn moves to whatever else the router can use
-                        // (Claude, Codex, model APIs), not to another opencode model.
-                        queue.retain(|m| cfg.router.catalog.iter().any(|e| &e.id == m && e.provider != "opencode"));
+                    if entry.provider == "zen" {
+                        // Zen is out: the turn moves to whatever else the router can use
+                        // (Claude, Codex, other model APIs), not to another Zen model.
+                        queue.retain(|m| cfg.router.catalog.iter().any(|e| &e.id == m && e.provider != "zen"));
                         if queue.is_empty() {
                             let mut extra = router::candidates(
                                 &cfg.router.catalog,
                                 decision.level,
                                 &RouteContext {
                                     trusted: self.turn_rules(session_id).1,
-                                    opencode_available: false,
                                     claude_available: !skipped.contains("claude") && self.claude_available(&cfg),
                                     codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
-                                    api_ready: self.api_ready(&cfg),
+                                    api_ready: self.api_ready_except(&cfg, "zen"),
                                 },
                                 &ChooseOpts { prefer_free: false, ..ChooseOpts::default() },
                             );
@@ -1571,7 +1627,7 @@ impl Engine {
                 TurnEnd::NoAccount => {
                     let who = if entry.provider == "codex" { "Codex isn't" } else { "no Claude account is" };
                     skipped.insert(entry.provider.clone());
-                    if !cfg.failover.opencode_fallback {
+                    if !cfg.failover.model_fallback {
                         return Ok(Some((skipped, format!("{who} usable: limited, signed out or disabled (fallback to other models is off)"))));
                     }
                     queue.retain(|m| cfg.router.catalog.iter().any(|e| &e.id == m && !skipped.contains(&e.provider)));
@@ -1581,7 +1637,6 @@ impl Engine {
                             decision.level,
                             &RouteContext {
                                 trusted: self.turn_rules(session_id).1,
-                                opencode_available: self.opencode_available(&cfg),
                                 claude_available: !skipped.contains("claude") && self.claude_available(&cfg),
                                 codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
                                 api_ready: self.api_ready(&cfg),
@@ -1601,8 +1656,8 @@ impl Engine {
                     if !cfg.safety.fallback_on_refusal || refusals > 3 {
                         anyhow::bail!("{} declined this request ({})", entry.alias, clip(&why, 160));
                     }
-                    if !cfg.safety.allow_opencode_downgrade {
-                        queue.retain(|m| cfg.router.catalog.iter().any(|e| &e.id == m && e.provider != "opencode"));
+                    if !cfg.safety.allow_zen_downgrade {
+                        queue.retain(|m| cfg.router.catalog.iter().any(|e| &e.id == m && e.provider != "zen"));
                     }
                     match queue.first().and_then(|m| cfg.router.catalog.iter().find(|e| &e.id == m)) {
                         Some(next) => self.notice(
@@ -1713,6 +1768,48 @@ impl Engine {
         }
     }
 
+    fn set_escalation_target(&self, session_id: &str, target: Option<String>) {
+        if let Some(h) = self.running.lock().unwrap().get_mut(session_id) {
+            h.escalation_target = target;
+            h.escalation_reason = None;
+        }
+    }
+
+    fn escalation_enabled_for_run(&self, session_id: &str) -> bool {
+        self.running.lock().unwrap().get(session_id).is_some_and(|h| h.escalation_target.is_some())
+    }
+
+    fn request_escalation(&self, session_id: &str, args: &Value) -> Result<String, String> {
+        let reason = args.get("reason").and_then(Value::as_str).unwrap_or("").trim();
+        if reason.is_empty() {
+            return Err("include a short reason and what remains".into());
+        }
+        let cfg = self.cfg();
+        if !cfg.router.mid_turn_escalation {
+            return Err("mid-turn escalation is off in Models settings".into());
+        }
+        let mut running = self.running.lock().unwrap();
+        let Some(h) = running.get_mut(session_id) else { return Err("no active turn to escalate".into()) };
+        if !h.trusted || h.mode == "plan" {
+            return Err("escalation is unavailable in read-only plan mode".into());
+        }
+        let Some(target) = h.escalation_target.as_deref() else { return Err("no stronger model is available for this turn".into()) };
+        if h.escalation_reason.is_some() {
+            return Err("an escalation request is already being handed off".into());
+        }
+        h.escalation_reason = Some(clip(reason, 500));
+        let name = cfg.router.catalog.iter().find(|m| m.id == target).map(|m| m.alias.as_str()).unwrap_or(target);
+        Ok(format!("routee will hand off to {name}; continue by reviewing the existing work"))
+    }
+
+    fn take_escalation(&self, session_id: &str) -> Option<String> {
+        self.running.lock().unwrap().get_mut(session_id).and_then(|h| h.escalation_reason.take())
+    }
+
+    fn take_escalation_target(&self, session_id: &str) -> Option<String> {
+        self.running.lock().unwrap().get_mut(session_id).and_then(|h| h.escalation_target.take())
+    }
+
     /// What a runner that has seen none of this session needs to carry on: the semantic handoff
     /// (tasks, files changed, requests, decisions, open questions, last result), not a transcript.
     fn context_preamble(&self, session_id: &str, max: usize) -> String {
@@ -1730,33 +1827,16 @@ impl Engine {
         (!d.trim().is_empty()).then_some(d)
     }
 
-    /// What an opencode turn is told about other models' work, and whether the opencode session
-    /// really continues. A session the server still has counts as continued only if a turn of
-    /// ours finished in it (`seen`): one created by a turn that failed holds just that request,
-    /// so it gets the whole handoff like a new one.
-    fn opencode_handoff(s: &Session, resumed: bool) -> (String, bool) {
-        if resumed && s.seen.contains_key("opencode") {
-            let h = Self::missed_since(s, "opencode")
-                .map(|m| format!("[routee] Handoff: since your last turn, other models worked on this session:\n{m}\n\n"))
-                .unwrap_or_default();
-            return (h, true);
-        }
-        let h = s.handoff_before_request(24_000);
-        let h = if h.is_empty() { h } else { format!("[routee] Handoff from earlier in this session:\n{h}\n\n") };
-        (h, false)
-    }
-
     // ---------- one-shot questions ----------
 
     /// The catalog entry for a model id, or one made up from the id's shape when it isn't listed
-    /// (`codex/…`, `opencode/…`, `<api provider>/…`, else a Claude alias).
+    /// (`codex/…`, `<api provider>/…`, else a Claude alias).
     pub fn model_entry(cfg: &Config, model: &str) -> ModelEntry {
         if let Some(e) = cfg.router.catalog.iter().find(|m| m.id == model) {
             return e.clone();
         }
         let provider = match model.split_once('/') {
             Some(("codex", _)) => "codex".to_string(),
-            Some(("opencode", _)) => "opencode".to_string(),
             Some((p, _)) if cfg.providers.iter().any(|x| x.id == p) => p.to_string(),
             _ => "claude".to_string(),
         };
@@ -1770,8 +1850,8 @@ impl Engine {
         match self.runner(cfg, &entry) {
             Runner::Claude => self.claude_available(cfg),
             Runner::Codex => self.codex_available(cfg),
-            Runner::OpencodeCli => self.opencode_available(cfg),
             Runner::Api(..) => true,
+            Runner::NotReady(_) => false,
         }
     }
 
@@ -1787,18 +1867,23 @@ impl Engine {
     async fn ask_once_as(&self, model: &str, system: &str, prompt: &str, timeout: Duration, json: bool) -> anyhow::Result<String> {
         let cfg = self.cfg();
         let entry = Self::model_entry(&cfg, model);
+        self.ask_once_entry(&cfg, &entry, system, prompt, timeout, json).await
+    }
+
+    async fn ask_once_entry(&self, cfg: &Config, entry: &ModelEntry, system: &str, prompt: &str, timeout: Duration, json: bool) -> anyhow::Result<String> {
+        let model = &entry.id;
         let dir = routee_home().join("assistant");
         std::fs::create_dir_all(&dir)?;
         let cwd = dir.to_string_lossy().into_owned();
         let fut = async {
-            match self.runner(&cfg, &entry) {
+            match self.runner(cfg, entry) {
                 Runner::Claude => {
-                    let account = accounts::pick(&cfg, &self.state()).cloned().ok_or_else(|| anyhow::anyhow!("no Claude account is usable"))?;
+                    let account = accounts::pick(cfg, &self.state()).cloned().ok_or_else(|| anyhow::anyhow!("no Claude account is usable"))?;
                     let sys = dir.join(format!("system-{}.md", uuid::Uuid::new_v4()));
                     std::fs::write(&sys, system)?;
                     let _cleanup = TempFile(sys.clone());
                     let args = claude_once_args(&entry.id, &sys, false);
-                    let mut cmd = self.claude_command(&cfg, &account, &cwd, args)?;
+                    let mut cmd = self.claude_command(cfg, &account, &cwd, args)?;
                     // routee's own folder is never trusted, but say it outright.
                     if self.is_trusted(&cwd) {
                         cmd.args(claude::UNTRUSTED_FLAGS);
@@ -1807,7 +1892,7 @@ impl Engine {
                 }
                 Runner::Codex => {
                     let bin = proc_util::resolve_program(&cfg.codex.path).ok_or_else(|| anyhow::anyhow!("Codex CLI not found"))?;
-                    let acct = self.pick_codex(&cfg, None).ok_or_else(|| anyhow::anyhow!("no Codex account is usable"))?;
+                    let acct = self.pick_codex(cfg, None).ok_or_else(|| anyhow::anyhow!("no Codex account is usable"))?;
                     let args = codex::exec_args(&cwd, codex::model_arg(&entry.id), Some("low"), "read-only", None);
                     let mut cmd = proc_util::command(&bin);
                     cmd.args(&args).current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1824,14 +1909,10 @@ impl Engine {
                     anyhow::ensure!(!text.is_empty(), "Codex gave no reply");
                     Ok(text.join("\n"))
                 }
-                Runner::OpencodeCli => {
-                    let o = opencode::run(&cfg, &cwd, &entry.id, Some("low"), &format!("{system}\n\n{prompt}"), None, None).await?;
-                    anyhow::ensure!(o.ok, "opencode failed: {}", o.stderr.lines().last().unwrap_or(""));
-                    Ok(opencode::reply_text(&o.output))
-                }
+                Runner::NotReady(p) => anyhow::bail!("{p} has no API key set"),
                 Runner::Api(p, model) => {
                     let messages = [Msg::User { text: prompt.to_string() }];
-                    let req = llm::Request { provider: &p, key: Self::provider_key(&cfg, &p), model: &model, system, messages: &messages, tools: &[], effort: Effort::Low, json };
+                    let req = llm::Request { provider: &p, key: Self::provider_key(cfg, &p), model: &model, system, messages: &messages, tools: &[], effort: Effort::Low, json };
                     let cancel = Arc::new(AtomicBool::new(false));
                     let reply = llm::complete(&req, &mut llm::Quirks::default(), &mut |_| {}, &cancel).await.map_err(|e| anyhow::anyhow!(e.message))?;
                     Ok(reply.text)
@@ -1846,8 +1927,8 @@ impl Engine {
 
     // ---------- routee's own agent loop ----------
 
-    pub fn provider_key(cfg: &Config, p: &ApiProvider) -> Option<String> {
-        p.key().or_else(|| if p.id == "zen" { opencode::api_key(cfg) } else { None })
+    pub fn provider_key(_cfg: &Config, p: &ApiProvider) -> Option<String> {
+        p.key()
     }
 
     pub fn api_ready(&self, cfg: &Config) -> Vec<String> {
@@ -1859,27 +1940,29 @@ impl Engine {
             .collect()
     }
 
+    /// `api_ready` without one provider.
+    fn api_ready_except(&self, cfg: &Config, skip: &str) -> Vec<String> {
+        self.api_ready(cfg).into_iter().filter(|p| p != skip).collect()
+    }
+
     fn runner(&self, cfg: &Config, entry: &ModelEntry) -> Runner {
-        let api = |pid: &str| -> Option<Runner> {
-            let p = cfg.providers.iter().find(|p| p.id == pid)?;
-            if !self.api_ready(cfg).contains(&p.id) {
-                return None;
-            }
-            let model = entry.id.strip_prefix(&format!("{}/", entry.provider)).unwrap_or(&entry.id).to_string();
-            Some(Runner::Api(p.clone(), model))
-        };
         match entry.provider.as_str() {
             "claude" => Runner::Claude,
             "codex" => Runner::Codex,
-            // Paid opencode models run in routee's own loop when a Zen key is set; free ones
-            // stay on the opencode CLI, which Zen's free tier expects.
-            "opencode" if !entry.free => api("zen").unwrap_or(Runner::OpencodeCli),
-            "opencode" => Runner::OpencodeCli,
-            other => api(other).unwrap_or(Runner::OpencodeCli),
+            other => {
+                let Some(p) = cfg.providers.iter().find(|p| p.id == other) else {
+                    return Runner::NotReady(other.to_string());
+                };
+                if !self.api_ready(cfg).contains(&p.id) {
+                    return Runner::NotReady(p.name.clone());
+                }
+                let model = entry.id.strip_prefix(&format!("{}/", entry.provider)).unwrap_or(&entry.id).to_string();
+                Runner::Api(p.clone(), model)
+            }
         }
     }
 
-    fn agent_system(&self, cfg: &Config, cwd: &str, mode: &str, shell: &str, subagent: bool, trusted: bool) -> String {
+    fn agent_system(&self, cfg: &Config, cwd: &str, mode: &str, shell: &str, trusted: bool) -> String {
         let mode_rule = match mode {
             "plan" => "Plan mode: read and search freely, but do not change files or run commands with side effects. End with a concrete, numbered plan.",
             "manual" => "Manual mode: every file change and command is shown to the user for approval first.",
@@ -1900,9 +1983,6 @@ impl Engine {
             std::env::consts::OS,
             jiff::Zoned::now().strftime("%Y-%m-%d"),
         );
-        if subagent {
-            s.push_str("For self-contained side work you may call opencode_task; it cannot see this conversation, so give it complete instructions, and check what it returns.\n");
-        }
         let skill_block = skills::prompt_section(cfg);
         if !skill_block.is_empty() {
             s.push('\n');
@@ -1995,11 +2075,14 @@ impl Engine {
 
         let shell = agent_tools::shell();
         let trusted = self.turn_rules(session_id).1;
-        let subagent = trusted && cfg.opencode.enabled && cfg.opencode.allow_subagent && self.opencode_available(&cfg);
         let (tools, system) = (
-            agent_tools::defs(&[mcp_server::design_tool_defs(), mcp_server::memory_tool_defs(), mcp_server::question_tool_defs()].concat(), subagent, &shell.label),
-            self.agent_system(&cfg, &cwd, mode, &shell.label, subagent, trusted),
+            agent_tools::defs(&[mcp_server::design_tool_defs(), mcp_server::memory_tool_defs(), mcp_server::question_tool_defs()].concat(), &shell.label),
+            self.agent_system(&cfg, &cwd, mode, &shell.label, trusted),
         );
+        let mut tools = tools;
+        if self.escalation_enabled_for_run(session_id) {
+            tools.extend(mcp_server::escalation_tool_defs());
+        }
         let mut quirks = llm::Quirks::default();
         let (mut tokens_in, mut tokens_out) = (0u64, 0u64);
         let steps = cfg.agent.max_steps.max(1);
@@ -2063,6 +2146,7 @@ impl Engine {
                 }
                 break;
             }
+            let mut escalation = None;
             for call in calls {
                 self.push(session_id, Entry::ToolUse { id: call.id.clone(), name: call.name.clone(), input: call.args.clone(), subagent: false });
                 let (content, is_error) = if cancelled.load(Ordering::SeqCst) {
@@ -2072,8 +2156,15 @@ impl Engine {
                 };
                 self.push(session_id, Entry::ToolResult { tool_use_id: call.id.clone(), content: clip(&content, 4000), is_error });
                 log.push(Msg::Tool { id: call.id, name: call.name, content, is_error });
+                escalation = self.take_escalation(session_id);
+                if escalation.is_some() {
+                    break;
+                }
             }
             self.edit(session_id, |s| s.agent_log = log.clone());
+            if let Some(reason) = escalation {
+                return Ok(TurnEnd::Escalate(reason));
+            }
             if step + 1 == steps {
                 self.notice(session_id, "warn", format!("stopped after {steps} steps · send \"continue\" to keep going"));
             }
@@ -2095,6 +2186,12 @@ impl Engine {
     async fn agent_tool(&self, session_id: &str, cwd: &str, mode: &str, call: &llm::Call, cfg: &Config, cancelled: &Arc<AtomicBool>) -> (String, bool) {
         if let Some(raw) = call.args.get("_raw") {
             return (format!("The tool arguments were not valid JSON: {}", clip(&raw.to_string(), 300)), true);
+        }
+        if call.name == mcp_server::ESCALATE_TOOL {
+            return match self.request_escalation(session_id, &call.args) {
+                Ok(text) => (text, false),
+                Err(why) => (why, true),
+            };
         }
         let trusted = self.turn_rules(session_id).1;
         match agent_tools::gate(&call.name, &call.args, mode, cwd, trusted) {
@@ -2124,7 +2221,6 @@ impl Engine {
                 }
                 out
             }
-            "opencode_task" => self.subagent(session_id, call.args.clone()).await,
             question::TOOL => self.ask_question(session_id, &call.args).await.map(|o| o.to_json().to_string()),
             n if n.starts_with(memory::TOOL_PREFIX) => memory::run(n, cwd, &call.args),
             _ => agent_tools::run(&call.name, &call.args, cwd, cfg.agent.bash_timeout_secs, cfg.agent.max_tool_output, cancelled).await,
@@ -2137,124 +2233,6 @@ impl Engine {
 
     fn looks_refused(text: &str, cfg: &Config) -> bool {
         accounts::is_limit_text(text, &cfg.safety.refusal_patterns)
-    }
-
-    async fn opencode_turn(&self, session_id: &str, d: &Decision, prompt: &str, mode: &str, cancelled: &Arc<AtomicBool>) -> anyhow::Result<TurnEnd> {
-        let cfg = self.cfg();
-        let session = self.session(session_id)?;
-        // try_models already skips this runner in untrusted folders; this keeps it true for any caller.
-        anyhow::ensure!(self.is_trusted(&session.cwd), "the opencode CLI doesn't run in a folder the user hasn't trusted");
-        let rule = match mode {
-            "plan" => "Plan only. Do not modify any files; describe the steps.\n\n",
-            "manual" => "Do not modify files or run commands that change anything; answer and propose edits as diffs.\n\n",
-            _ => "",
-        };
-        let terse = if cfg.optimize.enabled && cfg.optimize.terse_replies { format!("{}\n\n", optimize::TERSE_SYSTEM_PROMPT) } else { String::new() };
-        // This CLI has no memory tools, so it only reads what earlier sessions saved. It has no
-        // plugin loading either, so the enabled skills are listed in the prompt instead.
-        let terse = format!("{}{}\n{terse}", skills::prompt_section(&cfg), memory::prompt_section(&session.cwd, true, false));
-        let variant =if cfg.opencode.use_variants { Some(d.effort.as_str()) } else { None };
-        let selector = opencode::selector(&d.model, variant);
-
-        // Preferred path: the opencode server, which keeps the conversation between turns.
-        if let Ok(srv) = opencode::server(&cfg).await {
-            let known = session.opencode_session.as_deref();
-            let (oc_id, resumed) = opencode::ensure_session(&srv, &session.cwd, known, &selector, mode).await?;
-            if known != Some(oc_id.as_str()) {
-                self.edit(session_id, |s| s.opencode_session = Some(oc_id.clone()));
-            }
-            // A continued session already holds this runner's own history, so it only hears what
-            // other models did since; a new one gets the whole handoff (and the terse-reply rule,
-            // which a continued session already has).
-            let (handoff, continued) = Self::opencode_handoff(&session, resumed);
-            let handoff = if continued { handoff } else { format!("{terse}{handoff}") };
-            let text = if handoff.is_empty() && rule.is_empty() { prompt.to_string() } else { format!("{rule}{handoff}Current request:\n{prompt}") };
-
-            let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-            let sink = self.delta_sink(session_id);
-            let fwd = tokio::spawn(async move {
-                while let Some(t) = rx.recv().await {
-                    sink(t);
-                }
-            });
-            let out = opencode::prompt(&srv, &oc_id, &text, Some(tx), cancelled).await;
-            let _ = fwd.await;
-            let out = out?;
-            if out.interrupted {
-                self.notice(session_id, "dim", "stopped");
-                if !out.text.trim().is_empty() {
-                    self.push(session_id, Entry::Assistant { text: out.text, provider: d.model.clone() });
-                }
-                self.push(session_id, Entry::TurnDone { cost_usd: 0.0, input_tokens: 0, output_tokens: 0, account: None });
-                return Ok(TurnEnd::Done);
-            }
-            if out.ok {
-                self.push(session_id, Entry::Assistant { text: out.text, provider: d.model.clone() });
-                self.push(session_id, Entry::TurnDone { cost_usd: 0.0, input_tokens: 0, output_tokens: 0, account: None });
-                return Ok(TurnEnd::Done);
-            }
-            return self.opencode_failed(session_id, &cfg, &out.error, out.retry_after_ms);
-        }
-
-        // `opencode run` takes no permission rules, so it can't be held to reading.
-        if opencode::read_only(mode) {
-            self.notice(session_id, "warn", "this opencode has no server, and without one it can't be kept read-only");
-            return Ok(TurnEnd::Unavailable("opencode can't be kept read-only without its server".into()));
-        }
-        // No usable server: one `opencode run` per turn, which can't continue a conversation.
-        // This prompt goes on the command line (Windows allows 32k), so even a replay stays short.
-        let ctx = match self.session(session_id) {
-            Ok(s) if s.replay => format!("{}\n\n", s.transcript_before_request(12_000)),
-            _ => self.context_preamble(session_id, 12_000),
-        };
-        let ctx =if ctx.is_empty() { ctx } else { format!("[routee] Handoff from earlier in this session:\n{ctx}") };
-        let full = format!("{terse}{rule}{ctx}Current request:\n{prompt}");
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        let (pid_tx, pid_rx) = oneshot::channel();
-        let sink = self.delta_sink(session_id);
-        let fwd = tokio::spawn(async move {
-            while let Some(l) = rx.recv().await {
-                sink(format!("{l}\n"));
-            }
-        });
-        let cfg2 = cfg.clone();
-        let cwd = session.cwd.clone();
-        let model = d.model.clone();
-        let effort = d.effort.as_str().to_string();
-        let run = tokio::spawn(async move { opencode::run(&cfg2, &cwd, &model, Some(&effort), &full, Some(tx), Some(pid_tx)).await });
-        if let Ok(pid) = pid_rx.await {
-            self.set_pid(session_id, Some(pid));
-        }
-        let out = run.await??;
-        let _ = fwd.await;
-        self.set_pid(session_id, None);
-        if !out.ok && Self::looks_refused(&out.stderr, &cfg) {
-            return Ok(TurnEnd::Refused(clip(out.stderr.trim(), 200)));
-        }
-        if out.ok {
-            self.push(session_id, Entry::Assistant { text: out.output, provider: d.model.clone() });
-            self.push(session_id, Entry::TurnDone { cost_usd: 0.0, input_tokens: 0, output_tokens: 0, account: None });
-            Ok(TurnEnd::Done)
-        } else {
-            let why = if out.stderr.trim().is_empty() { out.output.trim().to_string() } else { out.stderr.trim().to_string() };
-            self.opencode_failed(session_id, &cfg, &why, None)
-        }
-    }
-
-    /// Sorts a failed opencode turn: a refusal, a usage limit (parks opencode until it resets), or an error.
-    fn opencode_failed(&self, session_id: &str, cfg: &Config, why: &str, retry_after_ms: Option<u64>) -> anyhow::Result<TurnEnd> {
-        if Self::looks_refused(why, cfg) {
-            return Ok(TurnEnd::Refused(clip(why.trim(), 200)));
-        }
-        if accounts::is_limit_text(why, &cfg.limit_patterns) || why.contains("free-limit") || retry_after_ms.is_some_and(|_| why.contains("429")) {
-            // Park opencode until its stated reset (or the cooldown) and let the turn move on.
-            let stated = retry_after_ms.map(|ms| now() + (ms / 1000) as i64).or_else(|| accounts::reset_time(why));
-            let until = stated.unwrap_or_else(|| now() + cfg.failover.cooldown_minutes as i64 * 60);
-            self.park_opencode(until, why, stated.is_none());
-            self.notice(session_id, "warn", format!("opencode hit its usage limit · not using it until it resets · {}", clip(why, 160)));
-            return Ok(TurnEnd::Unavailable(clip(why, 200)));
-        }
-        anyhow::bail!("opencode failed: {}", clip(why, 400))
     }
 
     // ---------- Codex CLI ----------
@@ -2308,6 +2286,7 @@ impl Engine {
             }
             match run {
                 CodexRun::Done => return Ok(TurnEnd::Done),
+                CodexRun::Escalate(reason) => return Ok(TurnEnd::Escalate(reason)),
                 CodexRun::Refused(w) => return Ok(TurnEnd::Refused(w)),
                 CodexRun::Unavailable(w) => return Ok(TurnEnd::Unavailable(w)),
                 CodexRun::Unsupported => anyhow::bail!("Codex couldn't be started"),
@@ -2407,12 +2386,17 @@ impl Engine {
         let cfg = self.cfg();
         let bin = proc_util::resolve_program(&cfg.codex.path)
             .ok_or_else(|| anyhow::anyhow!("Codex CLI not found. Install it or set its path under accounts › tools."))?;
-        let cwd = self.session(session_id)?.cwd;
-        // routee's MCP server with only the question tool, so Codex can ask the user.
+        let session = self.session(session_id)?;
+        let cwd = session.cwd;
+        let claude_task = session.side_of.is_none()
+            && self.session_trusted(session_id)
+            && self.claude_available(&cfg)
+            && peer_model(&cfg, "claude", None).is_some();
+        let escalation = self.escalation_enabled_for_run(session_id);
         let config = std::env::current_exe()
             .map(|exe| {
                 let port = *self.bridge_port.lock().unwrap();
-                codex::question_server_config(&exe.to_string_lossy(), port, &self.bridge_token, session_id, cfg.questions.timeout().as_secs())
+                codex::routee_server_config(&exe.to_string_lossy(), port, &self.bridge_token, session_id, cfg.questions.timeout().as_secs(), claude_task, escalation)
             })
             .unwrap_or_default();
         let mut app = match codex::App::start(&bin, acct.home.as_deref(), Some(&cwd), &config).await {
@@ -2526,6 +2510,7 @@ impl Engine {
         let mut limits: Option<Value> = None;
         let mut end: Option<(String, String, String)> = None;
         let mut failure = String::new();
+        let mut escalation = None;
         while let Some(msg) = app.next().await {
             match msg {
                 AppMsg::Response { id, result: Err(e) } if id == turn_req => {
@@ -2596,6 +2581,10 @@ impl Engine {
                     }
                 }
             }
+            if let Some(reason) = self.take_escalation(session_id) {
+                escalation = Some(reason);
+                break;
+            }
             if end.is_some() {
                 break;
             }
@@ -2604,6 +2593,9 @@ impl Engine {
         if usage != (0, 0) {
             self.with_state(|s| s.codex_accounts.entry(acct.id.clone()).or_default().record(usage.0 + usage.1, 0.0));
             self.emit(UiEvent::Accounts);
+        }
+        if let Some(reason) = escalation {
+            return Ok(AppEnd::Run(CodexRun::Escalate(reason)));
         }
         match end {
             Some((status, ..)) if status == "completed" => {
@@ -2875,6 +2867,7 @@ impl Engine {
 
             match self.run_claude(session_id, &account, decision, mode, resume.clone(), &text, cancelled).await? {
                 Outcome::Done | Outcome::Cancelled => return Ok(TurnEnd::Done),
+                Outcome::Escalate(reason) => return Ok(TurnEnd::Escalate(reason)),
                 Outcome::Refused(why) => return Ok(TurnEnd::Refused(why)),
                 Outcome::Error(e) => anyhow::bail!(e),
                 Outcome::SignedOut(msg) => {
@@ -2992,6 +2985,13 @@ impl Engine {
         // Modes without an approval prompt can't answer Claude's own question tool, so they get
         // routee's instead (see `claude::build_args`).
         routee["env"][mcp_server::ENV_QUESTIONS] = json!(if claude::asks_through_prompt_tool(mode) { "0" } else { "1" });
+        routee["env"][mcp_server::ENV_ESCALATE] = json!(if self.escalation_enabled_for_run(session_id) { "1" } else { "0" });
+        let session = self.session(session_id)?;
+        let codex_task = session.side_of.is_none()
+            && self.session_trusted(session_id)
+            && self.codex_available(cfg)
+            && peer_model(cfg, "codex", None).is_some();
+        routee["env"][mcp_server::ENV_CODEX_TASK] = json!(if codex_task { "1" } else { "0" });
         let mcp_cfg = mcp::claude_config(&cfg.mcp_servers, Some((mcp_server::SERVER_NAME.to_string(), routee)));
         let mcp_file = dir.join(format!("{session_id}.mcp.json"));
         std::fs::write(&mcp_file, serde_json::to_vec_pretty(&mcp_cfg)?)?;
@@ -3002,15 +3002,7 @@ impl Engine {
              design_overview.\n\n\
              HTML or SVG you write is shown to the user in a preview with no network, so keep each one self-contained: no CDN scripts, no linked CSS, JavaScript or images.\n\n",
         );
-        if cfg.opencode.enabled && cfg.opencode.allow_subagent {
-            sys.push_str(
-                "You are running inside routee, a harness that routes work between models.\n\
-                 For self-contained side work (doc comments, searching, boilerplate, tests, summaries) you may call the \
-                 mcp__routee__opencode_task tool. It runs a capable open-weight model in the same folder that cannot see \
-                 this conversation, so give it complete instructions. Check its output before relying on it.\n\n",
-            );
-        }
-        let cwd = self.session(session_id).map(|s| s.cwd).unwrap_or_default();
+        let cwd = session.cwd;
         let trusted = self.is_trusted(&cwd);
         sys.push_str(&memory::prompt_section(&cwd, trusted, trusted));
         sys.push('\n');
@@ -3224,12 +3216,18 @@ impl Engine {
                     }
                 }
             }
+            if let Some(reason) = self.take_escalation(session_id) {
+                if let Some(pid) = child.id() {
+                    proc_util::kill_tree(pid).await;
+                }
+                outcome = Some(Outcome::Escalate(reason));
+            }
             since_save += 1;
             if since_save >= 25 {
                 self.persist(session_id);
                 since_save = 0;
             }
-            if matches!(outcome, Some(Outcome::Limit(_))) {
+            if matches!(outcome, Some(Outcome::Limit(_) | Outcome::Escalate(_))) {
                 break;
             }
         }
@@ -3295,17 +3293,27 @@ impl Engine {
         report
     }
 
-    /// Syncs free opencode models with Zen's list and Codex models with Codex's own list, applies
-    /// the fixed Claude and Codex tiers, and has the judge rank every automatic entry. Pinned
+    pub async fn sync_claude_models(&self) -> Option<ranking::SyncReport> {
+        let cfg = self.cfg();
+        let bin = proc_util::resolve_program(&cfg.claude_path)?;
+        let account = cfg.accounts.iter().find(|a| a.enabled)?;
+        let models = claude::list_models(&bin, account.config_dir.as_deref()).await.ok()?;
+        let mut report = None;
+        self.update_cfg(|c| report = Some(ranking::sync_claude(&mut c.router.catalog, &models))).ok()?;
+        report
+    }
+
+    /// Syncs free Zen models with Zen's list and Claude and Codex models with their CLIs, applies
+    /// the fixed Claude and benchmark-backed OpenAI tiers, and has the judge rank other automatic entries. Pinned
     /// levels are never touched.
     pub async fn rank_models(&self) -> RankReport {
         let mut report = RankReport::default();
-        let codex_sync = self.sync_codex_models().await;
+        let (codex_sync, claude_sync) = tokio::join!(self.sync_codex_models(), self.sync_claude_models());
         let today = jiff::Zoned::now().date();
         let zen = match ranking::fetch_zen().await {
             Ok(z) => z,
             Err(e) => {
-                report.problems.push(format!("couldn't read opencode Zen's model list ({}), so no models were added or turned off", clip(&e.to_string(), 120)));
+                report.problems.push(format!("couldn't read Zen's model list ({}), so no models were added or turned off", clip(&e.to_string(), 120)));
                 vec![]
             }
         };
@@ -3322,7 +3330,7 @@ impl Engine {
                 return report;
             }
         };
-        if let Some(cs) = codex_sync {
+        for cs in [codex_sync, claude_sync].into_iter().flatten() {
             report.sync.added.extend(cs.added);
             report.sync.turned_off.extend(cs.turned_off);
             report.sync.back.extend(cs.back);
@@ -3359,7 +3367,7 @@ impl Engine {
                     // A model doesn't rank itself (audit 8.2): it sits out the batch it is in.
                     let ids: Vec<String> = batch.iter().map(|(e, _)| e.id.clone()).collect();
                     for model in &ranking::rank_judges(&chain, &ids) {
-                        let asked = self.ask_judge(&cfg, model, "Answer exactly as the instructions say.", &prompt, Duration::from_secs(180), 3000).await;
+                        let asked = self.ask_judge(model, "Answer exactly as the instructions say.", &prompt, Duration::from_secs(180)).await;
                         got = asked.map_err(|e| e.to_string()).and_then(|t| ranking::parse_ranks(&t));
                         if got.is_ok() {
                             break;
@@ -3446,11 +3454,10 @@ impl Engine {
         let read_only = !trusted || mode == "plan";
         match tool {
             "approve" => Ok(self.approve(session_id, args).await.to_string()),
+            mcp_server::ESCALATE_TOOL => self.request_escalation(session_id, &args),
             // A question isn't a permission: it is asked in every mode and folder.
             question::TOOL => self.ask_question(session_id, &args).await.map(|o| o.to_json().to_string()),
-            "opencode_task" if !trusted => Err("opencode subagents don't run in a folder the user hasn't trusted".into()),
-            "opencode_task" if read_only => Err("plan mode: opencode subagents can change files, so they don't run now".into()),
-            "opencode_task" => self.subagent(session_id, args).await,
+            mcp_server::CODEX_TASK | mcp_server::CLAUDE_TASK => self.peer_subagent(session_id, tool, &args).await,
             // Memory loads into every later session, so it is never changed from a folder the user
             // hasn't trusted (whose files could be steering the model) or while planning.
             t if t.starts_with(memory::TOOL_PREFIX) && memory::is_write(t) && read_only => {
@@ -3569,42 +3576,57 @@ impl Engine {
         reply
     }
 
-    async fn subagent(&self, session_id: &str, args: Value) -> Result<String, String> {
+    async fn peer_subagent(&self, session_id: &str, tool: &str, args: &Value) -> Result<String, String> {
+        let (parent, target) = if tool == mcp_server::CODEX_TASK { ("claude", "codex") } else { ("codex", "claude") };
+        let session = self.session(session_id).map_err(|e| e.to_string())?;
+        let provider = session.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Route { decision, .. } => Some(decision.provider.as_str()),
+            _ => None,
+        });
+        if session.side_of.is_some() || provider != Some(parent) {
+            return Err(format!("{tool} is available only during a {parent} main chat turn"));
+        }
+        let cancelled = self.running.lock().unwrap().get(session_id)
+            .filter(|run| run.trusted && !run.cancelled.load(Ordering::SeqCst))
+            .map(|run| run.cancelled.clone())
+            .ok_or("Delegation requires an active turn in a trusted folder")?;
+        if !self.is_trusted(&session.cwd) {
+            return Err("Delegation requires a trusted folder".into());
+        }
+        let prompt = args["prompt"].as_str().filter(|p| !p.trim().is_empty()).ok_or("prompt is required")?;
+        let requested = args.get("model").map(|m| m.as_str().ok_or("model must be a model ID")).transpose()?;
         let cfg = self.cfg();
-        if !cfg.opencode.enabled || !cfg.opencode.allow_subagent {
-            return Err("opencode subagents are switched off in routee".into());
+        let available = if target == "codex" { self.codex_available(&cfg) } else { self.claude_available(&cfg) };
+        if !available {
+            return Err(format!("No {target} CLI account is available"));
         }
-        let prompt = args.get("prompt").and_then(|p| p.as_str()).unwrap_or("").to_string();
-        if prompt.trim().is_empty() {
-            return Err("prompt is required".into());
-        }
-        let default_model = cfg
-            .router
-            .catalog
-            .iter()
-            .filter(|m| m.enabled && m.provider == "opencode")
-            .max_by_key(|m| (m.free, m.level))
-            .map(|m| m.id.clone())
-            .unwrap_or_else(|| "opencode/big-pickle".into());
-        let model = args.get("model").and_then(|m| m.as_str()).filter(|m| m.contains('/')).map(String::from).unwrap_or(default_model);
-        let effort = args.get("effort").and_then(|e| e.as_str()).and_then(Effort::parse).unwrap_or(Effort::High);
-        let cwd = self.session(session_id).map(|s| s.cwd).unwrap_or_default();
-        if !self.is_trusted(&cwd) {
-            return Err("opencode subagents don't run in a folder the user hasn't trusted".into());
-        }
+        let model = peer_model(&cfg, target, requested).ok_or_else(|| format!("Choose an enabled {target} model ID from routee's catalog"))?;
         let started = Instant::now();
-        let res = opencode::run(&cfg, &cwd, &model, Some(effort.as_str()), &prompt, None, None).await;
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-        match res {
-            Ok(o) => {
-                self.push(session_id, Entry::Subagent { model: model.clone(), prompt: clip(&prompt, 300), output: clip(&o.output, 4000), ok: o.ok, elapsed_ms });
-                if o.ok { Ok(o.output) } else { Err(format!("opencode failed: {}", clip(o.stderr.trim(), 400))) }
+        let run = self.ask_once_entry(
+            &cfg, model, "Complete the supplied side task using the context in the prompt. Return your answer to the parent agent.",
+            prompt, Duration::from_secs(mcp_server::PEER_TIMEOUT_SECS), false,
+        );
+        let stopped = async {
+            loop {
+                let active = self.running.lock().unwrap().get(session_id)
+                    .is_some_and(|run| Arc::ptr_eq(&run.cancelled, &cancelled) && !cancelled.load(Ordering::SeqCst));
+                if !active {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            Err(e) => {
-                self.push(session_id, Entry::Subagent { model, prompt: clip(&prompt, 300), output: e.to_string(), ok: false, elapsed_ms });
-                Err(e.to_string())
-            }
-        }
+        };
+        let result = tokio::select! {
+            biased;
+            _ = stopped => return Err("Delegation stopped with the parent turn".into()),
+            result = run => result.map_err(|e| e.to_string()),
+        };
+        let output = match &result { Ok(text) | Err(text) => text };
+        self.push(session_id, Entry::Subagent {
+            model: model.id.clone(), prompt: clip(prompt, 300), output: clip(output, 4000),
+            ok: result.is_ok(), elapsed_ms: started.elapsed().as_millis() as u64,
+        });
+        result
     }
 }
 
@@ -3660,6 +3682,31 @@ fn with_model(d: &Decision, m: &ModelEntry) -> Decision {
     d.provider = m.provider.clone();
     d.free = m.free;
     d
+}
+
+fn peer_model<'a>(cfg: &'a Config, provider: &str, requested: Option<&str>) -> Option<&'a ModelEntry> {
+    let enabled = cfg.router.catalog.iter().filter(|m| m.enabled && m.provider == provider);
+    match requested {
+        Some(id) => enabled.into_iter().find(|m| m.id == id),
+        None => enabled.min_by_key(|m| m.level),
+    }
+}
+
+#[cfg(test)]
+mod peer_model_tests {
+    use super::*;
+
+    #[test]
+    fn delegation_selects_enabled_models_from_the_target_provider() {
+        let mut cfg = Config::default();
+        assert_eq!(peer_model(&cfg, "codex", None).unwrap().id, "codex/default");
+        assert_eq!(peer_model(&cfg, "claude", Some("sonnet")).unwrap().id, "sonnet");
+        assert!(peer_model(&cfg, "codex", Some("sonnet")).is_none());
+        assert!(peer_model(&cfg, "claude", Some("unknown")).is_none());
+        cfg.router.catalog.iter_mut().find(|m| m.id == "sonnet").unwrap().enabled = false;
+        assert!(peer_model(&cfg, "claude", Some("sonnet")).is_none());
+        assert_eq!(peer_model(&cfg, "claude", None).unwrap().provider, "claude");
+    }
 }
 
 /// Arguments for a one-off Claude question with no tools and no saved session. With `stream`,
@@ -3899,59 +3946,6 @@ mod turn_mode_tests {
         assert_eq!(turn_mode(true, "auto".into()), "auto");
         assert_eq!(turn_mode(true, "manual".into()), "manual");
         assert_eq!(turn_mode(false, "auto".into()), "plan");
-    }
-}
-
-#[cfg(test)]
-mod handoff_tests {
-    use super::*;
-
-    /// A session where opencode did the first request, Claude the second, and the third is asked.
-    fn session() -> Session {
-        let mut s = Session::new("C:/p".into());
-        s.entries.push(Entry::User { text: "add the retry".into(), ts: 0 });
-        s.entries.push(Entry::Assistant { text: "Retry added.".into(), provider: "opencode/x".into() });
-        s.entries.push(Entry::TurnDone { cost_usd: 0.0, input_tokens: 0, output_tokens: 0, account: None });
-        s.seen.insert("opencode".into(), 3);
-        s.entries.push(Entry::User { text: "now the cache".into(), ts: 1 });
-        s.entries.push(Entry::ToolUse { id: "1".into(), name: "Edit".into(), input: json!({"file_path": "src/cache.rs"}), subagent: false });
-        s.entries.push(Entry::Assistant { text: "I chose an LRU instead of a TTL map.".into(), provider: "claude".into() });
-        s.entries.push(Entry::TurnDone { cost_usd: 0.0, input_tokens: 0, output_tokens: 0, account: None });
-        s.seen.insert("claude".into(), 8);
-        s.entries.push(Entry::User { text: "and the docs".into(), ts: 2 });
-        s
-    }
-
-    #[test]
-    fn a_continued_opencode_session_hears_only_what_others_did() {
-        let (h, continued) = Engine::opencode_handoff(&session(), true);
-        assert!(continued);
-        assert!(h.contains("since your last turn") && h.contains("src/cache.rs") && h.contains("LRU instead of a TTL map"), "{h}");
-        assert!(!h.contains("add the retry"), "its own earlier request is already in its session: {h}");
-    }
-
-    #[test]
-    fn a_continued_session_with_nothing_missed_hears_nothing() {
-        let mut s = session();
-        s.seen.insert("opencode".into(), 8);
-        assert_eq!(Engine::opencode_handoff(&s, true), (String::new(), true));
-    }
-
-    #[test]
-    fn a_new_session_gets_the_whole_handoff() {
-        let (h, continued) = Engine::opencode_handoff(&session(), false);
-        assert!(!continued);
-        assert!(h.contains("Handoff from earlier") && h.contains("add the retry") && h.contains("src/cache.rs"), "{h}");
-        assert!(!h.contains("and the docs"), "the current request is sent separately: {h}");
-    }
-
-    #[test]
-    fn a_session_whose_first_turn_failed_is_not_treated_as_continued() {
-        let mut s = session();
-        s.seen.remove("opencode");
-        let (h, continued) = Engine::opencode_handoff(&s, true);
-        assert!(!continued);
-        assert!(h.contains("add the retry"), "{h}");
     }
 }
 

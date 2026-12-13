@@ -17,7 +17,6 @@ pub fn resolve_program(name_or_path: &str) -> Option<PathBuf> {
     let candidates = [
         home.join(".local").join("bin").join(format!("{name_or_path}.exe")),
         home.join(".claude").join("local").join(format!("{name_or_path}.exe")),
-        home.join(".opencode").join("bin").join(format!("{name_or_path}.exe")),
         home.join("AppData").join("Roaming").join("npm").join(format!("{name_or_path}.cmd")),
         home.join(".bun").join("bin").join(format!("{name_or_path}.exe")),
     ];
@@ -26,6 +25,15 @@ pub fn resolve_program(name_or_path: &str) -> Option<PathBuf> {
 
 /// A command for `program` with no console window. Rust escapes arguments for `.cmd`
 /// shims itself and refuses ones it cannot escape safely, so prompts go via stdin or files.
+/// The first line-ish of a CLI's `--version`, or None when it isn't installed or doesn't answer.
+pub async fn version(path: &str) -> Option<String> {
+    let bin = resolve_program(path)?;
+    let mut cmd = command(&bin);
+    cmd.arg("--version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let o = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await.ok()?.ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
 pub fn command(program: &PathBuf) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
@@ -117,7 +125,7 @@ pub fn strip_ansi(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     /// Runs itself as a second process that starts a long `ping` through `cmd` (as npm's shims
-    /// start opencode) and exits without cleaning up, as the app does when it quits.
+    /// start a CLI) and exits without cleaning up, as the app does when it quits.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_child_does_not_outlive_the_process_that_started_it() {

@@ -690,7 +690,8 @@ impl Phone {
             return;
         }
         match &ev {
-            UiEvent::Sessions | UiEvent::Trust | UiEvent::PermissionResolved { .. } | UiEvent::QuestionResolved { .. } => self.push_lists_soon(),
+            UiEvent::Sessions | UiEvent::Trust | UiEvent::Config { .. }
+            | UiEvent::PermissionResolved { .. } | UiEvent::QuestionResolved { .. } => self.push_lists_soon(),
             UiEvent::Queue { session_id, .. } => self.push_queue(session_id),
             UiEvent::Accounts => self.push_usage(None),
             UiEvent::Busy { session_id, .. } => {

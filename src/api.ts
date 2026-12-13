@@ -32,7 +32,7 @@ export interface Decision {
   effort: Effort;
   model: string;
   alias: string;
-  /** "claude", "opencode", or an API provider id (anthropic, openrouter, …). */
+  /** "claude", "zen", "codex", or an API provider id (anthropic, openrouter, …). */
   provider: string;
   free: boolean;
   axes: Axes;
@@ -63,7 +63,7 @@ export interface Trace {
 export interface ModelEntry {
   id: string;
   alias: string;
-  /** "claude", "opencode", "codex", or an API provider id (anthropic, openrouter, …). */
+  /** "claude", "zen", "codex", or an API provider id (anthropic, openrouter, …). */
   provider: string;
   level: Level;
   free: boolean;
@@ -73,8 +73,9 @@ export interface ModelEntry {
   /** "you", "judge", "metadata", "family", "codex", or "" for a starting estimate. */
   level_by: string;
   level_note: string;
-  /** Left opencode Zen's free list, so routee turned it off. */
+  /** Left Zen's free list, so routee turned it off. */
   unlisted: boolean;
+  claude_listed?: boolean;
   /** The effort levels this model offers (empty: not known, a guess by provider is used). */
   efforts: string[];
 }
@@ -202,7 +203,6 @@ export interface McpServer {
 
 export interface Config {
   claude_path: string;
-  opencode_path: string;
   codex: { enabled: boolean; path: string; accounts: CodexAccount[] };
   default_cwd: string | null;
   theme: string;
@@ -211,7 +211,7 @@ export interface Config {
     auto_switch: boolean;
     switch_early_pct: number;
     carry_context: boolean;
-    opencode_fallback: boolean;
+    model_fallback: boolean;
     order: string;
     cooldown_minutes: number;
     retry_limit_attempts: number;
@@ -226,24 +226,18 @@ export interface Config {
     prefer_free: boolean;
     learn_from_overrides: boolean;
     ask_when_unclear: boolean;
+    two_phase: boolean;
+    mid_turn_escalation: boolean;
     unclear_threshold: number;
     catalog: ModelEntry[];
     rank_every_hours: number;
     catalog_rev: number;
   };
-  opencode: {
-    enabled: boolean;
-    free_for_trivial: boolean;
-    allow_subagent: boolean;
-    api_key: string | null;
-    paid_fallback: boolean;
-    use_variants: boolean;
-  };
   mcp_servers: McpServer[];
   skills: { disabled: string[]; autoload: string[] };
   compact: { enabled: boolean; threshold_tokens: number };
   optimize: { enabled: boolean; compress_prompts: boolean; terse_replies: boolean };
-  safety: { fallback_on_refusal: boolean; allow_opencode_downgrade: boolean; refusal_patterns: string[]; max_turn_usd: number; max_day_usd: number };
+  safety: { fallback_on_refusal: boolean; allow_zen_downgrade: boolean; refusal_patterns: string[]; max_turn_usd: number; max_day_usd: number };
   limit_patterns: string[];
   providers: ApiProvider[];
   agent: { max_steps: number; bash_timeout_secs: number; max_tool_output: number; context_window: number };
@@ -360,8 +354,6 @@ export interface Theme {
 export interface ToolStatus {
   claude_path: string | null;
   claude_version: string | null;
-  opencode_path: string | null;
-  opencode_version: string | null;
   codex_path: string | null;
   codex_version: string | null;
   routee_home: string;
@@ -493,7 +485,6 @@ export const api = {
   savePastedImage: (bytes: Uint8Array, ext: string) => invoke<string>("save_pasted_image", bytes, { headers: { ext } }),
   readImageFile: async (path: string) => new Uint8Array(await invoke<ArrayBuffer>("read_image_file", { path })),
   saveJudgePrompt: (text: string) => invoke<void>("save_judge_prompt", { text }),
-  opencodeModels: () => invoke<string[]>("opencode_models"),
 
   listAccounts: () => invoke<AccountView[]>("list_accounts"),
   outputLog: () => invoke<Record<string, Record<string, number>>>("output_log"),

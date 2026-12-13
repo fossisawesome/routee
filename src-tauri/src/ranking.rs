@@ -1,8 +1,8 @@
 //! Keeps the catalog's capability levels current.
 //!
 //! - Claude models have a fixed scheme: Opus is frontier, Sonnet strong, Haiku mid, whatever the
-//!   version. Codex's default model is frontier.
-//! - Free opencode models change often, so routee reads opencode Zen's public model list, adds new
+//!   version. OpenAI models use published coding benchmarks.
+//! - Free Zen models change often, so routee reads OpenCode Zen's public model list, adds new
 //!   free chat models, turns off ones that left the list, and asks the router's judge model to rank
 //!   every automatic entry from that metadata and routee's own results with it.
 //! - When the judge can't run, a cautious estimate from the metadata stands in, labelled as such.
@@ -136,13 +136,99 @@ fn model_name(e: &ModelEntry) -> &str {
 
 /// Entries whose level comes from ranking (the judge or the metadata fallback).
 pub fn is_ranked(e: &ModelEntry) -> bool {
-    // Codex's default model (`codex/default`, or the listed model Codex marks as its default) is
-    // its flagship: a fixed tier, like Claude's. A Claude family the table doesn't know yet is
-    // left out too: the judge must not rank a model whose tier routee hasn't been told.
     !e.pinned
+        && !(e.provider == "claude" && e.id == "default" && e.claude_listed)
         && claude_level(&e.id).is_none()
         && !is_unknown_claude(&e.id)
-        && !(e.provider == "codex" && (e.id == "codex/default" || e.level_by == "codex"))
+        && !is_openai_model(e)
+}
+
+fn is_openai_model(e: &ModelEntry) -> bool {
+    let id = e.id.to_ascii_lowercase();
+    let name = id.rsplit('/').next().unwrap_or(&id);
+    matches!(e.provider.as_str(), "codex" | "openai")
+        || id.split('/').rev().nth(1) == Some("openai")
+        || ["gpt-", "chatgpt-", "codex-"].iter().any(|prefix| name.starts_with(prefix))
+        || matches!(name.split('-').next(), Some("o1" | "o3" | "o4"))
+}
+
+/// Published scores in tenths of a percent. Each benchmark version has its own tier cutoffs.
+fn openai_benchmark(id: &str) -> Option<(Level, String)> {
+    let id = id.to_ascii_lowercase();
+    let name = id.rsplit('/').next()?;
+    let name = name.get(..name.len().saturating_sub(11)).filter(|base| {
+        name.strip_prefix(*base).and_then(|suffix| suffix.strip_prefix('-'))
+            .is_some_and(|date| date.parse::<jiff::civil::Date>().is_ok())
+    }).unwrap_or(name);
+    let (benchmark, source, score, frontier, strong, mid) = match name {
+        // Terminal-Bench 4.1, max effort, from the model pages at https://artificialanalysis.ai/models
+        "gpt-6.3-astra" => ("Terminal-Bench 4.1", "Artificial Analysis", 636, 630, 550, 400),
+        "gpt-6.2-astra" => ("Terminal-Bench 4.1", "Artificial Analysis", 646, 630, 550, 400),
+        "gpt-6.2-sol" => ("Terminal-Bench 4.1", "Artificial Analysis", 601, 630, 550, 400),
+        "gpt-6-astra" => ("Terminal-Bench 4.1", "Artificial Analysis", 591, 630, 550, 400),
+        "gpt-6.1-sol" | "gpt-6.1-terra" => ("Terminal-Bench 4.1", "Artificial Analysis", 566, 630, 550, 400),
+        "gpt-6-sol" => ("Terminal-Bench 4.1", "Artificial Analysis", 434, 630, 550, 400),
+        "gpt-6-luna" => ("Terminal-Bench 4.1", "Artificial Analysis", 126, 630, 550, 400),
+        // https://openai.com/index/gpt-5-6/
+        "gpt-5.6-sol-ultra" => ("Terminal-Bench 2.1", "OpenAI", 919, 900, 850, 750),
+        "gpt-5.6-sol" => ("Terminal-Bench 2.1", "OpenAI", 888, 900, 850, 750),
+        "gpt-5.6-terra" => ("Terminal-Bench 2.1", "OpenAI", 874, 900, 850, 750),
+        "gpt-5.5" => ("Terminal-Bench 2.1", "OpenAI", 856, 900, 850, 750),
+        "gpt-5.6-luna" => ("Terminal-Bench 2.1", "OpenAI", 847, 900, 850, 750),
+        // https://openai.com/index/introducing-gpt-5-4/
+        "gpt-5.4" => ("Terminal-Bench 2.0", "OpenAI", 751, 820, 700, 550),
+        // https://openai.com/index/introducing-gpt-5-3-codex/
+        "gpt-5.3-codex" => ("Terminal-Bench 2.0", "OpenAI", 773, 820, 700, 550),
+        "gpt-5.2-codex" => ("Terminal-Bench 2.0", "OpenAI", 640, 820, 700, 550),
+        "gpt-5.2" => ("Terminal-Bench 2.0", "OpenAI", 622, 820, 700, 550),
+        // https://openai.com/index/gpt-5-1-codex-max/
+        "gpt-5.1-codex-max" => ("Terminal-Bench 2.0", "OpenAI", 581, 820, 700, 550),
+        "gpt-5.1-codex" => ("Terminal-Bench 2.0", "OpenAI", 528, 820, 700, 550),
+        // https://openai.com/index/introducing-gpt-5-3-codex-spark/
+        "gpt-5.3-codex-spark" => ("Terminal-Bench 2.0", "OpenAI", 584, 820, 700, 550),
+        // https://openai.com/index/introducing-gpt-5-4-mini-and-nano/
+        "gpt-5.4-mini" => ("Terminal-Bench 2.0", "OpenAI", 600, 820, 700, 550),
+        "gpt-5.4-nano" => ("Terminal-Bench 2.0", "OpenAI", 463, 820, 700, 550),
+        "gpt-5-mini" => ("Terminal-Bench 2.0", "OpenAI", 382, 820, 700, 550),
+        // https://openai.com/index/introducing-gpt-5-for-developers/
+        "gpt-5" => ("SWE-bench Verified", "OpenAI", 749, 800, 650, 500),
+        "o3" => ("SWE-bench Verified", "OpenAI", 691, 800, 650, 500),
+        "o4-mini" => ("SWE-bench Verified", "OpenAI", 681, 800, 650, 500),
+        "gpt-5-nano" => ("SWE-bench Verified", "OpenAI", 547, 800, 650, 500),
+        "gpt-4.1" => ("SWE-bench Verified", "OpenAI", 546, 800, 650, 500),
+        "gpt-4.1-mini" => ("SWE-bench Verified", "OpenAI", 236, 800, 650, 500),
+        // https://openai.com/index/introducing-upgrades-to-codex/
+        "gpt-5-codex" => ("SWE-bench Verified (500 tasks)", "OpenAI", 745, 800, 650, 500),
+        // https://openai.com/index/introducing-gpt-5-1-for-developers/
+        "gpt-5.1" => ("SWE-bench Verified", "OpenAI", 763, 800, 650, 500),
+        _ => return None,
+    };
+    let level = if score >= frontier {
+        Level::Frontier
+    } else if score >= strong {
+        Level::Strong
+    } else if score >= mid {
+        Level::Mid
+    } else {
+        Level::Light
+    };
+    Some((level, format!("{benchmark}: {}.{}% ({source})", score / 10, score % 10)))
+}
+
+pub fn apply_openai_ranks(catalog: &mut [ModelEntry]) {
+    for e in catalog.iter_mut().filter(|e| !e.pinned && is_openai_model(e)) {
+        if e.id == "codex/default" {
+            continue;
+        }
+        let (level, source, note) = match openai_benchmark(&e.id) {
+            Some((level, note)) => (level, "benchmark", note),
+            None => (Level::Light, "unbenchmarked", "No coding benchmark in routee's catalog. Uses the light fallback unless pinned.".into()),
+        };
+        e.level = level;
+        e.level_by = source.into();
+        e.level_note = note;
+        e.pending_level = None;
+    }
 }
 
 /// A Claude model whose family (opus, sonnet, haiku) isn't in the table, such as a new family name.
@@ -179,31 +265,97 @@ pub fn unknown_claude_ids(catalog: &[ModelEntry]) -> Vec<String> {
     catalog.iter().filter(|m| is_unknown_claude(&m.id)).map(|m| m.id.clone()).collect()
 }
 
-/// A starting level for a listed Codex model that isn't Codex's default, until the judge ranks it.
-fn codex_estimate(id: &str) -> (Level, String) {
-    let id = id.to_ascii_lowercase();
-    if ["mini", "nano", "lite", "spark", "small"].iter().any(|w| id.contains(w)) {
-        (Level::Mid, "name marks a smaller, faster Codex model".into())
-    } else {
-        (Level::Strong, "a Codex model; the judge ranks it".into())
-    }
-}
-
 /// The override name for a listed Codex model: its own id (`/gpt-x-codex`), or `codex-<id>` when
 /// that's taken or means something else.
-fn codex_alias(id: &str, taken: &[String]) -> String {
+fn available_alias(id: &str, taken: &[String], provider: &str) -> String {
     let base = id.to_ascii_lowercase();
     let free = |a: &str| !RESERVED.contains(&a) && !taken.iter().any(|t| t.eq_ignore_ascii_case(a));
-    [base.clone(), format!("codex-{base}")]
+    [base.clone(), format!("{provider}-{base}")]
         .into_iter()
-        .chain((2..).map(|i| format!("codex-{base}{i}")))
+        .chain((2..).map(|i| format!("{provider}-{base}{i}")))
         .find(|a| free(a))
         .unwrap()
 }
 
+/// Refreshes the Claude picker entries while leaving custom, unadvertised IDs usable.
+pub fn sync_claude(catalog: &mut Vec<ModelEntry>, models: &[crate::claude::ClaudeModel]) -> SyncReport {
+    let mut report = SyncReport::default();
+    if models.is_empty() {
+        return report;
+    }
+    for entry in catalog.iter_mut().filter(|e| e.provider == "claude") {
+        // Older catalogs shipped these three aliases before discovery was available.
+        if (entry.claude_listed || matches!(entry.id.as_str(), "opus" | "sonnet" | "haiku"))
+            && entry.enabled && !models.iter().any(|m| m.value == entry.id)
+        {
+            entry.enabled = false;
+            entry.unlisted = true;
+            report.turned_off.push(entry.alias.clone());
+        }
+    }
+    for model in models {
+        let index = match catalog.iter().position(|e| e.id == model.value) {
+            Some(i) if catalog[i].provider == "claude" => i,
+            Some(_) => continue,
+            None => {
+                let taken: Vec<_> = catalog.iter().map(|e| e.alias.clone()).collect();
+                let name = model.value.trim_end_matches("[1m]");
+                let alias = available_alias(name, &taken, "claude");
+                report.added.push(alias.clone());
+                catalog.push(ModelEntry { id: model.value.clone(), alias, provider: "claude".into(),
+                    level: Level::Strong, ..Default::default() });
+                catalog.len() - 1
+            }
+        };
+        let entry = &mut catalog[index];
+        entry.claude_listed = true;
+        entry.efforts.clone_from(&model.supported_effort_levels);
+        if entry.unlisted {
+            entry.unlisted = false;
+            entry.enabled = true;
+            report.back.push(entry.alias.clone());
+        }
+        apply_fixed(std::slice::from_mut(entry));
+        if !entry.pinned && entry.id == "default" {
+            entry.level = model.resolved_model.as_deref().and_then(claude_level).unwrap_or(Level::Strong);
+            entry.level_by = "family".into();
+            entry.level_note = "Claude Code's default model".into();
+        }
+    }
+    report
+}
+
+#[cfg(test)]
+#[test]
+fn claude_sync_preserves_settings_and_tracks_picker_changes() {
+    let model = |value: &str| crate::claude::ClaudeModel {
+        value: value.into(), resolved_model: None, supported_effort_levels: vec!["high".into()],
+    };
+    let mut catalog = crate::router::default_catalog();
+    let opus = catalog.iter_mut().find(|e| e.id == "opus").unwrap();
+    opus.enabled = false;
+    opus.alias = "my-opus".into();
+    opus.level = Level::Mid;
+    opus.pinned = true;
+    catalog.push(ModelEntry { id: "custom".into(), provider: "claude".into(), ..Default::default() });
+    let first = sync_claude(&mut catalog, &[model("opus"), model("claude-new[1m]")]);
+    assert_eq!(first.added, ["claude-new"]);
+    assert_eq!(first.turned_off, ["sonnet", "haiku"]);
+    let opus = catalog.iter().find(|e| e.id == "opus").unwrap();
+    assert_eq!((opus.enabled, opus.alias.as_str(), opus.level), (false, "my-opus", Level::Mid));
+    assert!(catalog.iter().find(|e| e.id == "custom").unwrap().enabled);
+    let second = sync_claude(&mut catalog, &[model("opus"), model("sonnet")]);
+    assert_eq!(second.turned_off, ["claude-new"]);
+    assert_eq!(second.back, ["sonnet"]);
+    let third = sync_claude(&mut catalog, &[model("sonnet"), model("claude-new[1m]")]);
+    assert_eq!(third.back, ["claude-new"]);
+    let fourth = sync_claude(&mut catalog, &[model("opus"), model("sonnet"), model("claude-new[1m]")]);
+    assert!(fourth.back.is_empty());
+    assert!(!catalog.iter().find(|e| e.id == "opus").unwrap().enabled);
+}
+
 /// Brings the Codex part of the catalog in line with the models Codex lists (never called with an
-/// empty list). Codex's default model is frontier and fixed; the others start from a name estimate
-/// and are ranked like any model. Models that leave the list are turned off, and `codex/default`
+/// empty list). Listed models use their benchmark tier. Models that leave the list are turned off, and `codex/default`
 /// steps aside once the real models are there. New entries go where `codex/default` sits, so
 /// Codex keeps its place in the catalog order.
 pub fn sync_codex(catalog: &mut Vec<ModelEntry>, models: &[crate::codex::CodexModel]) -> SyncReport {
@@ -230,30 +382,12 @@ pub fn sync_codex(catalog: &mut Vec<ModelEntry>, models: &[crate::codex::CodexMo
         let id = format!("codex/{}", m.id);
         if let Some(e) = catalog.iter_mut().find(|e| e.id == id) {
             e.efforts = m.efforts.clone();
-            if !e.pinned {
-                if m.is_default {
-                    e.level = Level::Frontier;
-                    e.level_by = "codex".into();
-                    e.level_note = "Codex's default model is its flagship".into();
-                } else if e.level_by == "codex" {
-                    // No longer the default: ranking takes it from here.
-                    let (_, note) = codex_estimate(&m.id);
-                    e.level_by = "metadata".into();
-                    e.level_note = note;
-                }
-            }
             continue;
         }
         let taken: Vec<String> = catalog.iter().map(|e| e.alias.clone()).collect();
-        let alias = codex_alias(&m.id, &taken);
-        let (level, level_by, level_note) = if m.is_default {
-            (Level::Frontier, "codex".to_string(), "Codex's default model is its flagship".to_string())
-        } else {
-            let (l, note) = codex_estimate(&m.id);
-            (l, "metadata".to_string(), note)
-        };
+        let alias = available_alias(&m.id, &taken, "codex");
         r.added.push(alias.clone());
-        let entry = ModelEntry { id, alias, provider: "codex".into(), level, free: false, enabled: true, level_by, level_note, efforts: m.efforts.clone(), ..Default::default() };
+        let entry = ModelEntry { id, alias, provider: "codex".into(), enabled: true, efforts: m.efforts.clone(), ..Default::default() };
         at = at.min(catalog.len());
         catalog.insert(at, entry);
         at += 1;
@@ -268,6 +402,7 @@ pub fn sync_codex(catalog: &mut Vec<ModelEntry>, models: &[crate::codex::CodexMo
             }
         }
     }
+    apply_openai_ranks(catalog);
     r
 }
 
@@ -341,14 +476,14 @@ pub struct SyncReport {
     pub judge_replaced: Option<(String, String)>,
 }
 
-/// Brings the opencode part of the catalog in line with Zen's list. Never called with an empty list.
+/// Brings the Zen part of the catalog in line with Zen's list. Never called with an empty list.
 pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model: &mut String, today: jiff::civil::Date) -> SyncReport {
     let mut r = SyncReport::default();
     let free: Vec<&ZenModel> = zen.iter().filter(|m| m.is_free_chat()).collect();
     let is_free_listed = |name: &str| free.iter().any(|m| m.id == name);
 
     // Free models that left the list are turned off; ones that came back are turned on again.
-    for e in catalog.iter_mut().filter(|e| e.provider == "opencode" && e.free) {
+    for e in catalog.iter_mut().filter(|e| e.provider == "zen" && e.free) {
         let listed = is_free_listed(model_name(e));
         if !listed && !e.unlisted {
             e.unlisted = true;
@@ -363,8 +498,8 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
         }
     }
 
-    // Each opencode model's effort levels come from Zen's metadata.
-    for e in catalog.iter_mut().filter(|e| e.provider == "opencode") {
+    // Each Zen model's effort levels come from Zen's metadata.
+    for e in catalog.iter_mut().filter(|e| e.provider == "zen") {
         if let Some(z) = zen.iter().find(|z| z.id == model_name(e)) {
             e.efforts = z.efforts.clone();
         }
@@ -372,7 +507,7 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
 
     // New free models join, enabled, with a metadata estimate until the judge ranks them.
     for m in &free {
-        let id = format!("opencode/{}", m.id);
+        let id = format!("zen/{}", m.id);
         if catalog.iter().any(|e| e.id == id) {
             continue;
         }
@@ -383,7 +518,7 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
         catalog.push(ModelEntry {
             id,
             alias,
-            provider: "opencode".into(),
+            provider: "zen".into(),
             level,
             free: true,
             enabled: true,
@@ -395,12 +530,12 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
     }
 
     // If the judge model itself is gone, hand the job to the best free model left.
-    if let Some(name) = judge_model.strip_prefix("opencode/") {
+    if let Some(name) = judge_model.strip_prefix("zen/") {
         if !zen.iter().any(|m| m.id == name) {
             let newest = |e: &ModelEntry| zen.iter().find(|m| m.id == model_name(e)).map(|m| m.release_date.clone()).unwrap_or_default();
             let best = catalog
                 .iter()
-                .filter(|e| e.provider == "opencode" && e.free && e.enabled)
+                .filter(|e| e.provider == "zen" && e.free && e.enabled)
                 .max_by(|a, b| a.level.cmp(&b.level).then_with(|| newest(a).cmp(&newest(b))));
             if let Some(b) = best {
                 r.judge_replaced = Some((judge_model.clone(), b.id.clone()));
@@ -632,13 +767,13 @@ mod tests {
     }
 
     fn ranked_entry(id: &str, level: Level, level_by: &str) -> ModelEntry {
-        ModelEntry { id: id.into(), alias: id.into(), provider: "opencode".into(), level, level_by: level_by.into(), ..ModelEntry::default() }
+        ModelEntry { id: id.into(), alias: id.into(), provider: "zen".into(), level, level_by: level_by.into(), ..ModelEntry::default() }
     }
 
     #[test]
     fn a_changed_ranking_needs_a_second_vote_before_it_moves_a_model() {
-        let mut cat = vec![ranked_entry("opencode/a", Level::Mid, "judge")];
-        let up = vec![("opencode/a".to_string(), Level::Strong, "better".to_string())];
+        let mut cat = vec![ranked_entry("zen/a", Level::Mid, "judge")];
+        let up = vec![("zen/a".to_string(), Level::Strong, "better".to_string())];
         assert_eq!(apply_ranks_steady(&mut cat, &up, "2026-12-12"), 0, "one vote only waits");
         assert_eq!((cat[0].level, cat[0].pending_level), (Level::Mid, Some(Level::Strong)));
         assert_eq!(apply_ranks_steady(&mut cat, &up, "2026-12-13"), 1, "the second agreeing vote moves it");
@@ -649,30 +784,30 @@ mod tests {
 
     #[test]
     fn a_vote_that_flips_back_clears_the_wait() {
-        let mut cat = vec![ranked_entry("opencode/a", Level::Mid, "judge")];
-        apply_ranks_steady(&mut cat, &[("opencode/a".into(), Level::Strong, "x".into())], "d1");
-        apply_ranks_steady(&mut cat, &[("opencode/a".into(), Level::Mid, "x".into())], "d2");
+        let mut cat = vec![ranked_entry("zen/a", Level::Mid, "judge")];
+        apply_ranks_steady(&mut cat, &[("zen/a".into(), Level::Strong, "x".into())], "d1");
+        apply_ranks_steady(&mut cat, &[("zen/a".into(), Level::Mid, "x".into())], "d2");
         assert_eq!((cat[0].level, cat[0].pending_level), (Level::Mid, None), "a disagreeing day ends the streak");
         // Two different votes in a row don't add up either.
-        apply_ranks_steady(&mut cat, &[("opencode/a".into(), Level::Strong, "x".into())], "d3");
-        apply_ranks_steady(&mut cat, &[("opencode/a".into(), Level::Light, "x".into())], "d4");
+        apply_ranks_steady(&mut cat, &[("zen/a".into(), Level::Strong, "x".into())], "d3");
+        apply_ranks_steady(&mut cat, &[("zen/a".into(), Level::Light, "x".into())], "d4");
         assert_eq!((cat[0].level, cat[0].pending_level), (Level::Mid, Some(Level::Light)));
     }
 
     #[test]
     fn an_estimate_gives_way_to_the_first_judge_ranking_at_once() {
-        let mut cat = vec![ranked_entry("opencode/a", Level::Mid, "metadata")];
-        assert_eq!(apply_ranks_steady(&mut cat, &[("opencode/a".into(), Level::Strong, "x".into())], "d"), 1);
+        let mut cat = vec![ranked_entry("zen/a", Level::Mid, "metadata")];
+        assert_eq!(apply_ranks_steady(&mut cat, &[("zen/a".into(), Level::Strong, "x".into())], "d"), 1);
         assert_eq!((cat[0].level, cat[0].level_by.as_str()), (Level::Strong, "judge"));
     }
 
     #[test]
     fn rank_history_keeps_the_last_ten() {
-        let mut cat = vec![ranked_entry("opencode/a", Level::Mid, "metadata")];
+        let mut cat = vec![ranked_entry("zen/a", Level::Mid, "metadata")];
         for i in 0..14 {
             let to = if i % 2 == 0 { Level::Strong } else { Level::Mid };
             cat[0].level_by = "metadata".into();
-            apply_ranks_steady(&mut cat, &[("opencode/a".into(), to, format!("n{i}"))], "d");
+            apply_ranks_steady(&mut cat, &[("zen/a".into(), to, format!("n{i}"))], "d");
         }
         assert_eq!(cat[0].rank_history.len(), 10);
         assert!(cat[0].rank_history.last().unwrap().contains("n13"));
@@ -680,20 +815,20 @@ mod tests {
 
     #[test]
     fn a_model_does_not_rank_itself() {
-        let chain = vec!["opencode/a".to_string(), "haiku".to_string()];
-        assert_eq!(rank_judges(&chain, &["opencode/a".to_string(), "opencode/b".to_string()]), vec!["haiku".to_string()]);
-        assert_eq!(rank_judges(&chain, &["opencode/b".to_string()]), chain);
-        assert_eq!(rank_judges(&["opencode/a".to_string()], &["opencode/a".to_string()]), vec!["opencode/a".to_string()], "the only judge still runs");
+        let chain = vec!["zen/a".to_string(), "haiku".to_string()];
+        assert_eq!(rank_judges(&chain, &["zen/a".to_string(), "zen/b".to_string()]), vec!["haiku".to_string()]);
+        assert_eq!(rank_judges(&chain, &["zen/b".to_string()]), chain);
+        assert_eq!(rank_judges(&["zen/a".to_string()], &["zen/a".to_string()]), vec!["zen/a".to_string()], "the only judge still runs");
     }
 
     #[test]
     fn context_windows_come_from_the_provider_metadata() {
         let z = zen();
         let first = z.first().expect("test data has models");
-        let mut cat = vec![ranked_entry(&format!("opencode/{}", first.id), Level::Mid, "")];
+        let mut cat = vec![ranked_entry(&format!("zen/{}", first.id), Level::Mid, "")];
         apply_context(&mut cat, &z);
         assert_eq!(cat[0].context_tokens, first.context);
-        let mut other = vec![ranked_entry("opencode/not-listed", Level::Mid, "")];
+        let mut other = vec![ranked_entry("zen/not-listed", Level::Mid, "")];
         other[0].context_tokens = 5;
         apply_context(&mut other, &z);
         assert_eq!(other[0].context_tokens, 5, "an unlisted model keeps what it had");
@@ -701,11 +836,11 @@ mod tests {
 
     #[test]
     fn judge_calls_do_not_count_as_coding_results_in_the_ranking_prompt() {
-        let e = ranked_entry("opencode/a", Level::Mid, "");
+        let e = ranked_entry("zen/a", Level::Mid, "");
         let mut stats = BTreeMap::new();
-        stats.insert("opencode/a".to_string(), ModelStats { judge_calls: 9, ..ModelStats::default() });
+        stats.insert("zen/a".to_string(), ModelStats { judge_calls: 9, ..ModelStats::default() });
         assert!(!rank_prompt(&[(&e, None)], &stats).contains("turns_done"));
-        stats.insert("opencode/a".to_string(), ModelStats { failed: 1, judge_calls: 9, ..ModelStats::default() });
+        stats.insert("zen/a".to_string(), ModelStats { failed: 1, judge_calls: 9, ..ModelStats::default() });
         assert!(rank_prompt(&[(&e, None)], &stats).contains("turns_done"));
     }
 
@@ -734,34 +869,60 @@ mod tests {
         use crate::codex::CodexModel;
         let mut cat = default_catalog();
         let models = vec![
-            CodexModel { id: "gpt-x-mini".into(), name: "mini".into(), is_default: false, efforts: vec![] },
+            CodexModel { id: "gpt-5.4-mini".into(), name: "mini".into(), is_default: false, efforts: vec![] },
             CodexModel { id: "gpt-x-codex".into(), name: "codex".into(), is_default: true, efforts: vec!["low".into(), "high".into()] },
         ];
         let r = sync_codex(&mut cat, &models);
-        assert_eq!(r.added, vec!["gpt-x-codex", "gpt-x-mini"]);
+        assert_eq!(r.added, vec!["gpt-x-codex", "gpt-5.4-mini"]);
         assert_eq!(cat[0].id, "codex/gpt-x-codex", "the default leads, where codex/default was");
-        assert_eq!((cat[0].level, cat[0].level_by.as_str()), (Level::Frontier, "codex"));
-        assert!(!is_ranked(&cat[0]), "the flagship tier is fixed");
+        assert_eq!((cat[0].level, cat[0].level_by.as_str()), (Level::Light, "unbenchmarked"));
+        assert!(!is_ranked(&cat[0]));
         assert_eq!(cat[1].level, Level::Mid);
-        assert!(is_ranked(&cat[1]));
+        assert_eq!(cat[1].level_by, "benchmark");
+        assert!(!is_ranked(&cat[1]));
         let d = cat.iter().find(|e| e.id == "codex/default").unwrap();
         assert!(!d.enabled && d.unlisted);
         assert_eq!(r.turned_off, vec!["codex"]);
 
-        // A model that leaves the list is turned off; the default moving hands the old one to ranking.
-        let r = sync_codex(&mut cat, &[CodexModel { id: "gpt-x-mini".into(), name: "mini".into(), is_default: true, efforts: vec!["low".into(), "high".into()] }]);
+        // A model that leaves the list is turned off. Becoming the default preserves the benchmark tier.
+        let r = sync_codex(&mut cat, &[CodexModel { id: "gpt-5.4-mini".into(), name: "mini".into(), is_default: true, efforts: vec!["low".into(), "high".into()] }]);
         assert_eq!(r.turned_off, vec!["gpt-x-codex"]);
-        let mini = cat.iter().find(|e| e.id == "codex/gpt-x-mini").unwrap();
-        assert_eq!(mini.level, Level::Frontier);
+        let mini = cat.iter().find(|e| e.id == "codex/gpt-5.4-mini").unwrap();
+        assert_eq!(mini.level, Level::Mid);
         let old = cat.iter().find(|e| e.id == "codex/gpt-x-codex").unwrap();
         assert!(!old.enabled);
     }
 
     #[test]
+    fn openai_benchmarks_replace_estimates_and_respect_pins() {
+        let mut cat = vec![
+            ranked_entry("openrouter/openai/gpt-6.3-astra-2026-12-11", Level::Mid, "judge"),
+            ranked_entry("openai/gpt-6-luna", Level::Frontier, "judge"),
+            ranked_entry("codex/gpt-5.4-mini", Level::Frontier, "codex"),
+            ranked_entry("openai/gpt-unpublished", Level::Frontier, "judge"),
+            ranked_entry("zen/big-pickle", Level::Strong, "judge"),
+        ];
+        cat[0].pending_level = Some(Level::Light);
+        cat[2].pinned = true;
+        apply_openai_ranks(&mut cat);
+        assert_eq!((cat[0].level, cat[0].level_by.as_str()), (Level::Frontier, "benchmark"));
+        assert_eq!(cat[0].level_note, "Terminal-Bench 4.1: 63.6% (Artificial Analysis)");
+        assert_eq!(cat[0].pending_level, None);
+        assert_eq!(cat[1].level, Level::Light);
+        assert_eq!(cat[2].level, Level::Frontier);
+        assert_eq!((cat[3].level, cat[3].level_by.as_str()), (Level::Light, "unbenchmarked"));
+        assert!(cat[..4].iter().all(|e| !is_ranked(e)));
+        assert!(is_ranked(&cat[4]));
+        cat[2].pinned = false;
+        apply_openai_ranks(&mut cat);
+        assert_eq!((cat[2].level, cat[2].level_by.as_str()), (Level::Mid, "benchmark"));
+    }
+
+    #[test]
     fn codex_aliases_avoid_reserved_and_taken_names() {
-        assert_eq!(codex_alias("GPT-Y", &[]), "gpt-y");
-        assert_eq!(codex_alias("max", &[]), "codex-max");
-        assert_eq!(codex_alias("gpt-y", &["gpt-y".into()]), "codex-gpt-y");
+        assert_eq!(available_alias("GPT-Y", &[], "codex"), "gpt-y");
+        assert_eq!(available_alias("max", &[], "codex"), "codex-max");
+        assert_eq!(available_alias("gpt-y", &["gpt-y".into()], "codex"), "codex-gpt-y");
     }
 
     #[test]
@@ -783,19 +944,19 @@ mod tests {
         assert_eq!(claude_level("opus"), Some(Level::Frontier));
         assert_eq!(claude_level("anthropic/claude-sonnet-6-1"), Some(Level::Strong));
         assert_eq!(claude_level("openrouter/anthropic/claude-haiku-5.5"), Some(Level::Mid));
-        assert_eq!(claude_level("opencode/claude-opus-5-5"), Some(Level::Frontier));
-        assert_eq!(claude_level("opencode/big-pickle"), None);
+        assert_eq!(claude_level("zen/claude-opus-5-5"), Some(Level::Frontier));
+        assert_eq!(claude_level("zen/big-pickle"), None);
         assert_eq!(claude_level("openai/sonnet-like"), None);
     }
 
     #[test]
     fn new_free_models_join_and_vanished_ones_turn_off() {
         let mut cat = default_catalog();
-        let mut judge = "opencode/deepseek-v4.1-flash-free".to_string();
+        let mut judge = "zen/deepseek-v4.1-flash-free".to_string();
         let r = sync_catalog(&mut cat, &zen(), &mut judge, today());
         // The fixture lists iceman and nemotron-lightning, which the default catalog lacks.
         assert!(r.added.contains(&"iceman".to_string()));
-        let lightning = cat.iter().find(|e| e.id == "opencode/nemotron-3.5-lightning-free").unwrap();
+        let lightning = cat.iter().find(|e| e.id == "zen/nemotron-3.5-lightning-free").unwrap();
         assert_eq!(lightning.alias, "lightning", "nemotron was taken");
         assert_eq!(lightning.level, Level::Light);
         assert_eq!(lightning.level_by, "metadata");
@@ -804,7 +965,7 @@ mod tests {
         assert!(!flint.enabled && flint.unlisted);
         assert!(r.turned_off.contains(&"flint".to_string()));
         // The judge model is still listed, so it stays.
-        assert_eq!(judge, "opencode/deepseek-v4.1-flash-free");
+        assert_eq!(judge, "zen/deepseek-v4.1-flash-free");
         assert!(r.judge_replaced.is_none());
         // A second sync changes nothing.
         let again = sync_catalog(&mut cat, &zen(), &mut judge, today());
@@ -814,10 +975,10 @@ mod tests {
     #[test]
     fn a_vanished_judge_is_replaced_by_the_best_free_model() {
         let mut cat = default_catalog();
-        let mut judge = "opencode/gone-model-free".to_string();
+        let mut judge = "zen/gone-model-free".to_string();
         let r = sync_catalog(&mut cat, &zen(), &mut judge, today());
         assert!(r.judge_replaced.is_some());
-        assert!(judge.starts_with("opencode/"));
+        assert!(judge.starts_with("zen/"));
         assert!(cat.iter().any(|e| e.id == judge && e.enabled && e.free));
     }
 
@@ -836,7 +997,7 @@ mod tests {
         let pickle = cat.iter_mut().find(|e| e.alias == "pickle").unwrap();
         pickle.pinned = true;
         pickle.level = Level::Light;
-        let n = apply_ranks(&mut cat, &[("opencode/big-pickle".into(), Level::Frontier, "x".into())], "judge");
+        let n = apply_ranks(&mut cat, &[("zen/big-pickle".into(), Level::Frontier, "x".into())], "judge");
         assert_eq!(n, 0);
         assert_eq!(cat.iter().find(|e| e.alias == "pickle").unwrap().level, Level::Light);
         // Claude entries aren't ranked either: their tier is fixed.
@@ -845,9 +1006,9 @@ mod tests {
 
     #[test]
     fn judge_ranks_are_read_from_chatty_replies() {
-        let reply = "Sure!\n```json\n{\"ranks\":[{\"id\":\"opencode/iceman-free\",\"level\":\"strong\",\"why\":\"new, long context\"},{\"id\":\"x\",\"level\":\"huge\"}]}\n```";
+        let reply = "Sure!\n```json\n{\"ranks\":[{\"id\":\"zen/iceman-free\",\"level\":\"strong\",\"why\":\"new, long context\"},{\"id\":\"x\",\"level\":\"huge\"}]}\n```";
         let r = parse_ranks(reply).unwrap();
-        assert_eq!(r, vec![("opencode/iceman-free".to_string(), Level::Strong, "new, long context".to_string())]);
+        assert_eq!(r, vec![("zen/iceman-free".to_string(), Level::Strong, "new, long context".to_string())]);
         assert!(parse_ranks("no idea").is_err());
         assert!(parse_ranks("{\"ranks\":[]}").is_err());
     }
@@ -860,7 +1021,7 @@ mod tests {
         let mut stats = BTreeMap::new();
         stats.insert(pickle.id.clone(), ModelStats { ok: 7, failed: 2, refused: 0, unavailable: 0, ..ModelStats::default() });
         let p = rank_prompt(&[(pickle, meta_for(pickle, &z))], &stats);
-        assert!(p.contains("\"opencode/big-pickle\""));
+        assert!(p.contains("\"zen/big-pickle\""));
         assert!(p.contains("\"context_tokens\": 200000"));
         assert!(p.contains("\"turns_done\": 7"));
         assert!(p.contains("Claude Opus is frontier"));

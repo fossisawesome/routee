@@ -321,7 +321,7 @@ mod tests {
             attached: 0,
             mode: "auto".into(),
             judged: true,
-            judge_model: Some("opencode/deepseek-v4.1-flash-free".into()),
+            judge_model: Some("zen/deepseek-v4.1-flash-free".into()),
             judge_error: None,
             judge_ms: 812,
             judged_level: "strong".into(),
