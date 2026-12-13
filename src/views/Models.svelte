@@ -146,6 +146,7 @@
         <Toggle label="AI judge ranks prompts" get={(x) => x.router.judge_enabled} set={(x, v) => (x.router.judge_enabled = v)} hint="Strong · medium when off or failing" />
         <Toggle label="Prefer free models when one is good enough" get={(x) => x.router.prefer_free} set={(x, v) => (x.router.prefer_free = v)} />
         <Toggle label="Ask for more context when a prompt is vague" get={(x) => x.router.ask_when_unclear} set={(x, v) => (x.router.ask_when_unclear = v)} />
+        <Toggle label="Split numbered steps into separate turns" get={(x) => x.router.decompose} set={(x, v) => (x.router.decompose = v)} hint="Each step of a numbered request is routed on its own" />
         <Toggle label="Learn from overrides" get={(x) => x.router.learn_from_overrides} set={(x, v) => (x.router.learn_from_overrides = v)} hint="Your /picks become judge examples" />
         <div class="form">
           <label for="judge-model">Judge model</label>

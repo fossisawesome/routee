@@ -340,6 +340,8 @@ pub struct RouterConfig {
     pub learn_from_overrides: bool,
     /// Stop and show the judge's questions when a prompt is too vague for a good result.
     pub ask_when_unclear: bool,
+    /// Numbered steps in one request run as separate turns, each routed on its own (audit 4.9).
+    pub decompose: bool,
     /// Ambiguity score (0..1) at or above which questions are shown.
     pub unclear_threshold: f32,
     /// Every routable model, Claude and opencode alike.
@@ -414,6 +416,7 @@ impl Default for RouterConfig {
             prefer_free: true,
             learn_from_overrides: true,
             ask_when_unclear: true,
+            decompose: false,
             unclear_threshold: 0.7,
             catalog: crate::router::default_catalog(),
             rank_every_hours: 24,

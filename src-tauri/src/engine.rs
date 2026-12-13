@@ -1348,6 +1348,36 @@ impl Engine {
         self.session(session_id)?;
         // The judge can take seconds; a stop during it ends the turn at once (dropping the
         // judge's run kills it).
+        // Numbered steps (audit 4.9) run as separate turns, each routed on its own. The first step
+        // carries the attachments; the others go in as their own user messages.
+        if cfg.router.enabled && cfg.router.decompose {
+            if let Some(steps) = router::split_steps(raw_prompt) {
+                self.notice(session_id, "dim", format!("split into {} steps, each routed on its own", steps.len()));
+                let no_notes: &[String] = &[];
+                for (i, step) in steps.iter().enumerate() {
+                    if cancelled.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    if i > 0 {
+                        self.push(session_id, Entry::User { text: step.clone(), ts: now() });
+                    }
+                    let first = i == 0;
+                    Box::pin(self.clone().turn(
+                        session_id,
+                        step,
+                        if first { attached } else { "" },
+                        mode,
+                        if first { attached_files } else { 0 },
+                        if first { attached_notes } else { no_notes },
+                        first_turn && first,
+                        opts,
+                        cancelled,
+                    ))
+                    .await?;
+                }
+                return Ok(());
+            }
+        }
         let snapshot = self.session(session_id).ok();
         let routed = self.route_for(raw_prompt, mode, attached_files, attached_notes, attached.chars().count(), opts.pin.as_deref(), opts.effort, snapshot.as_ref());
         tokio::pin!(routed);

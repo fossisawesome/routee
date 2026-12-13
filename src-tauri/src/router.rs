@@ -1711,6 +1711,55 @@ mod tier2_tests {
     }
 }
 
+/// Most steps a prompt is split into. A longer list runs as one turn.
+pub const MAX_STEPS: usize = 8;
+
+/// The numbered steps of a request ("1. add X", "2) test it"), each with any text before the list
+/// and its continuation lines (audit 4.9). Lines before the first step are shared context and go
+/// with every step. None unless there are two to `MAX_STEPS` steps.
+pub fn split_steps(prompt: &str) -> Option<Vec<String>> {
+    fn numbered(line: &str) -> Option<&str> {
+        let t = line.trim_start();
+        let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 || digits > 2 {
+            return None;
+        }
+        let rest = &t[digits..];
+        let body = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+        body.strip_prefix(' ').map(str::trim)
+    }
+    let mut context: Vec<&str> = vec![];
+    let mut steps: Vec<Vec<String>> = vec![];
+    for line in prompt.lines() {
+        if let Some(text) = numbered(line) {
+            steps.push(vec![text.to_string()]);
+        } else if let Some(last) = steps.last_mut() {
+            if !line.trim().is_empty() {
+                last.push(line.trim().to_string());
+            }
+        } else {
+            context.push(line);
+        }
+    }
+    if !(2..=MAX_STEPS).contains(&steps.len()) {
+        return None;
+    }
+    let shared = context.join("
+").trim().to_string();
+    Some(
+        steps
+            .into_iter()
+            .map(|lines| {
+                let step = lines.join("
+");
+                if shared.is_empty() { step } else { format!("{shared}
+
+{step}") }
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod auto_judge_tests {
     use super::*;
@@ -1733,6 +1782,50 @@ mod auto_judge_tests {
         assert!(is_auto_judge(LEGACY_FREE_DEFAULT));
         assert!(!is_auto_judge("haiku"));
         assert!(!is_auto_judge("opencode/big-pickle"));
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    #[test]
+    fn numbered_steps_split_with_their_continuation_lines() {
+        let got = split_steps("1. add the cache
+   keyed by path
+2) test it
+3. update the docs").unwrap();
+        assert_eq!(got, vec!["add the cache
+keyed by path", "test it", "update the docs"]);
+    }
+
+    #[test]
+    fn text_before_the_list_is_shared_by_every_step() {
+        let got = split_steps("Repo is in Rust.
+1. add X
+2. add Y").unwrap();
+        assert_eq!(got, vec!["Repo is in Rust.
+
+add X", "Repo is in Rust.
+
+add Y"]);
+    }
+
+    #[test]
+    fn one_step_or_none_is_not_split() {
+        assert!(split_steps("1. just one thing").is_none());
+        assert!(split_steps("make the list render faster").is_none());
+        assert!(split_steps("version 2.0 and 3.1 are both wrong").is_none(), "numbers mid-line are not steps");
+    }
+
+    #[test]
+    fn more_than_eight_steps_run_as_one_turn() {
+        let list: String = (1..=9).map(|i| format!("{i}. step {i}
+")).collect();
+        assert!(split_steps(&list).is_none());
+        let eight: String = (1..=8).map(|i| format!("{i}. step {i}
+")).collect();
+        assert_eq!(split_steps(&eight).unwrap().len(), 8);
     }
 }
 

@@ -249,6 +249,7 @@ export interface Config {
     prefer_free: boolean;
     learn_from_overrides: boolean;
     ask_when_unclear: boolean;
+    decompose: boolean;
     unclear_threshold: number;
     catalog: ModelEntry[];
     rank_every_hours: number;

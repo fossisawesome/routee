@@ -87,7 +87,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, opencode_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
     router: {
       enabled: true, judge_enabled: true, judge_model: "opencode/qwen-free", judge_timeout_ms: 8000, skip_short_chars: 24,
-      prefer_free: true, learn_from_overrides: true, ask_when_unclear: true, unclear_threshold: 0.7,
+      prefer_free: true, learn_from_overrides: true, ask_when_unclear: true, decompose: false, unclear_threshold: 0.7,
       catalog, rank_every_hours: 24, catalog_rev: 3,
     },
     opencode: { enabled: true, free_for_trivial: true, allow_subagent: true, api_key: null, paid_fallback: false, use_variants: true },
