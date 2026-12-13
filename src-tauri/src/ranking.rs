@@ -441,6 +441,29 @@ pub struct ModelStats {
     /// Judge and ranking calls this model answered (audit 6.4). Not a result of its coding work,
     /// so the ranking prompt leaves it out.
     pub judge_calls: u32,
+    /// Estimated tokens sent to and read from this model as judge (about four characters a token;
+    /// the CLI runners don't report usage for these calls).
+    pub judge_in_tokens: u64,
+    pub judge_out_tokens: u64,
+}
+
+/// A rough token count for a text: four characters a token, rounded up.
+pub fn estimate_tokens(text: &str) -> u64 {
+    (text.chars().count() as u64).div_ceil(4)
+}
+
+impl ModelStats {
+    /// Counts one judge call: what was sent, and the reply if there was one (audit 6.4).
+    pub fn add_judge_call(&mut self, sent: &str, reply: Option<&str>) {
+        self.judge_calls += 1;
+        self.judge_in_tokens += estimate_tokens(sent);
+        self.judge_out_tokens += reply.map(estimate_tokens).unwrap_or(0);
+    }
+
+    /// The counts of its coding work, without the judge calls.
+    pub fn coding_only(self) -> ModelStats {
+        ModelStats { judge_calls: 0, judge_in_tokens: 0, judge_out_tokens: 0, ..self }
+    }
 }
 
 /// The judge's instructions and the models to rank.
@@ -452,7 +475,7 @@ pub fn rank_prompt(to_rank: &[(&ModelEntry, Option<&ZenModel>)], stats: &BTreeMa
             if let Some(m) = meta {
                 v["metadata"] = m.to_json();
             }
-            if let Some(s) = stats.get(&e.id).filter(|s| ModelStats { judge_calls: 0, ..**s } != ModelStats::default()) {
+            if let Some(s) = stats.get(&e.id).filter(|s| s.coding_only() != ModelStats::default()) {
                 v["routee_results"] = json!({"turns_done": s.ok, "failed": s.failed, "refused": s.refused, "unavailable": s.unavailable});
             }
             v
@@ -697,6 +720,16 @@ mod tests {
         other[0].context_tokens = 5;
         apply_context(&mut other, &z);
         assert_eq!(other[0].context_tokens, 5, "an unlisted model keeps what it had");
+    }
+
+    #[test]
+    fn a_judge_call_is_counted_with_estimated_tokens() {
+        let mut s = ModelStats::default();
+        s.add_judge_call(&"x".repeat(401), Some(&"y".repeat(40)));
+        s.add_judge_call("abc", None);
+        assert_eq!((s.judge_calls, s.judge_in_tokens, s.judge_out_tokens), (2, 101 + 1, 10), "a failed call adds its input and no output");
+        assert_eq!(s.coding_only(), ModelStats::default());
+        assert_eq!(estimate_tokens(""), 0);
     }
 
     #[test]

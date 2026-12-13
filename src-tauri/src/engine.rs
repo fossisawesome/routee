@@ -725,12 +725,14 @@ impl Engine {
     /// (Claude, Codex, API models); opencode has none, so it gets both in one message (audit 1.22).
     /// Every call is counted against the judge model (audit 6.4).
     async fn ask_judge(&self, cfg: &Config, model: &str, system: &str, user: &str, timeout: Duration, max_tokens: u32) -> anyhow::Result<String> {
-        self.record(model, |s| s.judge_calls += 1);
-        if Self::judges_on_opencode(cfg, model) {
-            opencode::ask(cfg, model, &format!("{system}{user}"), timeout, max_tokens).await
+        let sent = format!("{system}{user}");
+        let reply = if Self::judges_on_opencode(cfg, model) {
+            opencode::ask(cfg, model, &sent, timeout, max_tokens).await
         } else {
             self.ask_once_as(model, system, user, timeout.max(Duration::from_secs(30)), true).await
-        }
+        };
+        self.record(model, |s| s.add_judge_call(&sent, reply.as_deref().ok()));
+        reply
     }
 
     /// Is opencode parked for a usage limit right now?
@@ -888,7 +890,6 @@ impl Engine {
             cooling: self.cooldowns.lock().unwrap().active(now()),
         };
         let cache_key = router::judge_cache_key(&judged, &history, last.as_deref());
-        let cached_judgment = self.judge_cache.lock().unwrap().get(&cache_key, now());
         let mut confidence: Option<f32> = None;
         let started = Instant::now();
 
@@ -911,16 +912,6 @@ impl Engine {
             // A short follow-up ("yes, go ahead") keeps the level of the session's last turn.
             level = session.and_then(|s| router::last_route_level(&s.entries)).unwrap_or(Level::Mid);
             why = "short prompt, not judged".into();
-        } else if let Some((j, by)) = cached_judgment {
-            // The same request in the same conversation was judged a moment ago (a re-send after a
-            // question, a regenerate, `/go`): the answer stands.
-            confidence = j.confidence;
-            (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
-            judged_by = Some(by);
-        } else if self.judge_breaker.lock().unwrap().is_open(now()) {
-            why = "judge paused after repeated failures".into();
-            judge_error = Some(why.clone());
-            (level, effort, why) = router::kept_last_pick(session.map(|s| s.entries.as_slice()).unwrap_or(&[]), level, effort, why);
         } else {
             let chain = self.judge_chain(&cfg);
             let current = last.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| format!("{} ({})", m.alias, m.level.as_str()));
@@ -930,36 +921,36 @@ impl Engine {
             let seen = if outside { router::clip_history(&history, 150, 1500) } else { history.clone() };
             let user = router::judge_user(&Self::learned_examples(), &judged, &seen, current.as_deref());
             let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
-            // Each judge in the chain gets a try. A reply that doesn't parse gets one retry from the
-            // same judge; a judge that can't answer hands over to the next one.
-            why = "judge failed".into();
-            let mut run = router::JudgeRun::new(chain.clone());
-            while let Some(model) = run.next().map(str::to_string) {
-                let reply = self.ask_judge(&cfg, &model, &system, &user, timeout, 400).await.map_err(|e| e.to_string());
-                run.record(reply);
-            }
-            if chain.is_empty() {
-                why = "no judge model can run".into();
-                judge_error = Some(why.clone());
-            } else {
-                self.judge_breaker.lock().unwrap().record(run.answered.is_some(), now());
-            }
-            match run.answered.take() {
-                Some((model, j)) => {
-                    self.judge_cache.lock().unwrap().put(cache_key.clone(), now(), j.clone(), model.clone());
+            // The cache, the breaker and the judge chain are one tested step (router::judge_stage).
+            let stage = router::judge_stage(&self.judge_cache, &self.judge_breaker, &cache_key, chain, now(), |model: String| {
+                let (cfg, system, user) = (&cfg, &system, &user);
+                async move { self.ask_judge(cfg, &model, system, user, timeout, 400).await.map_err(|e| e.to_string()) }
+            })
+            .await;
+            let entries: &[crate::store::Entry] = session.map(|s| s.entries.as_slice()).unwrap_or(&[]);
+            match stage {
+                router::JudgeStage::Cached(j, by) | router::JudgeStage::Answered(j, by) => {
                     confidence = j.confidence;
                     (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
-                    judged_by = Some(model);
+                    judged_by = Some(by);
                 }
-                None => {
-                    if !chain.is_empty() {
-                        why = "judge failed".into();
-                        judge_error = run.last_error.take();
-                    }
-                    let entries: &[crate::store::Entry] = session.map(|s| s.entries.as_slice()).unwrap_or(&[]);
+                router::JudgeStage::Paused => {
+                    why = "judge paused after repeated failures".into();
+                    judge_error = Some(why.clone());
                     (level, effort, why) = router::kept_last_pick(entries, level, effort, why);
                 }
-            }        }
+                router::JudgeStage::NoJudge => {
+                    why = "no judge model can run".into();
+                    judge_error = Some(why.clone());
+                    (level, effort, why) = router::kept_last_pick(entries, level, effort, why);
+                }
+                router::JudgeStage::Failed(err) => {
+                    why = "judge failed".into();
+                    judge_error = err;
+                    (level, effort, why) = router::kept_last_pick(entries, level, effort, why);
+                }
+            }
+        }
         let judged_pick = (level, effort);
         let judge_ms = started.elapsed().as_millis() as u64;
         // Confidence, tempering and the stay-on-the-session-model rule: one pure step (router::adjust_pick).

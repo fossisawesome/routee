@@ -1166,6 +1166,61 @@ pub fn judged_with_attachments(judged: &str, notes: &[String]) -> String {
     }
 }
 
+/// How asking the judge ended.
+pub enum JudgeStage {
+    /// The same request was judged a moment ago; no call was made.
+    Cached(Judged, String),
+    /// Judging is paused after repeated failures; no call was made.
+    Paused,
+    /// No judge model can run.
+    NoJudge,
+    /// A judge answered (the first in the chain that did); the answer is cached.
+    Answered(Judged, String),
+    /// Every judge failed; the last error.
+    Failed(Option<String>),
+}
+
+/// The cache, the breaker and the judge chain as one step: a cached judgment answers at once; an
+/// open breaker skips the call; otherwise the chain runs through `ask` (one call per attempt),
+/// the breaker records the outcome, and an answer is cached. `ask` gets the judge's model id.
+/// No lock is held while `ask` runs.
+pub async fn judge_stage<F, Fut>(
+    cache: &std::sync::Mutex<JudgeCache>,
+    breaker: &std::sync::Mutex<JudgeBreaker>,
+    key: &str,
+    chain: Vec<String>,
+    now: i64,
+    mut ask: F,
+) -> JudgeStage
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    let hit = cache.lock().unwrap().get(key, now);
+    if let Some((j, by)) = hit {
+        return JudgeStage::Cached(j, by);
+    }
+    if breaker.lock().unwrap().is_open(now) {
+        return JudgeStage::Paused;
+    }
+    if chain.is_empty() {
+        return JudgeStage::NoJudge;
+    }
+    let mut run = JudgeRun::new(chain);
+    while let Some(model) = run.next().map(str::to_string) {
+        let reply = ask(model).await;
+        run.record(reply);
+    }
+    breaker.lock().unwrap().record(run.answered.is_some(), now);
+    match run.answered.take() {
+        Some((model, j)) => {
+            cache.lock().unwrap().put(key.to_string(), now, j.clone(), model.clone());
+            JudgeStage::Answered(j, model)
+        }
+        None => JudgeStage::Failed(run.last_error.take()),
+    }
+}
+
 /// What `adjust_pick` works from.
 pub struct Adjust<'a> {
     pub level: Level,
@@ -1452,6 +1507,63 @@ mod tier2_tests {
         c.put(key.clone(), 0, j, "haiku".into());
         assert_eq!(c.get(&key, 10).map(|(j, by)| (j.level, by)), Some((Level::Mid, "haiku".to_string())));
         assert!(c.get(&key, CACHE_TTL_SECS).is_none(), "an old judgment is dropped");
+    }
+
+    use std::sync::Mutex;
+
+    const GOOD: &str = "{\"level\":\"mid\",\"effort\":\"low\"}";
+
+    async fn stage(cache: &Mutex<JudgeCache>, breaker: &Mutex<JudgeBreaker>, chain: &[&str], now: i64, replies: &[(&str, Result<&str, &str>)], calls: &Mutex<Vec<String>>) -> JudgeStage {
+        let table: Vec<(String, Result<String, String>)> = replies.iter().map(|(m, r)| (m.to_string(), r.map(String::from).map_err(String::from))).collect();
+        judge_stage(cache, breaker, "key", chain.iter().map(|s| s.to_string()).collect(), now, |model: String| {
+            calls.lock().unwrap().push(model.clone());
+            let r = table.iter().find(|(m, _)| *m == model).map(|(_, r)| r.clone()).unwrap_or(Err("no such judge".into()));
+            async move { r }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_first_answer_is_cached_and_the_next_identical_request_makes_no_call() {
+        let (cache, breaker, calls) = (Mutex::new(JudgeCache::default()), Mutex::new(JudgeBreaker::default()), Mutex::new(vec![]));
+        let first = stage(&cache, &breaker, &["haiku"], 100, &[("haiku", Ok(GOOD))], &calls).await;
+        assert!(matches!(first, JudgeStage::Answered(ref j, ref by) if j.level == Level::Mid && by == "haiku"));
+        let second = stage(&cache, &breaker, &["haiku"], 110, &[("haiku", Err("down"))], &calls).await;
+        assert!(matches!(second, JudgeStage::Cached(_, ref by) if by == "haiku"));
+        assert_eq!(calls.lock().unwrap().len(), 1, "the repeat never reached a judge");
+    }
+
+    #[tokio::test]
+    async fn a_failing_judge_hands_over_and_a_bad_reply_is_retried_once() {
+        let (cache, breaker, calls) = (Mutex::new(JudgeCache::default()), Mutex::new(JudgeBreaker::default()), Mutex::new(vec![]));
+        let out = stage(&cache, &breaker, &["a", "b"], 0, &[("a", Err("limit")), ("b", Ok("not json")), ("b", Ok("not json"))], &calls).await;
+        assert!(matches!(out, JudgeStage::Failed(Some(_))));
+        assert_eq!(*calls.lock().unwrap(), vec!["a", "b", "b"], "a hand-over, then one retry of the bad reply");
+        assert!(cache.lock().unwrap().get("key", 1).is_none(), "a failure is not cached");
+    }
+
+    #[tokio::test]
+    async fn three_failed_runs_pause_the_judge_and_a_pause_makes_no_call() {
+        let (cache, breaker, calls) = (Mutex::new(JudgeCache::default()), Mutex::new(JudgeBreaker::default()), Mutex::new(vec![]));
+        for _ in 0..BREAKER_FAILURES {
+            let out = stage(&cache, &breaker, &["a"], 0, &[("a", Err("down"))], &calls).await;
+            assert!(matches!(out, JudgeStage::Failed(_)));
+        }
+        let before = calls.lock().unwrap().len();
+        let out = stage(&cache, &breaker, &["a"], 10, &[("a", Ok(GOOD))], &calls).await;
+        assert!(matches!(out, JudgeStage::Paused));
+        assert_eq!(calls.lock().unwrap().len(), before);
+        let out = stage(&cache, &breaker, &["a"], BREAKER_PAUSE_SECS + 1, &[("a", Ok(GOOD))], &calls).await;
+        assert!(matches!(out, JudgeStage::Answered(..)), "judging resumes after the pause");
+    }
+
+    #[tokio::test]
+    async fn an_empty_chain_is_no_judge_and_does_not_count_as_a_failure() {
+        let (cache, breaker, calls) = (Mutex::new(JudgeCache::default()), Mutex::new(JudgeBreaker::default()), Mutex::new(vec![]));
+        for _ in 0..5 {
+            assert!(matches!(stage(&cache, &breaker, &[], 0, &[], &calls).await, JudgeStage::NoJudge));
+        }
+        assert!(!breaker.lock().unwrap().is_open(0));
     }
 
     fn adjust<'a>(cat: &'a [ModelEntry], ctx: &'a RouteContext, opts: &'a ChooseOpts, axes: &'a Axes) -> Adjust<'a> {
