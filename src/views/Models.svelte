@@ -4,6 +4,7 @@
 
   // Kept between visits.
   let preview = $state.raw<Decision | null>(null);
+  let previewCost = $state<number | null>(null);
   let testText = $state("");
   let showAll = $state(false);
 </script>
@@ -22,7 +23,7 @@
   import Toggle from "../components/Toggle.svelte";
   import { toast } from "../toasts.svelte";
   import { duration } from "../format";
-  import { statCells } from "../judge-stats";
+  import { healthLine, splitModelList, statCells } from "../judge-stats";
   import { rebuild } from "../rebuild";
   import { routes } from "../routes";
   import { store } from "../state.svelte";
@@ -52,7 +53,9 @@
     if (!testText.trim() || judging) return;
     judging = true;
     try {
-      preview = await api.routePreview(testText, store.mode, store.currentSession ?? null);
+      const est = await api.routeEstimate(testText, store.mode, store.currentSession ?? null);
+      preview = est.decision;
+      previewCost = est.cost_usd;
     } catch (e) {
       toast(String(e), "err");
     }
@@ -60,6 +63,10 @@
   }
 
   const aliasOf = (id: string) => store.config.router.catalog.find((m) => m.id === id)?.alias ?? id;
+
+  let health = $state<import("../api").JudgeHealth | null>(null);
+  api.judgeHealth().then((h) => (health = h)).catch(() => {});
+  const exportLog = () => api.exportRouteLog().then((p) => p && toast(`Route log saved to ${p}`, "ok")).catch((e) => toast(String(e), "err"));
 
   let judgePrompt = $state("");
   let stats = $state<import("../api").RouterStats | null>(null);
@@ -111,6 +118,7 @@
               {/each}
             </div>
             <div class="dim wrap-any">{d.why} · via {d.source}</div>
+            {#if previewCost !== null}<div class="dim t-small">About ${previewCost.toFixed(previewCost < 0.01 ? 4 : 2)} at the model's API prices, for this prompt and chat so far.</div>{/if}
             {#if d.fallbacks.length}<div class="dim t-small wrap-any">Fallbacks: {d.fallbacks.map(aliasOf).join(" → ")}</div>{/if}
             {#if d.judge_error}<div class="notice wrap-any">Judge: {d.judge_error}</div>{/if}
             {#if d.questions.length}<div class="notice wrap-any">Would ask: {d.questions.join(" · ")}</div>{/if}
@@ -171,6 +179,7 @@
           <Field id="judge-timeout" label="API timeout (ms)" get={(x) => x.router.judge_timeout_ms} save={(x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000))} type="number" width="120px" />
           <Field id="claude-judge-timeout" label="Claude timeout (ms)" get={(x) => x.router.claude_judge_timeout_ms} save={(x, v) => (x.router.claude_judge_timeout_ms = Math.max(500, Number(v) || 30000))} type="number" width="120px" />
           <Field id="codex-judge-timeout" label="Codex timeout (ms)" get={(x) => x.router.codex_judge_timeout_ms} save={(x, v) => (x.router.codex_judge_timeout_ms = Math.max(500, Number(v) || 30000))} type="number" width="120px" />
+          <Field id="judge-allowed" label="Only these judges (empty: any)" get={(x) => x.router.judge_allowed_models.join(", ")} save={(x, v) => (x.router.judge_allowed_models = splitModelList(v))} width="320px" />
           <Field id="skip-short" label="Skip under (chars)" get={(x) => x.router.skip_short_chars} save={(x, v) => (x.router.skip_short_chars = Math.max(0, Number(v) || 0))} type="number" width="120px" />
           <Field id="unclear" label="Ask at ambiguity ≥" get={(x) => x.router.unclear_threshold} save={(x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7)))} type="number" step={0.05} width="120px" />
         </div>
@@ -204,14 +213,24 @@
       <div class="dim t-small">From the route log: how each judge and judge prompt version has done. Changed: the routed level differs from the judge's. Corrected: the next prompt pushed back.</div>
       {#each [{ title: "Judge model", rows: stats.by_judge }, { title: "Task type", rows: stats.by_task ?? [] }, { title: "Prompt version", rows: stats.by_prompt }] as { title, rows }}
         <table class="t-small">
-          <thead><tr><th>{title}</th><th>Prompts</th><th>Failed</th><th>Speed</th><th>Changed</th><th>Corrected</th><th>Tool errors</th></tr></thead>
+          <thead><tr><th>{title}</th><th>Prompts</th><th>Failed</th><th>Speed</th><th>Changed</th><th>Corrected</th><th>Tool errors</th><th>Votes</th><th>Test failures</th></tr></thead>
           <tbody>
-            {#each rows as r}{@const c = statCells(r)}<tr><td class="mono">{c.key}</td><td>{c.decisions}</td><td>{c.failed}</td><td>{c.ms}</td><td>{c.changed}</td><td>{c.corrected}</td><td>{c.toolErrors}</td></tr>{/each}
+            {#each rows as r}{@const c = statCells(r)}<tr><td class="mono">{c.key}</td><td>{c.decisions}</td><td>{c.failed}</td><td>{c.ms}</td><td>{c.changed}</td><td>{c.corrected}</td><td>{c.toolErrors}</td><td>{c.votes}</td><td>{c.testFailures}</td></tr>{/each}
           </tbody>
         </table>
       {/each}
     </Card>
   {/if}
+  <Card title="Judge health">
+    {#if health && health.chain.length}
+      <div class="dim t-small">Asked in this order: {health.chain.join(" → ")}</div>
+    {:else}
+      <div class="dim t-small">No judge can run right now. Prompts get a local estimate.</div>
+    {/if}
+    {#each health?.models ?? [] as m (m.model)}<div class="mono t-small">{healthLine(m)}</div>{/each}
+    <div class="hstack"><Button onclick={exportLog}>Export route log</Button></div>
+    <div class="dim t-small">The route log holds each pick with its outcome, for checking the judge elsewhere. You choose where it is saved.</div>
+  </Card>
   <Card title="Benchmarks">
     <div class="dim t-small">Artificial Analysis lists each model and effort level with an intelligence index and a price. The judge sees the Claude and GPT rows. Get a key at artificialanalysis.ai; it is stored in your routee settings, not in the app. With no key, routee reads the public leaderboard page instead (one row per model at its default effort, with the cost of a task).</div>
     <div class="form">

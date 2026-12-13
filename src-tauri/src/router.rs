@@ -142,6 +142,27 @@ pub fn api_cost(price_in: Option<f64>, price_out: Option<f64>, tokens_in: u64, t
     per(price_in, tokens_in) + per(price_out, tokens_out)
 }
 
+/// What a turn on `m` would cost to send `input` tokens and read a short reply (1000 tokens), for the
+/// live preview. None for Claude and Codex (their accounts aren't billed per token) and for
+/// models with no price.
+pub fn estimate_cost(m: &ModelEntry, input: u64) -> Option<f64> {
+    match (m.price_in, m.price_out) {
+        (Some(i), Some(o)) if m.provider != "claude" && m.provider != "codex" => Some(api_cost(Some(i), Some(o), input, 1000)),
+        _ => None,
+    }
+}
+
+/// The judge's health for the Models page: the chain that would be asked, and each model's judge
+/// calls, failures and average time.
+pub fn judge_health(chain: &[String], stats: &std::collections::BTreeMap<String, crate::ranking::ModelStats>) -> serde_json::Value {
+    let rows: Vec<_> = stats
+        .iter()
+        .filter(|(_, s)| s.judge_calls > 0)
+        .map(|(model, s)| serde_json::json!({"model": model, "calls": s.judge_calls, "failures": s.judge_failures, "avg_ms": s.judge_ms / u64::from(s.judge_calls)}))
+        .collect();
+    serde_json::json!({"chain": chain, "models": rows})
+}
+
 /// Whether a user turn has spent its cap. `spent_before` is what earlier runs of the same turn
 /// (planner, earlier models, escalations) cost; `run` is this run so far. A cap of 0 is off.
 pub fn over_turn_cap(cap: f64, spent_before: f64, run: f64) -> bool {
@@ -3272,6 +3293,26 @@ My own rule.")), "an edited copy stays");
     #[test]
     fn history_empty_session_is_empty() {
         assert!(history(&[], 12, 400, 4000).is_empty());
+    }
+
+    #[test]
+    fn the_preview_prices_api_models_only() {
+        let m = |provider: &str| ModelEntry { provider: provider.into(), price_in: Some(2.0), price_out: Some(10.0), ..ModelEntry::default() };
+        let c = estimate_cost(&m("zen"), 500_000).unwrap();
+        assert!((c - 1.01).abs() < 1e-9, "{c}");
+        assert_eq!(estimate_cost(&m("claude"), 500_000), None);
+        assert_eq!(estimate_cost(&m("codex"), 500_000), None);
+        assert_eq!(estimate_cost(&ModelEntry { price_in: None, ..m("zen") }, 5), None);
+    }
+
+    #[test]
+    fn judge_health_lists_only_models_that_judged() {
+        let mut stats = std::collections::BTreeMap::new();
+        stats.insert("haiku".to_string(), crate::ranking::ModelStats { judge_calls: 4, judge_failures: 1, judge_ms: 2000, ..Default::default() });
+        stats.insert("opus".to_string(), crate::ranking::ModelStats::default());
+        let v = judge_health(&["haiku".to_string()], &stats);
+        assert_eq!(v["chain"], serde_json::json!(["haiku"]));
+        assert_eq!(v["models"], serde_json::json!([{"model": "haiku", "calls": 4, "failures": 1, "avg_ms": 500}]));
     }
 
     #[test]

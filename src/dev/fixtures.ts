@@ -84,7 +84,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     accounts: [],
     failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, model_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
     router: {
-      enabled: true, judge_enabled: true, second_judge: false, judge_model: "", judge_fallback: false, judge_timeout_ms: 8000, claude_judge_timeout_ms: 30000, codex_judge_timeout_ms: 30000, skip_short_chars: 24,
+      enabled: true, judge_enabled: true, second_judge: false, judge_allowed_models: [], judge_model: "", judge_fallback: false, judge_timeout_ms: 8000, claude_judge_timeout_ms: 30000, codex_judge_timeout_ms: 30000, skip_short_chars: 24,
       learn_from_overrides: true, ask_when_unclear: true, two_phase: false, mid_turn_escalation: false, mode: "balanced", project_policies: [], decompose: false, artificial_analysis_key: "", unclear_threshold: 0.7,
       catalog, rank_every_hours: 24, catalog_rev: 5,
     },

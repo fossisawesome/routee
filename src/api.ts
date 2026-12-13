@@ -48,6 +48,8 @@ export interface Decision {
   fallbacks: string[];
   /** The steps behind the pick (older sessions don't have it). */
   trace?: Trace;
+  /** The route log row for this pick: what a higher/lower vote is saved against. */
+  log_id?: string | null;
 }
 
 export interface StatRow {
@@ -65,6 +67,24 @@ export interface StatRow {
   tool_calls: number;
   tool_errors: number;
   corrected: number;
+  /** Votes that the route should have been higher or lower. */
+  voted_higher: number;
+  voted_lower: number;
+  /** Test commands the agent ran, and how many failed. */
+  test_commands: number;
+  test_failures: number;
+}
+
+/** A route preview with what it would cost on a per-token API (null for Claude, Codex or no price). */
+export interface RouteEstimate {
+  decision: Decision;
+  cost_usd: number | null;
+}
+
+/** How the judge has been doing: the models it would ask, and each one's calls so far. */
+export interface JudgeHealth {
+  chain: string[];
+  models: { model: string; calls: number; failures: number; avg_ms: number }[];
 }
 
 export interface RouterStats {
@@ -83,6 +103,10 @@ export interface Trace {
   raised_from: string | null;
   /** Why the pick stayed on, or left, the session's model. */
   sticky: string | null;
+  /** What kind of task the judge called it (edit, debug, ui, ...). */
+  task?: string | null;
+  /** This route is the planning phase of a two-phase turn. */
+  planning?: boolean;
   /** Catalog models that weren't candidates, each with the reason (id, reason). */
   excluded: [string, string][];
 }
@@ -257,6 +281,8 @@ export interface Config {
     enabled: boolean;
     judge_enabled: boolean;
     second_judge: boolean;
+    /** Judge models the router may ask; empty allows any. */
+    judge_allowed_models: string[];
     judge_model: string;
     judge_fallback: boolean;
     judge_timeout_ms: number;
@@ -525,6 +551,15 @@ export const api = {
   answerQuestion: (requestId: string, replies: Draft[] | null) => invoke<void>("answer_question", { requestId, replies }),
 
   routePreview: (prompt: string, mode: Mode, sessionId: string | null) => invoke<Decision>("route_preview", { prompt, mode, sessionId }),
+  /** The route a prompt would get, with its estimated API cost. Nothing is sent or logged. */
+  routeEstimate: (prompt: string, mode: Mode, sessionId: string | null, model?: string, effort?: Effort) =>
+    invoke<RouteEstimate>("route_estimate", { prompt, mode, sessionId, model: model ?? null, effort: effort ?? null }),
+  /** Says the route in this chat turn should have been higher or lower. */
+  routeFeedback: (sessionId: string, routeId: string, direction: "higher" | "lower") =>
+    invoke<void>("route_feedback", { sessionId, routeId, direction }),
+  judgeHealth: () => invoke<JudgeHealth>("judge_health"),
+  /** Saves the route log where the person picks; null when they cancel. `model` "" exports all. */
+  exportRouteLog: (model = "") => invoke<string | null>("export_route_log", { model }),
   routerStats: () => invoke<RouterStats>("router_stats"),
   refreshBenchmarks: () => invoke<number>("refresh_benchmarks"),
   getJudgePrompt: () => invoke<string>("get_judge_prompt"),

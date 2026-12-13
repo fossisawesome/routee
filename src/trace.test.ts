@@ -8,6 +8,12 @@ test("every step that happened gets a line, in order", () => {
   assert.deepEqual(lines, ["asked for mid low", "raised from mid: low confidence", "stayed on sonnet", "left out: big-pickle (folder not trusted)"]);
 });
 
+test("the task and a planning step get lines", () => {
+  const t = { judged: null, eased_from: null, raised_from: null, sticky: null, excluded: [] as [string, string][] };
+  assert.deepEqual(traceLines({ ...t, task: "debug", planning: true }), ["planning step: a stronger model plans, the routed model edits", "task: debug"]);
+  assert.deepEqual(traceLines({ ...t, task: null, planning: false }), []);
+});
+
 test("a session from before traces has no lines", () => {
   assert.deepEqual(traceLines(undefined), []);
   assert.deepEqual(traceLines(null), []);

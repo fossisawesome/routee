@@ -27,6 +27,11 @@
     return [`${src} · ${d.level}`, d.why, d.elapsed_ms ? `decided in ${duration(d.elapsed_ms)}` : "", ...traceLines(d.trace)].filter(Boolean).join("\n");
   }
   const tip = e.kind === "route" ? routeTip(e) : "";
+  let voted = $state<"higher" | "lower" | null>(null);
+  function vote(direction: "higher" | "lower") {
+    if (e.kind !== "route" || !e.decision.log_id || !view.head.session) return;
+    api.routeFeedback(view.head.session.id, e.decision.log_id, direction).then(() => (voted = direction)).catch((err) => toast(String(err), "err"));
+  }
   const blocks = e.kind === "assistant" ? blocksIn(e.text) : [];
 </script>
 
@@ -40,6 +45,10 @@
 {:else if e.kind === "route"}
   <div class="msg-route" title={tip}>
     <span>{e.decision.alias}</span><span>{e.decision.effort}</span>{#if e.account}<span>{e.account}</span>{/if}
+    {#if e.decision.log_id && view.head.session}
+      <Button kind="plain" title="This should have been a stronger route" onclick={() => vote("higher")}>{voted === "higher" ? "Voted higher" : "Higher"}</Button>
+      <Button kind="plain" title="This could have been a lighter route" onclick={() => vote("lower")}>{voted === "lower" ? "Voted lower" : "Lower"}</Button>
+    {/if}
   </div>
 {:else if e.kind === "assistant"}
   <div class="msg-ai md" dir="auto">{@html renderMarkdown(e.text)}</div>

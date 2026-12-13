@@ -281,10 +281,7 @@ async fn route_estimate(e: Eng<'_>, prompt: String, mode: String, session_id: Op
     let (d, _, _) = e.route_with_options(&prompt, &mode, 0, &[], 0, model.as_deref(), effort, session.as_ref(), true, true).await;
     let m = Engine::model_entry(&e.cfg(), &d.model);
     let input = session.as_ref().map(|s| router::conversation_tokens(&s.entries).max(s.context_tokens)).unwrap_or(0) + (prompt.chars().count() as u64).div_ceil(4);
-    let cost = match (m.price_in, m.price_out) {
-        (Some(i), Some(o)) if m.provider != "claude" && m.provider != "codex" => Some(router::api_cost(Some(i), Some(o), input, 1000)),
-        _ => None,
-    };
+    let cost = router::estimate_cost(&m, input);
     Ok(serde_json::json!({"decision": d, "cost_usd": cost}))
 }
 
@@ -297,19 +294,19 @@ fn route_feedback(e: Eng<'_>, session_id: String, route_id: String, direction: S
 fn judge_health(e: Eng<'_>) -> serde_json::Value {
     let cfg = e.cfg();
     let chain = e.judge_chain(&cfg);
-    let rows: Vec<_> = e.state().model_stats.into_iter().filter(|(_, s)| s.judge_calls > 0).map(|(model, s)| serde_json::json!({"model":model,"calls":s.judge_calls,"failures":s.judge_failures,"avg_ms":s.judge_ms / u64::from(s.judge_calls)})).collect();
-    serde_json::json!({"chain":chain,"models":rows})
+    router::judge_health(&chain, &e.state().model_stats)
 }
 
 #[tauri::command]
-async fn export_route_log(model: String) -> Res<Option<String>> {
+async fn export_route_log(window: tauri::WebviewWindow, model: String) -> Res<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
     let rows = tauri::async_runtime::spawn_blocking(crate::router_stats::load_rows).await.map_err(err)?;
-    let text = rows.iter().filter(|r| model.is_empty() || r.decision["model"] == model).map(|r| serde_json::json!({"decision":r.decision,"outcome":r.outcome,"followup":r.followup}).to_string()).collect::<Vec<_>>().join("\n");
-    let dir = config::routee_home().join("outputs").join("78f09c0e-4ce0-4cf2-88f8-f3bd302f42b7");
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    let file = dir.join(format!("route-log-{}.jsonl", uuid::Uuid::new_v4()));
-    std::fs::write(&file, text).map_err(err)?;
-    Ok(Some(file.display().to_string()))
+    let text = router_stats::export_text(&rows, &model);
+    // The person picks where it goes; nothing is left behind in routee's folders.
+    let Some(to) = window.dialog().file().set_parent(&window).set_file_name("route-log.jsonl").blocking_save_file() else { return Ok(None) };
+    let to = to.into_path().map_err(err)?;
+    std::fs::write(&to, text).map_err(err)?;
+    Ok(Some(to.display().to_string()))
 }
 
 /// Extension for a pasted image: only the formats the models take; anything else becomes png.

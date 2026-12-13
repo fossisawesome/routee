@@ -134,6 +134,16 @@ pub fn stats(rows: &[Joined]) -> Stats {
     Stats { by_judge: finish(judge), by_prompt: finish(prompt), by_model: finish(model), by_task: finish(task) }
 }
 
+/// The route log as JSON lines for export: each decision with its outcome and follow-up, for one
+/// model or (empty `model`) all of them.
+pub fn export_text(rows: &[Joined], model: &str) -> String {
+    rows.iter()
+        .filter(|r| model.is_empty() || r.decision["model"] == model)
+        .map(|r| serde_json::json!({"decision": r.decision, "outcome": r.outcome, "followup": r.followup}).to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Reads the live log and its rotated files, oldest first, and computes the figures.
 pub fn load() -> Stats { stats(&load_rows()) }
 
@@ -210,6 +220,16 @@ mod tests {
         let r = &s.by_judge[0];
         assert_eq!((r.decisions, r.voted_higher, r.voted_lower), (3, 2, 0), "the last vote on a decision stands; a vote for nothing is dropped");
         assert_eq!((r.test_commands, r.test_failures), (5, 1));
+    }
+
+    #[test]
+    fn the_export_holds_one_line_per_decision_of_the_chosen_model() {
+        let rows = [joined(d("h", "mid", "mid", 1), Some(json!({"end": "done"})), None), joined(json!({"id": "y", "model": "opus"}), None, None)];
+        assert_eq!(export_text(&rows, "").lines().count(), 2);
+        let one = export_text(&rows, "opus");
+        assert_eq!(one.lines().count(), 1);
+        assert!(one.contains("\"decision\"") && one.contains("opus"));
+        assert_eq!(export_text(&rows, "none"), "");
     }
 
     #[test]
