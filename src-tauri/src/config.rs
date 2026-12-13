@@ -345,6 +345,10 @@ pub struct RouterConfig {
     pub mode: String,
     /// Per-folder floors and free-only rules (audit 4.12).
     pub project_policies: Vec<crate::router::ProjectPolicy>,
+    /// Numbered steps in one request run as separate turns, each routed on its own (audit 4.9).
+    pub decompose: bool,
+    /// Artificial Analysis key for the benchmark table (audit 8.1). Blank: the ARTIFICIAL_ANALYSIS_API_KEY variable, or none.
+    pub artificial_analysis_key: String,
     /// Ambiguity score (0..1) at or above which questions are shown.
     pub unclear_threshold: f32,
     /// Every routable model, Claude, Codex and the APIs alike.
@@ -423,6 +427,8 @@ impl Default for RouterConfig {
             mid_turn_escalation: false,
             mode: "balanced".into(),
             project_policies: vec![],
+            decompose: false,
+            artificial_analysis_key: String::new(),
             unclear_threshold: 0.7,
             catalog: crate::router::default_catalog(),
             rank_every_hours: 24,

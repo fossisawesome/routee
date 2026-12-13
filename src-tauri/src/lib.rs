@@ -1,6 +1,7 @@
 //! routee: a minimal, TUI-style harness around Claude Code and Codex.
 
 mod accounts;
+mod artificial_analysis;
 mod alerts;
 mod agent_tools;
 mod artifacts;
@@ -28,6 +29,8 @@ mod ranking;
 mod router;
 mod redact;
 mod router_log;
+mod router_heuristic;
+mod router_stats;
 mod seal;
 mod skills;
 mod store;
@@ -329,6 +332,16 @@ mod pasted_tests {
 }
 
 #[tauri::command]
+fn router_stats() -> router_stats::Stats {
+    router_stats::load()
+}
+
+#[tauri::command]
+async fn refresh_benchmarks(e: Eng<'_>) -> Res<usize> {
+    e.refresh_benchmarks().await.map_err(err)
+}
+
+#[tauri::command]
 fn get_judge_prompt() -> String {
     Engine::judge_prompt()
 }
@@ -421,7 +434,10 @@ fn add_account(e: Eng, name: String, plan: String, token_budget_5h: u64) -> Res<
         token_budget_week: 0,
     };
     let a = acct.clone();
-    e.update_cfg(|c| c.accounts.push(a)).map_err(err)?;
+    e.update_cfg(|c| {
+        c.accounts.push(a);
+    })
+    .map_err(err)?;
     e.emit(UiEvent::Accounts);
     Ok(acct)
 }
@@ -1143,7 +1159,9 @@ pub fn run() {
             pending_questions,
             answer_question,
             route_preview,
+            router_stats,
             get_judge_prompt,
+            refresh_benchmarks,
             save_judge_prompt,
             save_pasted_image,
             read_image_file,

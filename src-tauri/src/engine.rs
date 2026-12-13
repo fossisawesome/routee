@@ -724,8 +724,10 @@ impl Engine {
     /// `system` is the standing instructions and goes in the system slot where the runner has one.
     /// Every call is counted against the judge model (audit 6.4).
     async fn ask_judge(&self, model: &str, system: &str, user: &str, timeout: Duration) -> anyhow::Result<String> {
-        self.record(model, |s| s.judge_calls += 1);
-        self.ask_once_as(model, system, user, timeout.max(Duration::from_secs(30)), true).await
+        let sent = format!("{system}{user}");
+        let reply = self.ask_once_as(model, system, user, timeout.max(Duration::from_secs(30)), true).await;
+        self.record(model, |s| s.add_judge_call(&sent, reply.as_deref().ok()));
+        reply
     }
 
     /// What is usable right now: the input to `router::usable`.
@@ -803,7 +805,7 @@ impl Engine {
     /// Decides model and effort for a prompt. Never fails: without a judgment it takes a fixed pick.
     /// Returns the decision, the prompt with overrides stripped, and whether `/go` was given.
     pub async fn route(&self, raw_prompt: &str, mode: &str) -> (Decision, String, bool) {
-        self.route_for(raw_prompt, mode, 0, &[], None, None, None).await
+        self.route_for(raw_prompt, mode, 0, &[], 0, None, None, None).await
     }
 
     /// `route` for a session. `attached` is how many files came with the prompt (for the route log).
@@ -816,6 +818,8 @@ impl Engine {
         mode: &str,
         attached: usize,
         attached_notes: &[String],
+        // Characters of attached text that go in the prompt, for the context-window check.
+        attached_chars: usize,
         pin: Option<&str>,
         effort_pin: Option<Effort>,
         session: Option<&crate::store::Session>,
@@ -865,12 +869,11 @@ impl Engine {
             prefer_free: mode_p.prefer_free,
             free_only: ov.free_only || mode_p.free_only || rule.free_only,
             needs_vision: router::notes_have_images(attached_notes),
-            needs_tokens: router::needed_tokens(conv_tokens, prompt.chars().count(), 0),
+            needs_tokens: router::needed_tokens(conv_tokens, prompt.chars().count(), attached_chars),
             cooling: self.cooldowns.lock().unwrap().active(now()),
             home_provider: session.and_then(|s| router::home_provider(&s.entries)),
         };
         let cache_key = router::judge_cache_key(&judged, &history, last.as_deref());
-        let cached_judgment = self.judge_cache.lock().unwrap().get(&cache_key, now());
         let mut confidence: Option<f32> = None;
         let started = Instant::now();
 
@@ -880,6 +883,7 @@ impl Engine {
         let mut why: String;
         let (mut judge_error, mut judged_by) = (None, None);
 
+        let mut benchmarks = None;
         let fully_overridden = ov.model.is_some() && (ov.effort.is_some() || effort_pin.is_some());
         if !cfg.router.enabled {
             why = "router off".into();
@@ -893,16 +897,6 @@ impl Engine {
             // A short follow-up ("yes, go ahead") keeps the level of the session's last turn.
             level = session.and_then(|s| router::last_route_level(&s.entries)).unwrap_or(Level::Mid);
             why = "short prompt, not judged".into();
-        } else if let Some((j, by)) = cached_judgment {
-            // The same request in the same conversation was judged a moment ago (a re-send after a
-            // question, a regenerate, `/go`): the answer stands.
-            confidence = j.confidence;
-            (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
-            judged_by = Some(by);
-        } else if self.judge_breaker.lock().unwrap().is_open(now()) {
-            why = "judge paused after repeated failures".into();
-            judge_error = Some(why.clone());
-            (level, effort, why) = router::kept_last_pick(session.map(|s| s.entries.as_slice()).unwrap_or(&[]), level, effort, why);
         } else {
             let chain = self.judge_chain(&cfg);
             let current = last.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| format!("{} ({})", m.alias, m.level.as_str()));
@@ -910,38 +904,40 @@ impl Engine {
             // A judge outside the user's own Claude and Codex accounts sees less of the chat.
             let outside = chain.first().is_some_and(|m| !matches!(Self::model_entry(&cfg, m).provider.as_str(), "claude" | "codex"));
             let seen = if outside { router::clip_history(&history, 150, 1500) } else { history.clone() };
-            let user = router::judge_user(&Self::learned_examples(), &judged, &seen, current.as_deref());
+            benchmarks = crate::artificial_analysis::load_cache();
+            let bench = self.benchmark_table(&cfg, benchmarks.as_ref());
+            let user = router::judge_user_with(&Self::learned_examples(), &judged, &seen, current.as_deref(), &bench);
             let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
-            // Each judge in the chain gets a try. A reply that doesn't parse gets one retry from the
-            // same judge; a judge that can't answer hands over to the next one.
-            why = "judge failed".into();
-            let mut run = router::JudgeRun::new(chain.clone());
-            while let Some(model) = run.next().map(str::to_string) {
-                let reply = self.ask_judge(&model, &system, &user, timeout).await.map_err(|e| e.to_string());
-                run.record(reply);
-            }
-            if chain.is_empty() {
-                why = "no judge model can run".into();
-                judge_error = Some(why.clone());
-            } else {
-                self.judge_breaker.lock().unwrap().record(run.answered.is_some(), now());
-            }
-            match run.answered.take() {
-                Some((model, j)) => {
-                    self.judge_cache.lock().unwrap().put(cache_key.clone(), now(), j.clone(), model.clone());
+            // The cache, the breaker and the judge chain are one tested step (router::judge_stage).
+            let stage = router::judge_stage(&self.judge_cache, &self.judge_breaker, &cache_key, chain, now(), |model: String| {
+                let (system, user) = (&system, &user);
+                async move { self.ask_judge(&model, system, user, timeout).await.map_err(|e| e.to_string()) }
+            })
+            .await;
+            let entries: &[crate::store::Entry] = session.map(|s| s.entries.as_slice()).unwrap_or(&[]);
+            match stage {
+                router::JudgeStage::Cached(j, by) | router::JudgeStage::Answered(j, by) => {
                     confidence = j.confidence;
                     (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
-                    judged_by = Some(model);
+                    judged_by = Some(by);
                 }
-                None => {
-                    if !chain.is_empty() {
-                        why = "judge failed".into();
-                        judge_error = run.last_error.take();
-                    }
-                    let entries: &[crate::store::Entry] = session.map(|s| s.entries.as_slice()).unwrap_or(&[]);
-                    (level, effort, why) = router::kept_last_pick(entries, level, effort, why);
+                router::JudgeStage::Paused => {
+                    why = "judge paused after repeated failures".into();
+                    judge_error = Some(why.clone());
+                    (level, effort, why) = router::fallback_pick(entries, &prompt, level, effort, why);
                 }
-            }        }
+                router::JudgeStage::NoJudge => {
+                    why = "no judge model can run".into();
+                    judge_error = Some(why.clone());
+                    (level, effort, why) = router::fallback_pick(entries, &prompt, level, effort, why);
+                }
+                router::JudgeStage::Failed(err) => {
+                    why = "judge failed".into();
+                    judge_error = err;
+                    (level, effort, why) = router::fallback_pick(entries, &prompt, level, effort, why);
+                }
+            }
+        }
         let judged_pick = (level, effort);
         let judge_ms = started.elapsed().as_millis() as u64;
         // Confidence, tempering and the stay-on-the-session-model rule: one pure step (router::adjust_pick).
@@ -1031,6 +1027,11 @@ impl Engine {
         }
         if !d.model.is_empty() {
             d.judge_error = judge_error;
+        }
+        if forced.is_none() && pin.is_none() && effort_pin.is_none() && !ov.any_choice() {
+            if let Some(cache) = benchmarks.filter(|c| !crate::artificial_analysis::is_stale(Some(c), now())) {
+                router::prefer_value(&mut d, catalog, &ctx, &opts, &cache.rows);
+            }
         }
         d.judged_by = judged_by;
         d.questions = questions;
@@ -1347,8 +1348,38 @@ impl Engine {
         self.session(session_id)?;
         // The judge can take seconds; a stop during it ends the turn at once (dropping the
         // judge's run kills it).
+        // Numbered steps (audit 4.9) run as separate turns, each routed on its own. The first step
+        // carries the attachments; the others go in as their own user messages.
+        if cfg.router.enabled && cfg.router.decompose {
+            if let Some(steps) = router::split_steps(raw_prompt) {
+                self.notice(session_id, "dim", format!("split into {} steps, each routed on its own", steps.len()));
+                let no_notes: &[String] = &[];
+                for (i, step) in steps.iter().enumerate() {
+                    if cancelled.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    if i > 0 {
+                        self.push(session_id, Entry::User { text: step.clone(), ts: now() });
+                    }
+                    let first = i == 0;
+                    Box::pin(self.clone().turn(
+                        session_id,
+                        step,
+                        if first { attached } else { "" },
+                        mode,
+                        if first { attached_files } else { 0 },
+                        if first { attached_notes } else { no_notes },
+                        first_turn && first,
+                        opts,
+                        cancelled,
+                    ))
+                    .await?;
+                }
+                return Ok(());
+            }
+        }
         let snapshot = self.session(session_id).ok();
-        let routed = self.route_for(raw_prompt, mode, attached_files, attached_notes, opts.pin.as_deref(), opts.effort, snapshot.as_ref());
+        let routed = self.route_for(raw_prompt, mode, attached_files, attached_notes, attached.chars().count(), opts.pin.as_deref(), opts.effort, snapshot.as_ref());
         tokio::pin!(routed);
         let (decision, mut prompt, go) = loop {
             tokio::select! {
@@ -3291,7 +3322,39 @@ impl Engine {
     }
 
     /// Re-ranks when the configured interval has passed. Called at start and hourly.
+    /// The Claude and GPT rows of the Artificial Analysis table for the judge, or empty when there is no
+    /// cached table or the table has nothing for the accounts the user has.
+    fn benchmark_table(&self, cfg: &Config, cache: Option<&crate::artificial_analysis::Cache>) -> String {
+        let Some(cache) = cache else { return String::new() };
+        let mut families = vec![];
+        if self.claude_available(cfg) {
+            families.push("claude-");
+        }
+        if self.codex_available(cfg) {
+            families.push("gpt-");
+        }
+        crate::artificial_analysis::judge_table(&cache.rows, &families, 40)
+    }
+
+    /// Fetches the benchmark table and caches it: the API with the user's key when there is one,
+    /// otherwise the public leaderboard page. Returns the number of rows, or why it failed.
+    pub async fn refresh_benchmarks(&self) -> anyhow::Result<usize> {
+        let cfg = self.cfg();
+        let (rows, source) = match crate::artificial_analysis::key(&cfg.router.artificial_analysis_key) {
+            Some(key) => (crate::artificial_analysis::fetch_all(&key).await?, "api"),
+            None => (crate::artificial_analysis::fetch_leaderboard().await?, "leaderboard"),
+        };
+        let n = rows.len();
+        crate::artificial_analysis::save_cache(&crate::artificial_analysis::Cache { fetched_at: now(), source: source.into(), rows })?;
+        Ok(n)
+    }
+
     pub async fn rank_if_due(&self) {
+        if crate::artificial_analysis::is_stale(crate::artificial_analysis::load_cache().as_ref(), now()) {
+            if let Err(e) = self.refresh_benchmarks().await {
+                eprintln!("routee: benchmarks not refreshed: {e}");
+            }
+        }
         let hours = self.cfg().router.rank_every_hours;
         if hours > 0 && now() - self.state().last_ranked >= hours as i64 * 3600 {
             let r = self.rank_models().await;
@@ -3698,6 +3761,11 @@ fn design_tool(cwd: &str, tool: &str, args: &Value) -> anyhow::Result<String> {
 /// The same decision, moved onto another catalog model.
 fn with_model(d: &Decision, m: &ModelEntry) -> Decision {
     let mut d = d.clone();
+    if d.model != m.id {
+        if let Some(e) = d.trace.fallback_effort {
+            d.effort = e.clamp_to(&m.effort_options());
+        }
+    }
     d.model = m.id.clone();
     d.alias = m.alias.clone();
     d.provider = m.provider.clone();

@@ -22,6 +22,7 @@
   import Toggle from "../components/Toggle.svelte";
   import { toast } from "../toasts.svelte";
   import { duration } from "../format";
+  import { statCells } from "../judge-stats";
   import { rebuild } from "../rebuild";
   import { routes } from "../routes";
   import { store } from "../state.svelte";
@@ -62,6 +63,9 @@
   const aliasOf = (id: string) => store.config.router.catalog.find((m) => m.id === id)?.alias ?? id;
 
   let judgePrompt = $state("");
+  let stats = $state<import("../api").RouterStats | null>(null);
+  api.routerStats().then((s) => (stats = s)).catch(() => {});
+  const refreshBenchmarks = () => api.refreshBenchmarks().then((n) => toast(`Benchmarks refreshed: ${n} models`, "ok")).catch((e) => toast(String(e), "err"));
   api.getJudgePrompt().then((t) => (judgePrompt = t));
   const savePrompt = () => api.saveJudgePrompt(judgePrompt).then(() => toast("Judge prompt saved", "ok"));
   const resetPrompt = () => api.saveJudgePrompt("").then(() => api.getJudgePrompt()).then((t) => { judgePrompt = t; toast("Reset to default", "ok"); });
@@ -144,6 +148,7 @@
         <Toggle label="Ask for more context when a prompt is vague" get={(x) => x.router.ask_when_unclear} set={(x, v) => (x.router.ask_when_unclear = v)} />
         <Toggle label="Plan with a strong model, edit with the routed model" get={(x) => x.router.two_phase} set={(x, v) => (x.router.two_phase = v)} hint="For judged light or mid tasks: a strong model plans in read-only mode, then the routed model makes the changes. Extra model call." />
         <Toggle label="Allow mid-turn escalation" get={(x) => x.router.mid_turn_escalation} set={(x, v) => (x.router.mid_turn_escalation = v)} hint="The running model can request one stronger model when it gets stuck. Work so far is handed off. Extra model call." />
+        <Toggle label="Split numbered steps into separate turns" get={(x) => x.router.decompose} set={(x, v) => (x.router.decompose = v)} hint="Each step of a numbered request is routed on its own" />
         <Toggle label="Learn from overrides" get={(x) => x.router.learn_from_overrides} set={(x, v) => (x.router.learn_from_overrides = v)} hint="Your /picks become judge examples" />
         <div class="form">
           <label for="judge-model">Judge model</label>
@@ -179,6 +184,28 @@
   <div class="part">
     {#key rev}<Catalog {showAll} onshowall={() => { showAll = true; refresh(); }} {refresh} />{/key}
   </div>
+  {#if stats && stats.by_judge.length}
+    <Card title="Judge results">
+      <div class="dim t-small">From the route log: how each judge and judge prompt version has done. Changed: the routed level differs from the judge's. Corrected: the next prompt pushed back.</div>
+      {#each [{ title: "Judge model", rows: stats.by_judge }, { title: "Prompt version", rows: stats.by_prompt }] as { title, rows }}
+        <table class="t-small">
+          <thead><tr><th>{title}</th><th>Prompts</th><th>Failed</th><th>Speed</th><th>Changed</th><th>Corrected</th><th>Tool errors</th></tr></thead>
+          <tbody>
+            {#each rows as r}{@const c = statCells(r)}<tr><td class="mono">{c.key}</td><td>{c.decisions}</td><td>{c.failed}</td><td>{c.ms}</td><td>{c.changed}</td><td>{c.corrected}</td><td>{c.toolErrors}</td></tr>{/each}
+          </tbody>
+        </table>
+      {/each}
+    </Card>
+  {/if}
+  <Card title="Benchmarks">
+    <div class="dim t-small">Artificial Analysis lists each model and effort level with an intelligence index and a price. The judge sees the Claude and GPT rows. Get a key at artificialanalysis.ai; it is stored in your routee settings, not in the app. With no key, routee reads the public leaderboard page instead (one row per model at its default effort, with the cost of a task).</div>
+    <div class="form">
+      <Field id="aa-key" label="Artificial Analysis key" type="password" get={(x) => x.router.artificial_analysis_key} save={(x, v) => (x.router.artificial_analysis_key = v.trim())} width="320px" />
+    </div>
+    <div class="hstack">
+      <Button onclick={refreshBenchmarks}>Refresh benchmarks</Button>
+    </div>
+  </Card>
   <Card title="Judge prompt">
     <div class="dim t-small">~/.routee/router/judge.md · the judge scores six axes and replies with JSON: axes, level, effort, why, questions.</div>
     <textarea id="judge-prompt" class="field mono" rows="14" spellcheck="false" aria-label="Judge system prompt" bind:value={judgePrompt}></textarea>
