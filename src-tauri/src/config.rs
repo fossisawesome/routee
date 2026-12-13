@@ -335,8 +335,12 @@ pub struct RouterConfig {
     /// Model id (`provider/model`) of the judge that ranks prompts. Empty: automatic, see
     /// `router::auto_judge` (Haiku or GPT Luna, by the first sign-in). Free models are never used.
     pub judge_model: String,
+    pub judge_fallback: bool,
+    pub judge_allowed_models: Vec<String>,
     pub judge_timeout_ms: u64,
-    /// Prompts shorter than this skip the judge and take mid level, medium effort.
+    pub claude_judge_timeout_ms: u64,
+    pub codex_judge_timeout_ms: u64,
+    /// Short acknowledgements inherit the previous pick. Zero disables local skips.
     pub skip_short_chars: usize,
     pub learn_from_overrides: bool,
     /// Stop and show the judge's questions when a prompt is too vague for a good result.
@@ -423,7 +427,11 @@ impl Default for RouterConfig {
             judge_enabled: true,
             second_judge: false,
             judge_model: String::new(),
+            judge_fallback: false,
+            judge_allowed_models: vec![],
             judge_timeout_ms: 8000,
+            claude_judge_timeout_ms: 30000,
+            codex_judge_timeout_ms: 30000,
             skip_short_chars: 40,
             learn_from_overrides: true,
             ask_when_unclear: true,
@@ -888,8 +896,8 @@ enabled = true
         assert!(!pickle.pinned, "old entries are left to ranking");
         assert_eq!(pickle.level_by, "");
         assert!(migrate(&mut cfg));
-        assert_eq!(cfg.router.catalog[0].id, "codex/default");
-        assert_eq!(cfg.router.catalog.len(), 1, "the old free Zen entry is dropped: routee doesn't use free models");
+        assert!(cfg.router.catalog.iter().all(|m| m.id != "codex/default"), "no codex/default entry is added");
+        assert!(cfg.router.catalog.is_empty(), "the old free Zen entry is dropped: routee doesn't use free models");
         assert_eq!(cfg.router.judge_model, "", "a free judge goes back to automatic");
         assert!(!migrate(&mut cfg), "runs once");
         assert_eq!(cfg.router.rank_every_hours, 24);

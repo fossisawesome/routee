@@ -42,8 +42,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     goes for API ids such as `anthropic/claude-sonnet-6-1`.
   - OpenAI models use published coding scores across Codex and API providers. The model catalog
     shows the benchmark and score on each ranked entry. An OpenAI model without a cataloged score
-    uses the light fallback and is marked unbenchmarked. `codex/default` is a frontier routing
-    alias used before Codex provides concrete model IDs.
+    uses the light fallback and is marked unbenchmarked.
   - Zen's models change often. Every 24 hours (or on "rank now"), routee reads Zen's
     public model list, adds new paid chat models (switched off until you turn them on), and turns off ones
     that have left it. If the judge model itself disappears, the judge goes back to automatic.
@@ -92,8 +91,7 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     manual and plan run read-only.
   - Codex's models are listed one by one, like Claude's: routee asks Codex for its model list
     (`model/list`) at start and on each ranking and adds them as `codex/<model>`. The same
-    benchmark tiers apply to the CLI's preferred model. `codex/default` (let Codex choose) is
-    turned off once the list arrives, and is used when Codex can't list its models.
+    benchmark tiers apply to the CLI's preferred model. The catalog has no `codex/default` entry.
 - **Claude Code models.** At startup and on each ranking, routee asks Claude Code for the model
   picker list using the first enabled Claude account. If discovery fails, the catalog keeps its
   last entries, including the starting aliases on a fresh install.

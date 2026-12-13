@@ -270,8 +270,46 @@ fn respond_permission(e: Eng, request_id: String, allow: bool, always: bool, mes
 // ---------- router ----------
 
 #[tauri::command]
-async fn route_preview(e: Eng<'_>, prompt: String, mode: String) -> Res<router::Decision> {
-    Ok(e.route(&prompt, &mode).await.0)
+async fn route_preview(e: Eng<'_>, prompt: String, mode: String, session_id: Option<String>) -> Res<router::Decision> {
+    let session = session_id.as_deref().map(|id| e.session(id)).transpose().map_err(err)?;
+    Ok(e.route_for(&prompt, &mode, 0, &[], 0, None, None, session.as_ref(), true).await.0)
+}
+
+#[tauri::command]
+async fn route_estimate(e: Eng<'_>, prompt: String, mode: String, session_id: Option<String>, model: Option<String>, effort: Option<router::Effort>) -> Res<serde_json::Value> {
+    let session = session_id.as_deref().map(|id| e.session(id)).transpose().map_err(err)?;
+    let (d, _, _) = e.route_with_options(&prompt, &mode, 0, &[], 0, model.as_deref(), effort, session.as_ref(), true, true).await;
+    let m = Engine::model_entry(&e.cfg(), &d.model);
+    let input = session.as_ref().map(|s| router::conversation_tokens(&s.entries).max(s.context_tokens)).unwrap_or(0) + (prompt.chars().count() as u64).div_ceil(4);
+    let cost = match (m.price_in, m.price_out) {
+        (Some(i), Some(o)) if m.provider != "claude" && m.provider != "codex" => Some(router::api_cost(Some(i), Some(o), input, 1000)),
+        _ => None,
+    };
+    Ok(serde_json::json!({"decision": d, "cost_usd": cost}))
+}
+
+#[tauri::command]
+fn route_feedback(e: Eng<'_>, session_id: String, route_id: String, direction: String) -> Res<()> {
+    e.route_feedback(&session_id, &route_id, &direction).map_err(err)
+}
+
+#[tauri::command]
+fn judge_health(e: Eng<'_>) -> serde_json::Value {
+    let cfg = e.cfg();
+    let chain = e.judge_chain(&cfg);
+    let rows: Vec<_> = e.state().model_stats.into_iter().filter(|(_, s)| s.judge_calls > 0).map(|(model, s)| serde_json::json!({"model":model,"calls":s.judge_calls,"failures":s.judge_failures,"avg_ms":s.judge_ms / u64::from(s.judge_calls)})).collect();
+    serde_json::json!({"chain":chain,"models":rows})
+}
+
+#[tauri::command]
+async fn export_route_log(model: String) -> Res<Option<String>> {
+    let rows = tauri::async_runtime::spawn_blocking(crate::router_stats::load_rows).await.map_err(err)?;
+    let text = rows.iter().filter(|r| model.is_empty() || r.decision["model"] == model).map(|r| serde_json::json!({"decision":r.decision,"outcome":r.outcome,"followup":r.followup}).to_string()).collect::<Vec<_>>().join("\n");
+    let dir = config::routee_home().join("outputs").join("78f09c0e-4ce0-4cf2-88f8-f3bd302f42b7");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let file = dir.join(format!("route-log-{}.jsonl", uuid::Uuid::new_v4()));
+    std::fs::write(&file, text).map_err(err)?;
+    Ok(Some(file.display().to_string()))
 }
 
 /// Extension for a pasted image: only the formats the models take; anything else becomes png.
@@ -347,11 +385,13 @@ fn get_judge_prompt() -> String {
 }
 
 #[tauri::command]
-fn save_judge_prompt(text: String) -> Res<()> {
+async fn save_judge_prompt(e: Eng<'_>, text: String) -> Res<Option<String>> {
+    let check = !text.trim().is_empty() && text != Engine::judge_prompt();
     let p = Engine::judge_prompt_path();
     std::fs::create_dir_all(p.parent().unwrap()).map_err(err)?;
     let text = if text.trim().is_empty() { router::DEFAULT_JUDGE_PROMPT.to_string() } else { text };
-    std::fs::write(p, text).map_err(err)
+    std::fs::write(p, &text).map_err(err)?;
+    Ok(if check { e.validate_judge_prompt(&text).await.err().map(|e| e.to_string()) } else { None })
 }
 
 // ---------- accounts ----------
@@ -1165,6 +1205,10 @@ pub fn run() {
             pending_questions,
             answer_question,
             route_preview,
+            route_estimate,
+            route_feedback,
+            judge_health,
+            export_route_log,
             router_stats,
             get_judge_prompt,
             refresh_benchmarks,

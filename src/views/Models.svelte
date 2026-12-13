@@ -52,7 +52,7 @@
     if (!testText.trim() || judging) return;
     judging = true;
     try {
-      preview = await api.routePreview(testText, store.mode);
+      preview = await api.routePreview(testText, store.mode, store.currentSession ?? null);
     } catch (e) {
       toast(String(e), "err");
     }
@@ -66,7 +66,20 @@
   api.routerStats().then((s) => (stats = s)).catch(() => {});
   const refreshBenchmarks = () => api.refreshBenchmarks().then((n) => toast(`Benchmarks refreshed: ${n} models`, "ok")).catch((e) => toast(String(e), "err"));
   api.getJudgePrompt().then((t) => (judgePrompt = t));
-  const savePrompt = () => api.saveJudgePrompt(judgePrompt).then(() => toast("Judge prompt saved", "ok"));
+  let savingPrompt = $state(false);
+  const savePrompt = async () => {
+    if (savingPrompt) return;
+    savingPrompt = true;
+    try {
+      const warning = await api.saveJudgePrompt(judgePrompt);
+      if (warning) toast("Saved, but judge validation failed. " + warning, "err");
+      else toast("Judge prompt saved", "ok");
+    } catch (error) {
+      toast(String(error), "err");
+    } finally {
+      savingPrompt = false;
+    }
+  };
   const resetPrompt = () => api.saveJudgePrompt("").then(() => api.getJudgePrompt()).then((t) => { judgePrompt = t; toast("Reset to default", "ok"); });
 </script>
 
@@ -78,6 +91,7 @@
     <div class="stack-lg">
       <div class="part">
         <Card title="Test a prompt">
+          <div class="dim t-small">{store.currentSession ? "Uses the current chat history and routing rules." : "No chat selected. Testing without history."}</div>
           <div class="hstack">
             <input id="test-prompt" class="field" placeholder="Type a prompt to see where it routes" aria-label="Prompt to test" bind:value={testText} onkeydown={(e) => e.key === "Enter" && run()} />
             <Button kind="primary" disabled={judging} onclick={run}>{judging ? "Judging…" : "Test"}</Button>
@@ -142,9 +156,10 @@
     <div class="stack-lg">
       <Card title="Routing">
         <Toggle label="Router on" get={(x) => x.router.enabled} set={(x, v) => (x.router.enabled = v)} />
-        <Toggle label="AI judge ranks prompts" get={(x) => x.router.judge_enabled} set={(x, v) => (x.router.judge_enabled = v)} hint="Strong · medium when off or failing" />
+        <Toggle label="AI judge ranks prompts" get={(x) => x.router.judge_enabled} set={(x, v) => (x.router.judge_enabled = v)} hint="The judge receives your request, recent chat, attachment names and sizes, and up to 12 saved overrides. Routee filters common secrets, but may miss some. Fallback judges can use Claude or Codex quota." />
         <Toggle label="Ask for more context when a prompt is vague" get={(x) => x.router.ask_when_unclear} set={(x, v) => (x.router.ask_when_unclear = v)} />
         <Toggle label="Plan with a strong model, edit with the routed model" get={(x) => x.router.two_phase} set={(x, v) => (x.router.two_phase = v)} hint="For judged light or mid tasks: a strong model plans in read-only mode, then the routed model makes the changes. Extra model call." />
+        <Toggle label="Allow backup judges" get={(x) => x.router.judge_fallback} set={(x,v) => (x.router.judge_fallback = v)} hint="If the chosen judge fails, try Haiku or Codex Luna. With this off, routee uses the last route or a local estimate." />
         <Toggle label="Second opinion for expensive routes" get={(x) => x.router.second_judge} set={(x, v) => (x.router.second_judge = v)} hint="Ask another available judge for strong, frontier or API work. The higher level wins. Adds a model call." />
         <Toggle label="Allow mid-turn escalation" get={(x) => x.router.mid_turn_escalation} set={(x, v) => (x.router.mid_turn_escalation = v)} hint="The running model can request one stronger model when it gets stuck. Work so far is handed off. Extra model call." />
         <Toggle label="Split numbered steps into separate turns" get={(x) => x.router.decompose} set={(x, v) => (x.router.decompose = v)} hint="Each step of a numbered request is routed on its own" />
@@ -153,7 +168,9 @@
           <label for="judge-model">Judge model</label>
           <Select id="judge-model" value={c.router.judge_model} onchange={(v) => store.saveConfig((x) => (x.router.judge_model = v))}
             options={[{ value: "", label: "Auto: Haiku or GPT Luna, by first sign-in" }, ...judgeOpts.map((m) => ({ value: m, label: m }))]} />
-          <Field id="judge-timeout" label="Timeout (ms)" get={(x) => x.router.judge_timeout_ms} save={(x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000))} type="number" width="120px" />
+          <Field id="judge-timeout" label="API timeout (ms)" get={(x) => x.router.judge_timeout_ms} save={(x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000))} type="number" width="120px" />
+          <Field id="claude-judge-timeout" label="Claude timeout (ms)" get={(x) => x.router.claude_judge_timeout_ms} save={(x, v) => (x.router.claude_judge_timeout_ms = Math.max(500, Number(v) || 30000))} type="number" width="120px" />
+          <Field id="codex-judge-timeout" label="Codex timeout (ms)" get={(x) => x.router.codex_judge_timeout_ms} save={(x, v) => (x.router.codex_judge_timeout_ms = Math.max(500, Number(v) || 30000))} type="number" width="120px" />
           <Field id="skip-short" label="Skip under (chars)" get={(x) => x.router.skip_short_chars} save={(x, v) => (x.router.skip_short_chars = Math.max(0, Number(v) || 0))} type="number" width="120px" />
           <Field id="unclear" label="Ask at ambiguity ≥" get={(x) => x.router.unclear_threshold} save={(x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7)))} type="number" step={0.05} width="120px" />
         </div>
@@ -205,10 +222,11 @@
     </div>
   </Card>
   <Card title="Judge prompt">
-    <div class="dim t-small">~/.routee/router/judge.md · the judge scores six axes and replies with JSON: axes, level, effort, why, questions.</div>
+    <div class="dim t-small">Saving changes tests the prompt on two sample requests using your judge. These calls use quota. A failed check shows a warning.</div>
+    <div class="dim t-small">~/.routee/router/judge.md · the judge returns six scores, required capabilities, task type, confidence, reasons and questions. Routee computes the level and effort.</div>
     <textarea id="judge-prompt" class="field mono" rows="14" spellcheck="false" aria-label="Judge system prompt" bind:value={judgePrompt}></textarea>
     <div class="hstack">
-      <Button kind="primary" onclick={savePrompt}>Save</Button>
+      <Button kind="primary" disabled={savingPrompt} onclick={savePrompt}>Save</Button>
       <Button onclick={resetPrompt}>Reset to default</Button>
     </div>
   </Card>

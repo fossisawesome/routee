@@ -30,6 +30,7 @@ pub struct ZenModel {
     pub output: u64,
     pub tools: bool,
     pub reasoning: bool,
+    pub vision: Option<bool>,
     pub efforts: Vec<String>,
     pub open_weights: bool,
     pub price_in: Option<f64>,
@@ -79,6 +80,8 @@ pub fn parse_zen(v: &Value) -> Vec<ZenModel> {
                         context: n(m, "/limit/context"),
                         output: n(m, "/limit/output"),
                         tools: m.pointer("/capabilities/tools/supported").and_then(|x| x.as_bool()).unwrap_or(false),
+                        vision: m.pointer("/modalities/input").and_then(Value::as_array)
+                            .map(|items| items.iter().any(|kind| kind == "image")),
                         reasoning: m.pointer("/capabilities/reasoning/supported").and_then(|x| x.as_bool()).unwrap_or(false),
                         efforts: m
                             .pointer("/capabilities/reasoning/effort")
@@ -217,9 +220,6 @@ fn openai_benchmark(id: &str) -> Option<(Level, String)> {
 
 pub fn apply_openai_ranks(catalog: &mut [ModelEntry]) {
     for e in catalog.iter_mut().filter(|e| !e.pinned && is_openai_model(e)) {
-        if e.id == "codex/default" {
-            continue;
-        }
         let (level, source, note) = match openai_benchmark(&e.id) {
             Some((level, note)) => (level, "benchmark", note),
             None => (Level::Light, "unbenchmarked", "No coding benchmark in routee's catalog. Uses the light fallback unless pinned.".into()),
@@ -355,12 +355,13 @@ fn claude_sync_preserves_settings_and_tracks_picker_changes() {
 }
 
 /// Brings the Codex part of the catalog in line with the models Codex lists (never called with an
-/// empty list). Listed models use their benchmark tier. Models that leave the list are turned off, and `codex/default`
-/// steps aside once the real models are there. New entries go where `codex/default` sits, so
-/// Codex keeps its place in the catalog order.
+/// empty list). Listed models use their benchmark tier. Models that leave the list are turned off.
+/// New entries go at the front, so Codex leads the catalog. A `codex/default` entry from an older
+/// catalog is dropped: routee no longer lists Codex's default as a model.
 pub fn sync_codex(catalog: &mut Vec<ModelEntry>, models: &[crate::codex::CodexModel]) -> SyncReport {
     let mut r = SyncReport::default();
-    for e in catalog.iter_mut().filter(|e| e.provider == "codex" && e.id != "codex/default") {
+    catalog.retain(|e| e.id != "codex/default");
+    for e in catalog.iter_mut().filter(|e| e.provider == "codex") {
         let listed = models.iter().any(|m| format!("codex/{}", m.id) == e.id);
         if !listed && !e.unlisted {
             e.unlisted = true;
@@ -374,7 +375,7 @@ pub fn sync_codex(catalog: &mut Vec<ModelEntry>, models: &[crate::codex::CodexMo
             r.back.push(e.alias.clone());
         }
     }
-    let mut at = catalog.iter().position(|e| e.id == "codex/default").unwrap_or(0);
+    let mut at = 0;
     // The default first, so it leads the Codex entries.
     let mut ordered: Vec<&crate::codex::CodexModel> = models.iter().collect();
     ordered.sort_by_key(|m| !m.is_default);
@@ -382,25 +383,16 @@ pub fn sync_codex(catalog: &mut Vec<ModelEntry>, models: &[crate::codex::CodexMo
         let id = format!("codex/{}", m.id);
         if let Some(e) = catalog.iter_mut().find(|e| e.id == id) {
             e.efforts = m.efforts.clone();
+            e.vision = m.vision.or(e.vision);
             continue;
         }
         let taken: Vec<String> = catalog.iter().map(|e| e.alias.clone()).collect();
         let alias = available_alias(&m.id, &taken, "codex");
         r.added.push(alias.clone());
-        let entry = ModelEntry { id, alias, provider: "codex".into(), enabled: true, efforts: m.efforts.clone(), ..Default::default() };
+        let entry = ModelEntry { id, alias, provider: "codex".into(), enabled: true, vision: m.vision, efforts: m.efforts.clone(), ..Default::default() };
         at = at.min(catalog.len());
         catalog.insert(at, entry);
         at += 1;
-    }
-    if let Some(d) = catalog.iter_mut().find(|e| e.id == "codex/default") {
-        if !d.pinned && !d.unlisted {
-            d.unlisted = true;
-            d.level_note = "replaced by the models Codex lists".into();
-            if d.enabled {
-                d.enabled = false;
-                r.turned_off.push(d.alias.clone());
-            }
-        }
     }
     apply_openai_ranks(catalog);
     r
@@ -414,6 +406,9 @@ pub fn metadata_level(m: &ZenModel, today: jiff::civil::Date) -> (Level, String)
     if ["lightning", "nano", "lite", "mini", "tiny", "small"].iter().any(|w| parts.contains(w)) {
         return (Level::Light, "name marks a small, fast model".into());
     }
+    if let Some(active) = parts.iter().find_map(|p| p.strip_prefix('a')?.strip_suffix('b')?.parse::<u32>().ok()) {
+        return (if active <= 8 { Level::Light } else { Level::Mid }, format!("mixture of experts, {active}B active parameters"));
+    }
     if let Some(b) = param_billions(&id) {
         if b <= 15 {
             return (Level::Light, format!("about {b}B parameters"));
@@ -426,11 +421,15 @@ pub fn metadata_level(m: &ZenModel, today: jiff::civil::Date) -> (Level, String)
         .parse::<jiff::civil::Date>()
         .map(|d| (today.duration_since(d).as_hours() / 24 / 30) as i64)
         .unwrap_or(99);
-    if m.reasoning && m.context >= 200_000 && months <= 6 {
+    let window = if m.price_out.is_some_and(|p| p >= 5.0) { 12 } else { 6 };
+    if m.reasoning && m.context >= 200_000 && (0..=window).contains(&months) {
         return (Level::Strong, format!("reasoning model from the last {} months, {}k context", months.max(1), m.context / 1000));
     }
     if m.reasoning {
         return (Level::Mid, "reasoning model, older or with a shorter context".into());
+    }
+    if m.context == 0 && m.release_date.is_empty() && m.price_out.is_none() {
+        return (Level::Light, "no capability metadata yet".into());
     }
     (Level::Mid, "no strong signal either way".into())
 }
@@ -501,6 +500,10 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
     for e in catalog.iter_mut().filter(|e| e.provider == "zen") {
         if let Some(z) = zen.iter().find(|z| z.id == model_name(e)) {
             e.efforts = z.efforts.clone();
+            e.vision = z.vision.or(e.vision);
+            e.tools = Some(z.tools);
+            e.reasoning = Some(z.reasoning);
+            if z.context > 0 { e.context_tokens = z.context; }
             e.price_in = z.price_in;
             e.price_out = z.price_out;
         }
@@ -525,6 +528,7 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
             level_by: "metadata".into(),
             level_note: why,
             efforts: m.efforts.clone(),
+            vision: m.vision, tools: Some(m.tools), reasoning: Some(m.reasoning), context_tokens: m.context,
             price_in: m.price_in,
             price_out: m.price_out,
             ..Default::default()
@@ -542,17 +546,13 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
     r
 }
 
-/// Fixed tiers for Claude and Codex's default, unless pinned.
+/// Fixed tiers for Claude models, unless pinned.
 pub fn apply_fixed(catalog: &mut [ModelEntry]) {
     for e in catalog.iter_mut().filter(|e| !e.pinned) {
         if let Some(l) = claude_level(&e.id) {
             e.level = l;
             e.level_by = "family".into();
             e.level_note = "Claude tiers are fixed: Opus frontier, Sonnet strong, Haiku mid".into();
-        } else if e.provider == "codex" && e.id == "codex/default" {
-            e.level = Level::Frontier;
-            e.level_by = "codex".into();
-            e.level_note = "Codex's default model is its flagship".into();
         } else if is_unknown_claude(&e.id) {
             e.level = Level::Strong;
             e.level_by = "unknown claude family".into();
@@ -565,6 +565,11 @@ pub fn apply_fixed(catalog: &mut [ModelEntry]) {
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ModelStats {
+    /// Exponentially weighted observations, decaying with a week of inactivity.
+    pub recent_runs: f64,
+    pub recent_losses: f64,
+    pub recent_ms: f64,
+    pub observed_at: i64,
     pub ok: u32,
     pub failed: u32,
     pub refused: u32,
@@ -572,6 +577,8 @@ pub struct ModelStats {
     /// Judge and ranking calls this model answered (audit 6.4). Not a result of its coding work,
     /// so the ranking prompt leaves it out.
     pub judge_calls: u32,
+    pub judge_failures: u32,
+    pub judge_ms: u64,
     /// Estimated tokens sent to and read from this model as judge (about four characters a token;
     /// the CLI runners don't report usage for these calls).
     pub judge_in_tokens: u64,
@@ -584,6 +591,32 @@ pub fn estimate_tokens(text: &str) -> u64 {
 }
 
 impl ModelStats {
+    fn weight(&self, now: i64) -> f64 {
+        0.5_f64.powf((now - self.observed_at).max(0) as f64 / 604800.0)
+    }
+
+    pub fn observe(&mut self, now: i64, loss: bool, ms: u64) {
+        let keep = 0.94 * self.weight(now);
+        self.recent_runs = keep * self.recent_runs + 1.0;
+        self.recent_losses = keep * self.recent_losses + if loss { 1.0 } else { 0.0 };
+        self.recent_ms = keep * self.recent_ms + ms as f64;
+        self.observed_at = now;
+    }
+
+    pub fn reliability(&self, now: i64) -> i32 {
+        let k = self.weight(now);
+        let n = self.recent_runs * k;
+        (1000.0 * (0.5 * n - self.recent_losses * k) / (n + 4.0)) as i32
+    }
+
+    pub fn slow(&self, now: i64) -> i32 {
+        (self.recent_ms * self.weight(now) / (self.recent_runs + 4.0) / 1000.0).min(90.0) as i32
+    }
+
+    pub fn struggling(&self, now: i64) -> bool {
+        self.recent_runs * self.weight(now) >= 6.0 && self.recent_losses * 2.0 >= self.recent_runs
+    }
+
     /// Counts one judge call: what was sent, and the reply if there was one (audit 6.4).
     pub fn add_judge_call(&mut self, sent: &str, reply: Option<&str>) {
         self.judge_calls += 1;
@@ -593,7 +626,7 @@ impl ModelStats {
 
     /// The counts of its coding work, without the judge calls.
     pub fn coding_only(self) -> ModelStats {
-        ModelStats { judge_calls: 0, judge_in_tokens: 0, judge_out_tokens: 0, ..self }
+        ModelStats { judge_calls: 0, judge_failures: 0, judge_ms: 0, judge_in_tokens: 0, judge_out_tokens: 0, ..self }
     }
 }
 
@@ -737,6 +770,16 @@ pub fn meta_for<'a>(e: &ModelEntry, zen: &'a [ZenModel]) -> Option<&'a ZenModel>
 mod tests {
     use super::*;
     use crate::router::default_catalog;
+
+    #[test]
+    fn repeated_failures_lower_priority_until_the_sample_ages_out() {
+        let mut s = ModelStats::default();
+        for _ in 0..10 { s.observe(100, true, 6000); }
+        assert!(s.struggling(100));
+        assert!(s.reliability(100) < 0);
+        assert!(!s.struggling(100 + 604800 * 2));
+        assert_eq!(s.reliability(100 + 604800 * 20), 0);
+    }
 
     fn zen() -> Vec<ZenModel> {
         parse_zen(&serde_json::from_str(include_str!("testdata/zen_models.json")).unwrap())
@@ -894,27 +937,26 @@ mod tests {
     }
 
     #[test]
-    fn codex_models_replace_the_default_entry_and_keep_its_place() {
+    fn codex_models_lead_the_catalog_and_no_codex_default_is_added() {
         use crate::codex::CodexModel;
         let mut cat = default_catalog();
         let models = vec![
-            CodexModel { id: "gpt-5.4-mini".into(), name: "mini".into(), is_default: false, efforts: vec![] },
-            CodexModel { id: "gpt-x-codex".into(), name: "codex".into(), is_default: true, efforts: vec!["low".into(), "high".into()] },
+            CodexModel { vision: None, id: "gpt-5.4-mini".into(), name: "mini".into(), is_default: false, efforts: vec![] },
+            CodexModel { vision: None, id: "gpt-x-codex".into(), name: "codex".into(), is_default: true, efforts: vec!["low".into(), "high".into()] },
         ];
         let r = sync_codex(&mut cat, &models);
         assert_eq!(r.added, vec!["gpt-x-codex", "gpt-5.4-mini"]);
-        assert_eq!(cat[0].id, "codex/gpt-x-codex", "the default leads, where codex/default was");
+        assert_eq!(cat[0].id, "codex/gpt-x-codex", "the default leads the Codex entries");
         assert_eq!((cat[0].level, cat[0].level_by.as_str()), (Level::Light, "unbenchmarked"));
         assert!(!is_ranked(&cat[0]));
         assert_eq!(cat[1].level, Level::Mid);
         assert_eq!(cat[1].level_by, "benchmark");
         assert!(!is_ranked(&cat[1]));
-        let d = cat.iter().find(|e| e.id == "codex/default").unwrap();
-        assert!(!d.enabled && d.unlisted);
-        assert_eq!(r.turned_off, vec!["codex"]);
+        assert!(cat.iter().all(|e| e.id != "codex/default"), "codex/default is not a catalog entry");
+        assert!(r.turned_off.is_empty());
 
         // A model that leaves the list is turned off. Becoming the default preserves the benchmark tier.
-        let r = sync_codex(&mut cat, &[CodexModel { id: "gpt-5.4-mini".into(), name: "mini".into(), is_default: true, efforts: vec!["low".into(), "high".into()] }]);
+        let r = sync_codex(&mut cat, &[CodexModel { vision: None, id: "gpt-5.4-mini".into(), name: "mini".into(), is_default: true, efforts: vec!["low".into(), "high".into()] }]);
         assert_eq!(r.turned_off, vec!["gpt-x-codex"]);
         let mini = cat.iter().find(|e| e.id == "codex/gpt-5.4-mini").unwrap();
         assert_eq!(mini.level, Level::Mid);
@@ -1079,7 +1121,5 @@ mod tests {
         assert_eq!(get("opus"), Level::Frontier);
         assert_eq!(get("sonnet"), Level::Strong);
         assert_eq!(get("haiku"), Level::Light);
-        assert_eq!(get("codex"), Level::Frontier);
-        assert!(!is_ranked(cat.iter().find(|e| e.alias == "codex").unwrap()));
     }
 }

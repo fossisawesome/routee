@@ -117,6 +117,8 @@ pub struct Outcome {
     pub elapsed_ms: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub test_commands: u32,
+    pub test_failures: u32,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -145,6 +147,18 @@ pub fn outcome_row(entries: &[Entry], end: &str, elapsed_ms: u64) -> Option<Outc
             output_tokens += o;
         }
     }
+    let mut tests = std::collections::HashSet::new();
+    let (mut test_commands, mut test_failures) = (0, 0);
+    for entry in entries {
+        match entry {
+            Entry::ToolUse { id, input, .. } if is_test_command(input) => { tests.insert(id); }
+            Entry::ToolResult { tool_use_id, is_error, .. } if tests.remove(tool_use_id) => {
+                test_commands += 1;
+                test_failures += u32::from(*is_error);
+            }
+            _ => {}
+        }
+    }
     Some(OutcomeRow {
         id,
         outcome: Outcome {
@@ -154,9 +168,15 @@ pub fn outcome_row(entries: &[Entry], end: &str, elapsed_ms: u64) -> Option<Outc
             fallbacks_used: routes.saturating_sub(1),
             elapsed_ms,
             input_tokens,
-            output_tokens,
+            output_tokens, test_commands, test_failures,
         },
     })
+}
+
+fn is_test_command(input: &serde_json::Value) -> bool {
+    let Some(command) = input.get("command").and_then(|v| v.as_str()) else { return false };
+    let words: Vec<_> = command.split_whitespace().take(3).collect();
+    matches!(words.as_slice(), ["cargo" | "npm" | "pnpm" | "yarn" | "go", "test", ..] | ["pytest" | "vitest", ..] | ["python" | "python3", "-m", "pytest" | "unittest"])
 }
 
 /// Whether a prompt opens by pushing back on the last answer ("no, that's wrong", "undo that").
@@ -171,7 +191,7 @@ pub fn is_correction(prompt: &str) -> bool {
 
 const CORRECTION_CUES: &[&str] = &[
     "no", "nope", "wrong", "undo", "revert", "try again", "not that", "not what", "that's not", "that is not", "that's wrong",
-    "that is wrong", "that didn't", "that did not", "that doesn't", "that does not", "that broke", "you broke", "still broken", "still wrong",
+    "that is wrong", "that didn't", "that did not", "that doesn't", "that does not", "that broke", "you broke", "still broken", "still failing", "still wrong",
 ];
 const NOT_CORRECTIONS: &[&str] = &["no problem", "no need", "no worries", "no rush", "no thanks", "no, thanks"];
 
@@ -201,6 +221,12 @@ pub fn correction_row(prev_id: &str, prompt: &str) -> Option<FollowupRow> {
 
 pub fn followup_row(prev_id: &str, prompt: &str) -> FollowupRow {
     FollowupRow { id: prev_id.into(), followup: Followup { corrected: is_correction(prompt) } }
+}
+
+pub fn save_feedback(id: &str, direction: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(matches!(direction, "higher" | "lower"), "Invalid route feedback");
+    append(&log_path(), &serde_json::json!({"id": id, "feedback": direction}).to_string())?;
+    Ok(())
 }
 
 /// Appends one line to `path`, rotating first when the file is too big.
@@ -254,6 +280,7 @@ pub fn merge<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Joined> {
     let mut decisions: Vec<(String, serde_json::Value)> = vec![];
     let mut outcomes: BTreeMap<String, serde_json::Value> = BTreeMap::new();
     let mut followups: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mut feedback = BTreeMap::new();
     for line in lines {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let Some(id) = v.get("id").and_then(|i| i.as_str()).map(String::from) else { continue };
@@ -261,17 +288,21 @@ pub fn merge<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Joined> {
             outcomes.insert(id, o.clone());
         } else if let Some(f) = v.get("followup") {
             followups.insert(id, f.clone());
+        } else if let Some(direction) = v.get("feedback").and_then(|v| v.as_str()) {
+            feedback.insert(id, direction.to_owned());
         } else {
             decisions.push((id, v));
         }
     }
     decisions
         .into_iter()
-        .map(|(id, decision)| Joined {
+        .map(|(id, mut decision)| {
+            if let Some(direction) = feedback.get(&id) { decision["feedback"] = direction.clone().into(); }
+            Joined {
             outcome: outcomes.get(&id).cloned(),
             followup: followups.get(&id).cloned(),
             decision,
-        })
+        }})
         .collect()
 }
 
@@ -342,7 +373,7 @@ mod tests {
     fn outcome(id: &str) -> OutcomeRow {
         OutcomeRow {
             id: id.into(),
-            outcome: Outcome { end: "done".into(), tool_calls: 12, tool_errors: 1, fallbacks_used: 0, elapsed_ms: 94_000, input_tokens: 18_200, output_tokens: 940 },
+            outcome: Outcome { end: "done".into(), tool_calls: 12, tool_errors: 1, fallbacks_used: 0, test_commands: 0, test_failures: 0, elapsed_ms: 94_000, input_tokens: 18_200, output_tokens: 940 },
         }
     }
 

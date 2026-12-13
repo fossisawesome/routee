@@ -153,7 +153,7 @@
       {#if view.input}<SlashMenu bind:this={view.slashMenu} input={view.input} source={() => view.commands()} />{/if}
       <textarea bind:this={view.input} class="prompt-input" id="prompt" rows="1" placeholder="Ask anything · / for commands" aria-label="Prompt" dir="auto"></textarea>
       <div class="prompt-actions">
-        <Button kind="plain" icon="attach" title="Attach files (or drop them on the window). Text files go into the prompt; images go to models that can see them (Claude, Codex)." onclick={() => view.attachments.pick()} />
+        <Button kind="plain" icon="attach" title="Attach files (or drop them on the window). Text files go into the prompt; images go to models that support them." onclick={() => view.attachments.pick()} />
         <span class="spacer"></span>
         {#if composerAction(view.head.busy, view.typed) === "stop"}
           <Button kind="primary" icon="stop" class="send-btn" title="Stop · Esc" onclick={() => view.stop()} />

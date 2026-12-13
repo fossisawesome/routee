@@ -88,6 +88,11 @@ export interface Trace {
 }
 
 export interface ModelEntry {
+  tools?: boolean | null;
+  web?: boolean | null;
+  bulk_parallel?: boolean | null;
+  reasoning?: boolean | null;
+  cache_seconds?: number | null;
   id: string;
   alias: string;
   /** "claude", "zen", "codex", or an API provider id (anthropic, openrouter, …). */
@@ -253,7 +258,10 @@ export interface Config {
     judge_enabled: boolean;
     second_judge: boolean;
     judge_model: string;
+    judge_fallback: boolean;
     judge_timeout_ms: number;
+    claude_judge_timeout_ms: number;
+    codex_judge_timeout_ms: number;
     skip_short_chars: number;
     learn_from_overrides: boolean;
     ask_when_unclear: boolean;
@@ -516,13 +524,13 @@ export const api = {
    * a question has no answer. */
   answerQuestion: (requestId: string, replies: Draft[] | null) => invoke<void>("answer_question", { requestId, replies }),
 
-  routePreview: (prompt: string, mode: Mode) => invoke<Decision>("route_preview", { prompt, mode }),
+  routePreview: (prompt: string, mode: Mode, sessionId: string | null) => invoke<Decision>("route_preview", { prompt, mode, sessionId }),
   routerStats: () => invoke<RouterStats>("router_stats"),
   refreshBenchmarks: () => invoke<number>("refresh_benchmarks"),
   getJudgePrompt: () => invoke<string>("get_judge_prompt"),
   savePastedImage: (bytes: Uint8Array, ext: string) => invoke<string>("save_pasted_image", bytes, { headers: { ext } }),
   readImageFile: async (path: string) => new Uint8Array(await invoke<ArrayBuffer>("read_image_file", { path })),
-  saveJudgePrompt: (text: string) => invoke<void>("save_judge_prompt", { text }),
+  saveJudgePrompt: (text: string) => invoke<string | null>("save_judge_prompt", { text }),
 
   listAccounts: () => invoke<AccountView[]>("list_accounts"),
   outputLog: () => invoke<Record<string, Record<string, number>>>("output_log"),

@@ -118,6 +118,7 @@ impl RankReport {
 
 struct RunHandle {
     pid: Option<u32>,
+    model: Option<String>,
     cancelled: Arc<AtomicBool>,
     /// The mode this turn runs in, after the trust check.
     mode: String,
@@ -156,11 +157,12 @@ pub struct Engine {
     app: Option<AppHandle>,
     cfg: RwLock<Config>,
     state: Mutex<RuntimeState>,
+    judge_slots: tokio::sync::Semaphore,
     /// Pauses judging after repeated judge failures (see `router::JudgeBreaker`).
     judge_breaker: Mutex<router::JudgeBreaker>,
     /// Recent judgments, so a repeat of the same request isn't judged twice.
     judge_cache: Mutex<router::JudgeCache>,
-    /// The provider that first answered as judge in each session. Later judgments in the session
+    /// Temporarily deprioritize models that just failed.
     cooldowns: Mutex<router::Cooldowns>,
     sessions: Mutex<HashMap<String, Session>>,
     running: Mutex<HashMap<String, RunHandle>>,
@@ -296,11 +298,12 @@ impl Engine {
         Self::build(Some(app), config::load())
     }
 
-    fn build(app: Option<AppHandle>, cfg: Config) -> Arc<Engine> {
+    pub(crate) fn build(app: Option<AppHandle>, cfg: Config) -> Arc<Engine> {
         Arc::new(Engine {
             app,
             cfg: RwLock::new(cfg),
             state: Mutex::new(store::load_state()),
+            judge_slots: tokio::sync::Semaphore::new(2),
             judge_breaker: Mutex::new(router::JudgeBreaker::default()),
             judge_cache: Mutex::new(router::JudgeCache::default()),
             cooldowns: Mutex::new(router::Cooldowns::default()),
@@ -717,20 +720,40 @@ impl Engine {
 
     /// The judges to try, in order: the chosen judge if it can run, then the backups that can run
     /// (see `router::judge_order`).
-    fn judge_chain(&self, cfg: &Config) -> Vec<String> {
+    pub(crate) fn judge_chain(&self, cfg: &Config) -> Vec<String> {
         let auto = router::auto_judge(cfg.first_sign_in.as_deref(), cfg.accounts.iter().any(|a| a.enabled));
         let chosen = &router::judge_choice(&cfg.router.judge_model, auto);
         let runs = self.can_ask(cfg, chosen);
-        router::judge_order(chosen, runs, self.claude_available(cfg), self.codex_available(cfg))
+        let mut chain = router::judge_order(chosen, runs, self.claude_available(cfg), self.codex_available(cfg));
+        chain.retain(|model| cfg.router.judge_allowed_models.is_empty() || cfg.router.judge_allowed_models.contains(model));
+        if !cfg.router.judge_fallback {
+            if !router::is_auto_judge(&cfg.router.judge_model) && !runs { chain.clear(); }
+            chain.truncate(1);
+        }
+        chain
     }
 
-    /// One question to a judge model. Claude, Codex and API judges get at least 30 seconds.
+    /// Bound concurrent questions and apply the timeout for the selected runner.
     /// `system` is the standing instructions and goes in the system slot where the runner has one.
     /// Every call is counted against the judge model (audit 6.4).
-    async fn ask_judge(&self, model: &str, system: &str, user: &str, timeout: Duration) -> anyhow::Result<String> {
+    async fn ask_judge(&self, model: &str, system: &str, user: &str, ranking: bool) -> anyhow::Result<String> {
         let sent = format!("{system}{user}");
-        let reply = self.ask_once_as(model, system, user, timeout.max(Duration::from_secs(30)), true).await;
-        self.record(model, |s| s.add_judge_call(&sent, reply.as_deref().ok()));
+        let cfg = self.cfg();
+        anyhow::ensure!(cfg.router.judge_allowed_models.is_empty() || cfg.router.judge_allowed_models.iter().any(|id| id == model), "Judge is outside the allowed model list");
+        let limit = match Self::model_entry(&cfg, model).provider.as_str() {
+            "claude" => cfg.router.claude_judge_timeout_ms,
+            "codex" => cfg.router.codex_judge_timeout_ms,
+            _ => cfg.router.judge_timeout_ms,
+        };
+        let limit = if ranking { Duration::from_secs(180) } else { Duration::from_millis(limit.max(500)) };
+        let _slot = tokio::time::timeout(limit, self.judge_slots.acquire()).await??;
+        let started = Instant::now();
+        let reply = self.ask_once_as(model, system, user, limit, true).await;
+        self.record(model, |s| {
+            s.add_judge_call(&sent, reply.as_deref().ok());
+            s.judge_failures += u32::from(reply.as_ref().map_or(true, |text| !ranking && router::parse_judge(text).is_err()));
+            s.judge_ms += started.elapsed().as_millis() as u64;
+        });
         reply
     }
 
@@ -791,28 +814,37 @@ impl Engine {
     }
 
     fn learned_examples() -> Vec<String> {
-        std::fs::read_to_string(Self::examples_path())
-            .map(|t| t.lines().rev().take(12).map(String::from).collect::<Vec<_>>().into_iter().rev().collect())
-            .unwrap_or_default()
+        let text = std::fs::read_to_string(Self::examples_path()).unwrap_or_default();
+        router::recent_examples(&text)
     }
 
     fn learn(prompt: &str, level: Option<Level>, effort: Option<Effort>) {
-        let Some(line) = router::learned_example(&clip(prompt, 200), level, effort) else { return };
+        static WRITE: Mutex<()> = Mutex::new(());
+        let _guard = WRITE.lock().unwrap();
         let p = Self::examples_path();
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-            let _ = writeln!(f, "{line}");
+        let mut rows = Self::learned_examples();
+        if crate::redact::redact(prompt) == prompt {
+            if let Some(line) = router::learned_example(&clip(prompt, 200), level, effort) {
+                rows.push(line);
+            }
         }
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, router::recent_examples(&rows.join("\n")).join("\n"));
     }
 
-    /// Decides model and effort for a prompt. Never fails: without a judgment it takes a fixed pick.
-    /// Returns the decision, the prompt with overrides stripped, and whether `/go` was given.
-    pub async fn route(&self, raw_prompt: &str, mode: &str) -> (Decision, String, bool) {
-        self.route_for(raw_prompt, mode, 0, &[], 0, None, None, None).await
+    pub async fn validate_judge_prompt(&self, house: &str) -> anyhow::Result<()> {
+        let cfg = self.cfg();
+        let model = self.judge_chain(&cfg).into_iter().next().ok_or_else(|| anyhow::anyhow!("No judge available"))?;
+        let system = router::judge_system(house);
+        for fixture in ["Explain how the search box works", "Migrate the server and client together and verify compatibility"] {
+            let user = router::judge_user(&[], fixture, &[], None);
+            let text = self.ask_judge(&model, &system, &user, false).await?;
+            router::parse_judge(&text).map_err(anyhow::Error::msg)?;
+        }
+        Ok(())
     }
 
-    /// `route` for a session. `attached` is how many files came with the prompt (for the route log).
+    /// Route or preview a session prompt. `attached` is how many files came with the prompt (for the route log).
     /// `pin` is a model picked in the picker and `effort_pin` its effort
     /// picker; a `/model` or `/effort` in the prompt wins over them. The effort is always one the
     /// chosen model supports.
@@ -827,17 +859,31 @@ impl Engine {
         pin: Option<&str>,
         effort_pin: Option<Effort>,
         session: Option<&crate::store::Session>,
+        preview: bool,
     ) -> (Decision, String, bool) {
+        self.route_with_options(raw_prompt, mode, attached, attached_notes, attached_chars, pin, effort_pin, session, preview, false).await
+    }
+
+    pub async fn route_with_options(&self, raw_prompt: &str, mode: &str, attached: usize, attached_notes: &[String], attached_chars: usize, pin: Option<&str>, effort_pin: Option<Effort>, session: Option<&Session>, preview: bool, local_preview: bool) -> (Decision, String, bool) {
         let cfg = self.cfg();
         // Recent turns, and the model that answered the last one (it holds the conversation).
         // The prompt being routed is already the session's last user entry: leave it out.
         let before = session.map(|s| {
+            if preview { return s.entries.as_slice(); }
             let upto = s.entries.iter().rposition(|e| matches!(e, crate::store::Entry::User { .. })).unwrap_or(s.entries.len());
             &s.entries[..upto]
         });
         let history = before.map(|e| router::history(e, 12, 400, 4000)).unwrap_or_default();
         let last = session.and_then(|s| router::last_model(&s.entries));
-        let catalog = &cfg.router.catalog;
+        let stats = self.state().model_stats;
+        let at = now();
+        let mut live = cfg.router.catalog.clone();
+        for m in &mut live {
+            if !m.pinned && stats.get(&m.id).is_some_and(|s| s.struggling(at)) {
+                m.level = Level::from_index((m.level as usize).saturating_sub(1));
+            }
+        }
+        let catalog = &live;
         // Design-tab prompts wrap the user's request in a long brief; route on the request alone
         // (overrides like /opus included) and put the brief back around it afterwards.
         let brief = design::split_brief(raw_prompt);
@@ -869,13 +915,17 @@ impl Engine {
             session.and_then(|s| router::project_policy(&cfg.router.project_policies, &s.cwd)).map(|p| p.rule).unwrap_or_default(),
             session.and_then(|s| s.route_rule).unwrap_or_default(),
         );
-        let opts = ChooseOpts {
+        let mut opts = ChooseOpts {
+            stats, now: at, needs: Default::default(), needs_reasoning: false,
+            in_flight: self.running.lock().unwrap().values().filter_map(|h| h.model.clone()).collect(),
             needs_vision: router::notes_have_images(attached_notes),
             needs_tokens: router::needed_tokens(conv_tokens, prompt.chars().count(), attached_chars),
             cooling: self.cooldowns.lock().unwrap().active(now()),
             home_provider: session.and_then(|s| router::home_provider(&s.entries)),
         };
-        let cache_key = router::judge_cache_key(&judged, &history, last.as_deref());
+        let correction = before.and_then(router::last_route_pick)
+            .filter(|_| cfg.router.enabled && !ov.any_choice() && effort_pin.is_none() && crate::router_log::is_correction(&prompt));
+        let simple = correction.is_none() && attached == 0 && attached_chars == 0 && attached_notes.is_empty() && brief.is_none() && !ov.any_choice();
         let mut confidence: Option<f32> = None;
         let started = Instant::now();
 
@@ -909,32 +959,40 @@ impl Engine {
             why = "router off".into();
         } else if fully_overridden {
             why = "not judged".into();
+        } else if local_preview {
+            (level, effort, why) = crate::router_heuristic::guess(&prompt);
         } else if !cfg.router.judge_enabled {
             why = "judge off".into();
         } else if prompt.starts_with('/') {
             why = "slash command, not judged".into();
-        } else if router::is_trivial_prompt(&prompt, cfg.router.skip_short_chars) {
+        } else if simple && router::is_trivial_prompt(&prompt, cfg.router.skip_short_chars) {
             // A short follow-up ("yes, go ahead") keeps the level of the session's last turn.
-            level = session.and_then(|s| router::last_route_level(&s.entries)).unwrap_or(Level::Mid);
+            (level, effort) = before.and_then(router::last_route_pick).unwrap_or((Level::Mid, Effort::Medium));
             why = "short prompt, not judged".into();
+        } else if simple && prompt.chars().count() < cfg.router.skip_short_chars && router::obvious_edit(&prompt) {
+            (level, effort, why) = crate::router_heuristic::guess(&prompt);
         } else {
             let chain = self.judge_chain(&cfg);
             let current = last.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| format!("{} ({})", m.alias, m.level.as_str()));
             let system = router::judge_system(&Self::judge_prompt());
             // A judge outside the user's own Claude and Codex accounts sees less of the chat.
-            let outside = chain.first().is_some_and(|m| !matches!(Self::model_entry(&cfg, m).provider.as_str(), "claude" | "codex"));
+            let outside = cfg.router.second_judge || chain.iter().any(|m| Self::model_entry(&cfg, m).provider != "claude");
             let seen = if outside { router::clip_history(&history, 150, 1500) } else { history.clone() };
             benchmarks = crate::artificial_analysis::load_cache();
             let bench = self.benchmark_table(&cfg, benchmarks.as_ref());
-            let user = router::judge_user_with(&Self::learned_examples(), &judged, &seen, current.as_deref(), &bench);
-            let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
+            let judged = if correction.is_some() { format!("[Follow-up correcting the previous result]\n{judged}") } else { judged };
+            let mut user = router::judge_user_with(&Self::learned_examples(), &judged, &seen, current.as_deref(), &bench);
+            let levels = [Level::Light, Level::Mid, Level::Strong, Level::Frontier].into_iter().filter(|level| catalog.iter().any(|m| m.enabled && m.level == *level && router::usable(m, &ctx))).map(Level::as_str).collect::<Vec<_>>();
+            user.insert_str(0, &format!("Available model levels: {}. Score the request on its needs independently.\n", levels.join(", ")));
+            let primary = router::judge_choice(&cfg.router.judge_model, router::auto_judge(cfg.first_sign_in.as_deref(), cfg.accounts.iter().any(|a| a.enabled)));
+            let cache_key = router::judge_cache_key(&format!("{system}\0{user}\0{chain:?}"), &[], last.as_deref());
             // The cache, the breaker and the judge chain are one tested step (router::judge_stage).
             let stage = router::judge_stage(&self.judge_cache, &self.judge_breaker, &cache_key, chain, now(), |model: String| {
                 let (system, user) = (&system, &user);
-                async move { self.ask_judge(&model, system, user, timeout).await.map_err(|e| e.to_string()) }
+                async move { self.ask_judge(&model, system, user, false).await.map_err(|e| e.to_string()) }
             })
             .await;
-            let entries: &[crate::store::Entry] = session.map(|s| s.entries.as_slice()).unwrap_or(&[]);
+            let entries = before.unwrap_or_default();
             match stage {
                 router::JudgeStage::Cached(j, by) | router::JudgeStage::Answered(j, by) => {
                     let mut j = j;
@@ -942,12 +1000,17 @@ impl Engine {
                         && (j.level >= Level::Strong || router::candidates(catalog, j.level, &ctx, &opts)
                             .first().is_some_and(|m| m.level == Level::Frontier || matches!(self.runner(&cfg, m), Runner::Api(..)))) {
                         let other = [router::AUTO_JUDGE_CLAUDE, router::AUTO_JUDGE_CODEX].into_iter()
-                            .find(|m| *m != by && self.can_ask(&cfg, m));
+                            .find(|m| *m != by && self.can_ask(&cfg, m) && (cfg.router.judge_allowed_models.is_empty() || cfg.router.judge_allowed_models.iter().any(|id| id == *m)));
                         if let Some(other) = other {
-                            let second = self.ask_judge(other, &system, &user, timeout).await.ok()
+                            let second = self.ask_judge(other, &system, &user, false).await.ok()
                                 .and_then(|s| router::parse_judge(&s).ok());
                             router::combine_opinions(&mut j, second, other);
                         }
+                    }
+                    opts.needs = j.needs;
+                    opts.needs_reasoning = j.axes.reasoning >= 0.7;
+                    if primary != by {
+                        j.why.push_str(&format!(" - fallback judge {by}"));
                     }
                     task = Some(j.task.clone());
                     confidence = j.confidence;
@@ -984,7 +1047,7 @@ impl Engine {
             judged: source == Source::Judge,
             confidence,
             enabled: cfg.router.enabled,
-            may_stick: !ov.any_choice() && ov.model.is_none() && pin.is_none(),
+            may_stick: correction.is_none() && !ov.any_choice() && ov.model.is_none() && pin.is_none(),
             last: last.as_deref(),
             catalog,
             ctx: &ctx,
@@ -995,14 +1058,30 @@ impl Engine {
             opts: &opts,
         });
         (level, effort, why) = (adjusted.level, adjusted.effort, adjusted.why);
+        if let Some(previous) = correction {
+            (level, effort) = router::after_correction((level, effort), previous);
+            why.push_str(" - correction of previous turn");
+        } else if source == Source::Judge && !ov.any_choice() && effort_pin.is_none() && confidence.is_some_and(|c| c < 0.6) {
+            let (local, depth, _) = crate::router_heuristic::guess(&prompt);
+            if depth > effort || local > level {
+                level = level.max(local);
+                effort = effort.max(depth);
+                why.push_str(" - local complexity cues");
+            }
+        }
+        if cfg.router.enabled {
+            (level, effort, _) = router::apply_policy(level, effort, mode_p.max_effort, rule.floor.max(mode_p.floor));
+        }
         let high_risk = source == Source::Judge && axes.risk >= 0.75 && !ov.any_choice() && effort_pin.is_none();
-        let (sticky, trace) = (adjusted.sticky.filter(|_| !high_risk), adjusted.trace);
+        let mut trace = adjusted.trace;
+        let sticky = adjusted.sticky.filter(|_| !high_risk && level == adjusted.level);
+        if sticky.is_none() && trace.sticky.as_deref().is_some_and(|s| s.starts_with("stayed on ")) {
+            trace.sticky = Some("reconsidered the session model after the risk and complexity checks".into());
+        }
         if high_risk {
             level = level.max(Level::Strong);
             why.push_str(" ? high risk");
         }
-        let mut trace = trace;
-
         // The effort picker: chosen, not learned from (a `/effort` in the prompt wins).
         if let (None, Some(e)) = (ov.effort, effort_pin) {
             effort = e;
@@ -1016,7 +1095,7 @@ impl Engine {
             if let Some(e) = ov.effort {
                 effort = e;
             }
-            if cfg.router.learn_from_overrides && !retry {
+            if cfg.router.learn_from_overrides && !retry && !preview {
                 // A model-only override says the work needs that model's level; an effort or level
                 // override teaches only what the user set.
                 let model_level = ov.model.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| m.level);
@@ -1031,9 +1110,9 @@ impl Engine {
             why = format!("{why} · {}", router::sticky_note(&alias));
         }
         let proven = if high_risk {
-            let stats = self.state().model_stats;
+            let stats = &opts.stats;
             router::candidates(catalog, level, &ctx, &opts).into_iter().find(|m| {
-                m.level >= level && router::fits_request(m, &opts) && stats.get(&m.id).is_some_and(|s| s.ok >= 3 && s.ok >= 4 * s.failed)
+                m.level >= level && router::fits_request(m, &opts) && stats.get(&m.id).is_some_and(|s| !s.struggling(at) && s.ok >= 3 && s.ok >= 4 * s.failed)
             })
         } else { None };
         if high_risk {
@@ -1084,7 +1163,7 @@ impl Engine {
         if !d.model.is_empty() {
             d.judge_error = judge_error;
         }
-        if !high_risk && forced.is_none() && pin.is_none() && effort_pin.is_none() && !ov.any_choice() {
+        if correction.is_none() && !high_risk && forced.is_none() && pin.is_none() && effort_pin.is_none() && !ov.any_choice() {
             if let Some(cache) = benchmarks.filter(|c| !crate::artificial_analysis::is_stale(Some(c), now())) {
                 router::prefer_value(&mut d, catalog, &ctx, &opts, &cache.rows);
             }
@@ -1093,7 +1172,7 @@ impl Engine {
         d.questions = questions;
         d.elapsed_ms = started.elapsed().as_millis() as u64;
         // The route log: observation only. A failed write never stops a turn.
-        if let (true, Some(s)) = (cfg.router.enabled, session) {
+        if let (true, Some(s)) = (cfg.router.enabled && !preview, session) {
             use crate::router_log as log;
             let id = uuid::Uuid::new_v4().to_string();
             let row = log::decision_row(
@@ -1132,6 +1211,12 @@ impl Engine {
 
 
     /// Runs the prompt now, or queues it behind the session's running turn. True when queued.
+    pub fn route_feedback(&self, session_id: &str, route_id: &str, direction: &str) -> anyhow::Result<()> {
+        let session = self.session(session_id)?;
+        anyhow::ensure!(session.entries.iter().any(|entry| matches!(entry, Entry::Route {decision, ..} if decision.log_id.as_deref() == Some(route_id))), "Unknown route");
+        crate::router_log::save_feedback(route_id, direction)
+    }
+
     pub fn submit(self: &Arc<Self>, session_id: String, prompt: String, mode: String, opts: SendOpts) -> bool {
         {
             // The queue lock is held across the busy check, so a turn ending right now can't
@@ -1302,7 +1387,7 @@ impl Engine {
             }
             running.insert(session_id.clone(), RunHandle {
                 pid: None, cancelled: cancelled.clone(), mode: mode.clone(), trusted,
-                escalation_target: None, escalation_reason: None,
+                escalation_target: None, model: None, escalation_reason: None,
             });
         }
         self.emit(UiEvent::Busy { session_id: session_id.clone(), busy: true });
@@ -1435,7 +1520,7 @@ impl Engine {
             }
         }
         let snapshot = self.session(session_id).ok();
-        let routed = self.route_for(raw_prompt, mode, attached_files, attached_notes, attached.chars().count(), opts.pin.as_deref(), opts.effort, snapshot.as_ref());
+        let routed = self.route_for(raw_prompt, mode, attached_files, attached_notes, attached.chars().count(), opts.pin.as_deref(), opts.effort, snapshot.as_ref(), false);
         tokio::pin!(routed);
         let (decision, mut prompt, go) = loop {
             tokio::select! {
@@ -1640,14 +1725,18 @@ impl Engine {
             // Codex runs commands even in its read-only sandbox, so it doesn't run in an untrusted
             // folder; the request moves on.
             let images = self.turn_images.lock().unwrap().get(session_id).map(|v| v.len()).unwrap_or(0);
-            if images > 0 && !matches!(runner, Runner::Claude | Runner::Codex) {
-                self.notice(session_id, "warn", format!("{} can't see images here, so the {images} attached image(s) were left out", entry.alias));
+            if images > 0 && !entry.sees_images() {
+                anyhow::ensure!(!queue.is_empty(), "No available model can see the attached images");
+                self.notice(session_id, "warn", format!("Skipped {} because this request includes images", entry.alias));
+                continue;
             }
             if matches!(runner, Runner::Codex) && !self.turn_rules(session_id).1 {
                 self.notice(session_id, "dim", format!("skipped {}: Codex doesn't run in untrusted folders", entry.alias));
                 skipped_for_trust = true;
                 continue;
             }
+            if let Some(h) = self.running.lock().unwrap().get_mut(session_id) { h.model = Some(entry.id.clone()); }
+            let attempt = Instant::now();
             let res = match &runner {
                 Runner::NotReady(p) => Ok(TurnEnd::Unavailable(format!("{p} has no API key set"))),
                 Runner::Api(p, model) => {
@@ -1657,6 +1746,10 @@ impl Engine {
                 Runner::Claude => self.claude_turns(session_id, &d, &active_prompt, mode, cancelled).await,
                 Runner::Codex => self.codex_turn(session_id, &d, &active_prompt, mode, cancelled).await,
             };
+            if let Some(h) = self.running.lock().unwrap().get_mut(session_id) { h.model = None; }
+            if !cancelled.load(Ordering::SeqCst) && !matches!(&res, Ok(TurnEnd::NoAccount | TurnEnd::Escalate(_))) {
+                self.record(&entry.id, |s| s.observe(now(), !matches!(&res, Ok(TurnEnd::Done)), attempt.elapsed().as_millis() as u64));
+            }
             let end = match res {
                 Ok(end) => end,
                 Err(e) => {
@@ -1713,7 +1806,7 @@ impl Engine {
                 }
                 TurnEnd::Escalate(_) => unreachable!("escalation handled above"),
                 TurnEnd::Unavailable(why) => {
-                    if entry.provider == "zen" {
+                    if entry.provider == "zen" && why.starts_with("provider unavailable:") {
                         // Zen is out: the turn moves to whatever else the router can use
                         // (Claude, Codex, other model APIs), not to another Zen model.
                         queue.retain(|m| cfg.router.catalog.iter().any(|e| &e.id == m && e.provider != "zen"));
@@ -1769,6 +1862,7 @@ impl Engine {
                     if !cfg.safety.fallback_on_refusal || refusals > 3 {
                         anyhow::bail!("{} declined this request ({})", entry.alias, clip(&why, 160));
                     }
+                    queue.sort_by_key(|id| cfg.router.catalog.iter().any(|m| &m.id == id && m.provider == entry.provider));
                     if !cfg.safety.allow_zen_downgrade {
                         queue.retain(|m| cfg.router.catalog.iter().any(|e| &e.id == m && e.provider != "zen"));
                     }
@@ -1977,7 +2071,7 @@ impl Engine {
     }
 
     /// `ask_once`; with `json` an API model is asked for a JSON object reply (the judge's).
-    async fn ask_once_as(&self, model: &str, system: &str, prompt: &str, timeout: Duration, json: bool) -> anyhow::Result<String> {
+    pub(crate) async fn ask_once_as(&self, model: &str, system: &str, prompt: &str, timeout: Duration, json: bool) -> anyhow::Result<String> {
         let cfg = self.cfg();
         let entry = Self::model_entry(&cfg, model);
         self.ask_once_entry(&cfg, &entry, system, prompt, timeout, json).await
@@ -1988,6 +2082,8 @@ impl Engine {
         let dir = routee_home().join("assistant");
         std::fs::create_dir_all(&dir)?;
         let cwd = dir.to_string_lossy().into_owned();
+        // The CLIs expose no token ceiling. Stop reading a runaway answer, allowing room for Codex JSON events.
+        let output_limit = if !json { usize::MAX } else if system.contains(router::JUDGE_CORE) { 16_384 } else { 65_536 };
         let fut = async {
             match self.runner(cfg, entry) {
                 Runner::Claude => {
@@ -2001,19 +2097,21 @@ impl Engine {
                     if self.is_trusted(&cwd) {
                         cmd.args(claude::UNTRUSTED_FLAGS);
                     }
-                    run_with_stdin(cmd, prompt).await
+                    run_with_stdin(cmd, prompt, output_limit).await
                 }
                 Runner::Codex => {
                     let bin = proc_util::resolve_program(&cfg.codex.path).ok_or_else(|| anyhow::anyhow!("Codex CLI not found"))?;
                     let acct = self.pick_codex(cfg, None).ok_or_else(|| anyhow::anyhow!("no Codex account is usable"))?;
-                    let args = codex::exec_args(&cwd, codex::model_arg(&entry.id), Some("low"), "read-only", None, &[]);
+                    let config = ["--ephemeral".into(), "--ignore-user-config".into(), "-c".into(),
+                        "features.shell_tool=false".into(), "-c".into(), format!("developer_instructions={}", serde_json::to_string(system)?)];
+                    let args = codex::exec_args(&cwd, codex::model_arg(&entry.id), Some("low"), "read-only", None, &config);
                     let mut cmd = proc_util::command(&bin);
                     cmd.args(&args).current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
                     if let Some(h) = &acct.home {
                         codex::prepare_home(h)?;
                         cmd.env("CODEX_HOME", h);
                     }
-                    let out = run_with_stdin(cmd, &format!("{system}\n\n{prompt}")).await?;
+                    let out = run_with_stdin(cmd, prompt, output_limit.saturating_mul(4)).await?;
                     let text: Vec<String> = out
                         .lines()
                         .flat_map(codex::parse_line)
@@ -2034,6 +2132,7 @@ impl Engine {
         };
         let text = tokio::time::timeout(timeout, fut).await.map_err(|_| anyhow::anyhow!("{model} took longer than {} ms", timeout.as_millis()))??;
         let text = text.trim().to_string();
+        anyhow::ensure!(text.len() <= output_limit, "{model} exceeded the reply limit");
         anyhow::ensure!(!text.is_empty(), "{model} gave an empty reply");
         Ok(text)
     }
@@ -2184,6 +2283,11 @@ impl Engine {
         };
         let mut log = session.agent_log.clone();
         let start_len = log.len();
+        let paths = self.turn_images.lock().unwrap().get(session_id).cloned().unwrap_or_default();
+        let images = paths.iter().map(|p| {
+            let mime = image_type(p).ok_or_else(|| anyhow::anyhow!("Unsupported image"))?;
+            Ok((mime, claude::base64(&std::fs::read(p)?)))
+        }).collect::<anyhow::Result<Vec<_>>>()?;
         log.push(Msg::User { text });
 
         let shell = agent_tools::shell();
@@ -2214,10 +2318,11 @@ impl Engine {
             let req = llm::Request { provider: p, key: key.clone(), model, system: &system, messages: &log, tools: &tools, effort, json: false };
             let sink = self.delta_sink(session_id);
             let mut on_text = move |t: &str| sink(t.to_string());
-            let reply = match llm::complete(&req, &mut quirks, &mut on_text, cancelled).await {
+            let reply = match llm::complete_with_images(&req, &mut quirks, &mut on_text, cancelled, &images).await {
                 Ok(r) => r,
                 Err(e) if e.kind == ErrKind::Cancelled => break,
                 // Nothing ran yet, so another model can take the whole request.
+                Err(e) if step == 0 && e.kind == ErrKind::Auth => return Ok(TurnEnd::Unavailable(format!("provider unavailable: {}", e.message))),
                 Err(e) if step == 0 && e.kind != ErrKind::Other => return Ok(TurnEnd::Unavailable(e.message)),
                 Err(e) if e.kind == ErrKind::RateLimit && log.len() == start_len + 1 => return Ok(TurnEnd::Unavailable(e.message)),
                 Err(e) => {
@@ -2827,10 +2932,7 @@ impl Engine {
         let cfg = self.cfg();
         let bin = proc_util::resolve_program(&cfg.codex.path)
             .ok_or_else(|| anyhow::anyhow!("Codex CLI not found. Install it or set its path under accounts › tools."))?;
-        let images = self.turn_images.lock().unwrap().get(session_id).map_or(0, |v| v.len());
-        if images > 0 {
-            self.notice(session_id, "warn", format!("this Codex runs through codex exec, which routee doesn't give images to, so the {images} attached image(s) were left out"));
-        }
+        let images = self.turn_images.lock().unwrap().get(session_id).cloned().unwrap_or_default();
         let sandbox = codex::sandbox_for(mode);
         let mut effort = Some(d.effort.as_str());
         let mut fresh = switched_from.is_some();
@@ -2851,8 +2953,11 @@ impl Engine {
             let resume = if fresh { None } else { session.codex_thread.clone().filter(|_| own) };
             let text = self.codex_text(session_id, prompt, codex::mode_rule(mode), resume.is_some(), switched_from)?;
 
-            let args = codex::exec_args(&session.cwd, codex::model_arg(&d.model), effort, sandbox, resume.as_deref(), &escalation_config);
+            let mut args = codex::exec_args(&session.cwd, codex::model_arg(&d.model), effort, sandbox, resume.as_deref(), &escalation_config);
             let mut cmd = proc_util::command(&bin);
+            for image in &images {
+                args.splice(1..1, ["--image".to_string(), image.to_string_lossy().into_owned()]);
+            }
             cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
             if let Some(h) = &acct.home {
                 codex::prepare_home(h)?;
@@ -3536,7 +3641,7 @@ impl Engine {
             .router
             .catalog
             .iter()
-            .filter(|e| e.enabled && ranking::is_ranked(e))
+            .filter(|e| !e.unlisted && ranking::is_ranked(e))
             .map(|e| (e, ranking::meta_for(e, &zen)))
             .collect();
         if !to_rank.is_empty() {
@@ -3558,7 +3663,7 @@ impl Engine {
                     // A model doesn't rank itself (audit 8.2): it sits out the batch it is in.
                     let ids: Vec<String> = batch.iter().map(|(e, _)| e.id.clone()).collect();
                     for model in &ranking::rank_judges(&chain, &ids) {
-                        let asked = self.ask_judge(model, "Answer exactly as the instructions say.", &prompt, Duration::from_secs(180)).await;
+                        let asked = self.ask_judge(model, "Answer exactly as the instructions say.", &prompt, true).await;
                         got = asked.map_err(|e| e.to_string()).and_then(|t| ranking::parse_ranks(&t));
                         if got.is_ok() {
                             break;
@@ -3869,9 +3974,7 @@ fn design_tool(cwd: &str, tool: &str, args: &Value) -> anyhow::Result<String> {
 fn with_model(d: &Decision, m: &ModelEntry) -> Decision {
     let mut d = d.clone();
     if d.model != m.id {
-        if let Some(e) = d.trace.fallback_effort {
-            d.effort = e.clamp_to(&m.effort_options());
-        }
+        d.effort = d.trace.fallback_effort.unwrap_or(d.effort).clamp_to(&m.effort_options());
     }
     d.model = m.id.clone();
     d.alias = m.alias.clone();
@@ -3894,7 +3997,9 @@ mod peer_model_tests {
     #[test]
     fn delegation_selects_enabled_models_from_the_target_provider() {
         let mut cfg = Config::default();
-        assert_eq!(peer_model(&cfg, "codex", None).unwrap().id, "codex/default");
+        assert!(peer_model(&cfg, "codex", None).is_none(), "no Codex models until Codex lists them");
+        cfg.router.catalog.push(ModelEntry { id: "codex/gpt-x".into(), alias: "gpt-x".into(), provider: "codex".into(), enabled: true, ..Default::default() });
+        assert_eq!(peer_model(&cfg, "codex", None).unwrap().id, "codex/gpt-x");
         assert_eq!(peer_model(&cfg, "claude", Some("sonnet")).unwrap().id, "sonnet");
         assert!(peer_model(&cfg, "codex", Some("sonnet")).is_none());
         assert!(peer_model(&cfg, "claude", Some("unknown")).is_none());
@@ -3960,18 +4065,28 @@ impl Drop for TempFile {
     }
 }
 
-/// Runs a command with `input` on stdin and returns its stdout; a failed exit is an error that
-/// carries the last line of stderr.
-async fn run_with_stdin(mut cmd: tokio::process::Command, input: &str) -> anyhow::Result<String> {
+async fn read_limited(stream: impl tokio::io::AsyncRead + Unpin, limit: usize) -> anyhow::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    stream.take(limit.saturating_add(1) as u64).read_to_end(&mut bytes).await?;
+    anyhow::ensure!(bytes.len() <= limit, "CLI exceeded the reply limit");
+    Ok(bytes)
+}
+
+/// Drain both pipes while writing the question. Dropping the child on overflow stops the CLI.
+async fn run_with_stdin(mut cmd: tokio::process::Command, input: &str, limit: usize) -> anyhow::Result<String> {
     let mut child = proc_util::spawn(&mut cmd)?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(input.as_bytes()).await?;
-        drop(stdin);
-    }
-    let out = child.wait_with_output().await?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("missing CLI stdout"))?;
+    let stderr = child.stderr.take().ok_or_else(|| anyhow::anyhow!("missing CLI stderr"))?;
+    let send = async move {
+        if let Some(mut pipe) = stdin { pipe.write_all(input.as_bytes()).await?; }
+        Ok::<(),anyhow::Error>(())
+    };
+    let (_, out, err) = tokio::try_join!(send, read_limited(stdout, limit), read_limited(stderr, 1024 * 1024))?;
+    let stdout = String::from_utf8_lossy(&out).into_owned();
+    if !child.wait().await?.success() {
+        let err = String::from_utf8_lossy(&err);
         let last = err.lines().rev().find(|l| !l.trim().is_empty()).or_else(|| stdout.lines().rev().find(|l| !l.trim().is_empty())).unwrap_or("");
         anyhow::bail!("exited with an error: {}", clip(last.trim(), 200));
     }
@@ -4293,13 +4408,103 @@ mod flow_tests {
         let trusted = e.is_trusted(&cwd);
         e.running.lock().unwrap().insert(
             session.to_string(),
-            RunHandle { pid: None, cancelled: cancelled.clone(), mode: "accept-edits".into(), trusted, escalation_target: None, escalation_reason: None },
+            RunHandle { pid: None, cancelled: cancelled.clone(), mode: "accept-edits".into(), trusted, escalation_target: None, model: None, escalation_reason: None },
         );
         e.clone().turn(session, prompt, "", "accept-edits", 0, &[], true, &SendOpts::default(), &cancelled).await.unwrap();
     }
 
     fn judge_says(json: &'static str) -> impl Fn(&Value, usize) -> Reply + Send + Sync + 'static {
         move |body, _| if body["model"] == "judge" { Reply::Text(json) } else { Reply::Text("done") }
+    }
+
+    #[tokio::test]
+    async fn acknowledgements_keep_the_previous_pick_but_corrections_raise_it() {
+        let api = mock(judge_says(JUDGE_LIGHT)).await;
+        let (e,cwd) = setup(&api.base,vec![zen("small",Level::Mid,None),zen("big",Level::Strong,None)],|c| {
+            c.router.skip_short_chars = 40;
+        });
+        let mut s = e.new_session(cwd).unwrap();
+        let (mut d,_,_) = e.route_for("rename A to B","manual",0,&[],0,None,None,Some(&s),true).await;
+        d.level = Level::Mid;
+        d.effort = Effort::High;
+        s.entries.push(Entry::User {text:"rename A to B".into(),ts:1});
+        s.entries.push(Entry::Route {decision:d,account:None});
+        s.entries.push(Entry::Assistant {text:"done".into(),provider:"zen".into()});
+        let (ack,_,_) = e.route_for("continue","manual",0,&[],0,None,None,Some(&s),true).await;
+        assert_eq!((ack.level,ack.effort),(Level::Mid,Effort::High));
+        assert!(api.models().is_empty());
+        let (raised,_,_) = e.route_for("still failing","manual",0,&[],0,None,None,Some(&s),true).await;
+        assert_eq!(raised.model,"zen/big");
+        assert_eq!(raised.effort,Effort::High);
+        assert!(api.body(0).contains("correcting the previous result"));
+        let mut alt = zen("alt", Level::Mid, None);
+        alt.efforts = vec!["low".into()];
+        assert_eq!(with_model(&raised,&alt).effort,Effort::Low);
+    }
+
+    #[tokio::test]
+    async fn preview_of_an_answer_preserves_the_question_but_drops_the_duplicate() {
+        let api = mock(judge_says(JUDGE_LIGHT)).await;
+        let (e,cwd) = setup(&api.base,vec![zen("editor",Level::Mid,None)], |_| {});
+        let mut s = e.new_session(cwd).unwrap();
+        s.entries.push(Entry::User {text:"make it faster".into(),ts:1});
+        s.entries.push(Entry::Clarify {questions:vec!["Which screen?".into()],prompt:"make it faster".into()});
+        let (d,_,_) = e.route_for("make it faster in settings","plan",0,&[],0,None,None,Some(&s),true).await;
+        assert_eq!(d.model,"zen/editor");
+        assert!(api.body(0).contains("Which screen?"));
+        assert_eq!(api.body(0).matches("make it faster").count(),1);
+    }
+
+    #[tokio::test]
+    async fn judge_output_limit_interrupts_an_open_stream() {
+        assert_eq!(read_limited(&b"okay"[..], 4).await.unwrap(), b"okay");
+        let (mut tx,rx) = tokio::io::duplex(32);
+        tx.write_all(b"too long").await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(1),read_limited(rx,4)).await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn unavailable_custom_judge_respects_fallback_setting() {
+        let (e,_) = setup("http://localhost",vec![],|_| {});
+        let mut cfg = e.cfg();
+        cfg.accounts = Config::default().accounts;
+        cfg.router.judge_model = "zen/missing".into();
+        cfg.providers[0].enabled = false;
+        assert!(!cfg.router.judge_fallback);
+        assert!(e.judge_chain(&cfg).is_empty());
+        cfg.router.judge_fallback = true;
+        assert_eq!(e.judge_chain(&cfg), vec!["haiku"]);
+    }
+
+    #[tokio::test]
+    async fn preview_uses_history_and_attachments_without_logging_or_teaching() {
+        let api = mock(judge_says(r#"{"axes":{"scope":0.4},"needs":{"needs_tools":true}}"#)).await;
+        let mut plain = zen("plain", Level::Mid, None);
+        plain.tools = Some(false);
+        let (e, cwd) = setup(&api.base, vec![plain,zen("tooling",Level::Mid,None)], |c| c.router.skip_short_chars = 40);
+        let mut s = e.new_session(cwd).unwrap();
+        s.entries.push(Entry::User { text:"previous task".into(), ts:1 });
+        s.entries.push(Entry::Assistant { text:"previous result".into(), provider:"zen".into() });
+        let (d,_,_) = e.route_for("yes","manual",1,&["file.rs (400 bytes)".into()],400,None,None,Some(&s),true).await;
+        assert!(d.log_id.is_none());
+        assert_eq!(d.model,"zen/tooling");
+        assert!(api.body(0).contains("previous result") && api.body(0).contains("file.rs"));
+        assert!(api.body(0).contains("max_tokens"));
+        let (d,_,_) = e.route_for("rename A to B","manual",0,&[],0,None,None,Some(&s),true).await;
+        assert_eq!(d.level,Level::Light);
+        assert_eq!(api.models(),vec!["judge"]);
+    }
+
+    #[tokio::test]
+    async fn saved_rules_are_checked_on_synthetic_cases() {
+        let api = mock(judge_says(r#"{"axes":{"scope":0.4}}"#)).await;
+        let (e,_) = setup(&api.base,vec![zen("writer",Level::Mid,None)], |_| {});
+        e.validate_judge_prompt("Be careful").await.unwrap();
+        assert_eq!(api.models(),vec!["judge","judge"]);
+        assert!(api.body(0).contains("Be careful"));
+        let broken = mock(judge_says("invalid")).await;
+        let (e,_) = setup(&broken.base,vec![zen("writer",Level::Mid,None)], |_| {});
+        assert!(e.validate_judge_prompt("Be careful").await.is_err());
     }
 
     #[tokio::test]

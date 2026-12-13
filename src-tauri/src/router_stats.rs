@@ -29,6 +29,10 @@ pub struct Row {
     pub tool_errors: u32,
     /// The next prompt pushed back on the answer.
     pub corrected: u32,
+    pub voted_higher: u32,
+    pub voted_lower: u32,
+    pub test_commands: u32,
+    pub test_failures: u32,
 }
 
 fn rank(level: &str) -> i32 {
@@ -53,6 +57,8 @@ fn add(acc: &mut Acc, j: &Joined) {
     let s = |k: &str| d.get(k).and_then(|v| v.as_str()).unwrap_or("");
     let r = &mut acc.row;
     r.decisions += 1;
+    r.voted_higher += u32::from(s("feedback") == "higher");
+    r.voted_lower += u32::from(s("feedback") == "lower");
     if d.get("judged").and_then(|v| v.as_bool()).unwrap_or(false) {
         r.judged += 1;
         acc.ms_sum += d.get("judge_ms").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -75,6 +81,8 @@ fn add(acc: &mut Acc, j: &Joined) {
     }
     if let Some(o) = &j.outcome {
         r.with_outcome += 1;
+        r.test_commands += o.get("test_commands").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        r.test_failures += o.get("test_failures").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         if o.get("end").and_then(|v| v.as_str()) == Some("done") {
             r.done += 1;
         }
@@ -127,7 +135,9 @@ pub fn stats(rows: &[Joined]) -> Stats {
 }
 
 /// Reads the live log and its rotated files, oldest first, and computes the figures.
-pub fn load() -> Stats {
+pub fn load() -> Stats { stats(&load_rows()) }
+
+pub fn load_rows() -> Vec<Joined> {
     let path = crate::router_log::log_path();
     let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
@@ -140,7 +150,7 @@ pub fn load() -> Stats {
     files.sort();
     files.push(path);
     let text: String = files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect::<Vec<_>>().join("\n");
-    stats(&crate::router_log::merge(text.lines()))
+    crate::router_log::merge(text.lines())
 }
 
 #[cfg(test)]

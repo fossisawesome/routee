@@ -45,6 +45,16 @@ fun reasks(open: String?, entries: List<EntryInfo>) = open != null && entries.an
 /** A subagent's entry arrives when it's over, with no result to follow. */
 fun finished(e: EntryInfo) = e.id.startsWith("sub-")
 
+fun resultAction(entries: List<EntryInfo>): Pair<ULong, String>? {
+    val e = entries.lastOrNull { it.kind == "you" || it.kind == "reply" } ?: return null
+    if (e.kind != "reply") return null
+    return when (e.id) {
+        "stronger" -> e.n to "Retry with a stronger model"
+        "defaults" -> e.n to "Use defaults"
+        else -> null
+    }
+}
+
 fun chatItems(entries: List<EntryInfo>): List<ChatItem> {
     // Whether each call with a result failed.
     val results = HashMap<String, Boolean>()

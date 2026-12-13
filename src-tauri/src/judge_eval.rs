@@ -76,60 +76,6 @@ struct Scored {
     error: Option<String>,
 }
 
-/// The same split the app makes (engine.rs `ask_once_entry`): a model of an API provider (Zen
-/// included) is asked through routee's own model client, anything else is a Claude alias run with
-/// `claude -p` in routee's assistant folder, with the same flags and the judge input on stdin.
-async fn ask(cfg: &crate::config::Config, model: &str, input: &str, timeout: Duration) -> anyhow::Result<String> {
-    let provider = match cfg.router.catalog.iter().find(|m| m.id == model) {
-        Some(m) => m.provider.clone(),
-        None => model.split_once('/').map(|(p, _)| p.to_string()).unwrap_or_default(),
-    };
-    if let Some(p) = cfg.providers.iter().find(|p| p.id == provider && provider != "claude" && provider != "codex") {
-        let name = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
-        let messages = [crate::llm::Msg::User { text: input.to_string() }];
-        let req = crate::llm::Request {
-            provider: p,
-            key: p.key(),
-            model: name,
-            system: "Answer exactly as the instructions say.",
-            messages: &messages,
-            tools: &[],
-            effort: crate::router::Effort::Low,
-            json: false,
-        };
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (mut quirks, mut on_text) = (crate::llm::Quirks::default(), |_: &str| {});
-        let fut = crate::llm::complete(&req, &mut quirks, &mut on_text, &cancel);
-        let reply = tokio::time::timeout(timeout, fut).await.map_err(|_| anyhow::anyhow!("{model} timed out"))?.map_err(|e| anyhow::anyhow!(e.message))?;
-        return Ok(reply.text);
-    }
-    let dir = crate::config::routee_home().join("assistant");
-    std::fs::create_dir_all(&dir)?;
-    let sys = dir.join(format!("eval-system-{}.md", uuid::Uuid::new_v4()));
-    std::fs::write(&sys, "Answer exactly as the instructions say.")?;
-    let bin = crate::proc_util::resolve_program("claude").ok_or_else(|| anyhow::anyhow!("claude CLI not found"))?;
-    let mut cmd = tokio::process::Command::new(bin);
-    cmd.args(crate::engine::claude_once_args(model, &sys, false))
-        .args(crate::claude::UNTRUSTED_FLAGS)
-        .current_dir(&dir)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd.spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        stdin.write_all(input.as_bytes()).await?;
-    }
-    let out = tokio::time::timeout(timeout, child.wait_with_output()).await;
-    let _ = std::fs::remove_file(&sys);
-    let out = out.map_err(|_| anyhow::anyhow!("{model} timed out after {} ms", timeout.as_millis()))??;
-    if !out.status.success() {
-        anyhow::bail!("claude exited with an error: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or(""));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 /// The judge prompt the app would use, read without writing anything. Mirrors `Engine::judge_prompt`:
 /// an empty file, or one that is an old unedited default, falls back to the current default.
 fn read_judge_prompt() -> String {
@@ -144,7 +90,7 @@ fn read_judge_prompt() -> String {
 fn read_learned_examples() -> Vec<String> {
     let path = crate::config::routee_home().join("router").join("examples.jsonl");
     std::fs::read_to_string(path)
-        .map(|t| t.lines().rev().take(12).map(String::from).collect::<Vec<_>>().into_iter().rev().collect())
+        .map(|t| router::recent_examples(&t))
         .unwrap_or_default()
 }
 
@@ -152,8 +98,9 @@ fn read_learned_examples() -> Vec<String> {
 #[ignore]
 fn judge_eval() {
     let cfg = crate::config::load();
-    let model = std::env::var("ROUTEE_EVAL_MODEL").unwrap_or_else(|_| cfg.router.judge_model.clone());
-    let system = read_judge_prompt();
+    let engine = crate::engine::Engine::build(None, cfg.clone());
+    let model = std::env::var("ROUTEE_EVAL_MODEL").unwrap_or_else(|_| engine.judge_chain(&cfg).into_iter().next().expect("no configured judge available"));
+    let system = router::judge_system(&read_judge_prompt());
     let examples = read_learned_examples();
     let prompt_hash = crate::router_log::prompt_hash(&system);
     let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(60_000));
@@ -163,14 +110,16 @@ fn judge_eval() {
 
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let mut results: Vec<Scored> = vec![];
-    for c in &cases {
-        let input = router::judge_input(&system, &examples, &c.prompt, &history(&c.history), None);
+    let mut samples = vec![];
+    for (index, c) in cases.iter().enumerate() {
+        let input = router::judge_user(&examples, &c.prompt, &history(&c.history), None);
         let started = Instant::now();
-        let reply = rt.block_on(ask(&cfg, &model, &input, timeout));
+        let reply = rt.block_on(engine.ask_once_as(&model, &system, &input, timeout, true));
         let ms = started.elapsed().as_millis() as u64;
         let parsed = reply.map_err(|e| e.to_string()).and_then(|t| router::parse_judge(&t));
         let r = match parsed {
             Ok(j) => {
+                samples.push((index, j.axes));
                 let (lv, ef) = (j.level.as_str().to_string(), j.effort.as_str().to_string());
                 let lr = level_rank(&lv).unwrap_or(0);
                 let er = effort_rank(&ef).unwrap_or(0);
@@ -247,6 +196,7 @@ fn judge_eval() {
             c.notes.replace('|', "/"),
         ));
     }
+    md.push_str(&calibration(&cases, &samples));
     let stamp = jiff::Zoned::now().strftime("%Y-%m-%d-%H%M%S").to_string();
     let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/judge-eval")).to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
@@ -254,6 +204,81 @@ fn judge_eval() {
     std::fs::write(&out, md).unwrap();
     println!("\nlevel and effort in band: {}/{}  level in band: {}  effort in band: {}  errors: {errors}", both, results.len(), level_ok, effort_ok);
     println!("report: {}", out.display());
+}
+
+/// Score only the calibration partition while tuning. Preserve the current cutoffs on ties.
+fn calibration(cases: &[Case], samples: &[(usize, router::Axes)]) -> String {
+    use router::{score_with, THRESHOLDS};
+    let score = |t: [f32;6], holdout: bool| {
+        let (mut n, mut both, mut points) = (0, 0, 0);
+        for &(i, axes) in samples {
+            if (i % 5 == 0) != holdout { continue; }
+            let (l, e) = score_with(axes, t);
+            let expect = &cases[i].expect;
+            let level = expect.level.iter().any(|x| x == l.as_str());
+            let effort = expect.effort.iter().any(|x| x == e.as_str());
+            n += 1;
+            both += (level && effort) as i32;
+            points += level as i32 + effort as i32 - (!level && l == router::Level::Light) as i32;
+        }
+        let distance: f32 = t.iter().zip(THRESHOLDS).map(|(a,b)| (a-b).abs()).sum();
+        ((points + 2 * both) as f32 - distance, both, n)
+    };
+    let mut best = THRESHOLDS;
+    let mut top = score(best, false).0;
+    let grid: [&[f32];6] = [&[0.12,0.18,0.22,0.26,0.3], &[0.25,0.3,0.35,0.4], &[0.38,0.45,0.52,0.58],
+        &[0.45,0.5,0.55,0.6], &[0.16,0.22,0.26,0.3,0.35], &[0.42,0.48,0.54,0.6]];
+    for mut k in 0..grid.iter().map(|g| g.len()).product::<usize>() {
+        let t = grid.map(|g| {
+            let value = g[k % g.len()];
+            k /= g.len();
+            value
+        });
+        let value = score(t,false).0;
+        if value > top { best = t; top = value; }
+    }
+    let (_, train, n) = score(best,false);
+    let (_, before, count) = score(THRESHOLDS,true);
+    let (_, after, _) = score(best,true);
+    format!("\n## Threshold calibration\n\nCandidate {best:?} matched both scores on {train}/{n} calibration cases. Held out every fifth case starting at the first. Current {before}/{count}, candidate {after}/{count}. No settings changed.\n")
+}
+
+/// Replay a synthetic judge run without any account or network. Rows are id followed by
+/// scope, reasoning, ambiguity, risk, context and verification, in judge prompt order.
+fn replay_calibration(rows: &str) -> String {
+    let cases: Vec<Case> = std::fs::read_to_string(GOLDEN).unwrap().lines().filter(|s| !s.trim().is_empty())
+        .map(|s| serde_json::from_str(s).unwrap()).collect();
+    let mut samples = Vec::new();
+    for row in rows.lines() {
+        let (id,scope,reasoning,ambiguity,risk,context,verify): (String,f32,f32,f32,f32,f32,f32) = serde_json::from_str(row).unwrap();
+        let i = cases.iter().position(|c| c.id == id).unwrap();
+        assert!(!samples.iter().any(|&(index, _)| index == i), "duplicate case {id}");
+        samples.push((i,router::Axes {scope,reasoning,ambiguity,risk,context,verify}));
+    }
+    calibration(&cases,&samples)
+}
+
+#[test]
+fn replay_haiku_calibration() {
+    // Claude Haiku 5.5, low effort. The fitted cutoffs tied the current ones on unseen cases.
+    let report = replay_calibration(include_str!("../../tests/judge/haiku-axes.jsonl"));
+    println!("{report}");
+    assert!(report.contains("30/39 calibration") && report.contains("Current 8/10, candidate 8/10"), "{report}");
+}
+
+#[test]
+fn replay_luna_calibration() {
+    let report = replay_calibration(include_str!("../../tests/judge/luna-axes.jsonl"));
+    println!("{report}");
+    assert!(report.contains("30/39 calibration") && report.contains("candidate 7/10"), "{report}");
+}
+
+#[test]
+fn calibration_keeps_held_out_answers_out_of_the_search() {
+    let cases: Vec<Case> = std::fs::read_to_string(GOLDEN).unwrap().lines().take(2).map(|s| serde_json::from_str(s).unwrap()).collect();
+    let report = calibration(&cases,&[(0,router::Axes::default())]);
+    assert!(report.contains(&format!("Candidate {:?}", router::THRESHOLDS)));
+    assert!(report.contains("0/0 calibration") && report.contains("/1, candidate"));
 }
 
 /// The report's file name. The time is in it, so two runs on the same day, model and prompt

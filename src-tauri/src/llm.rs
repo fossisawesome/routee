@@ -125,15 +125,55 @@ pub async fn complete(
     on_text: &mut (dyn FnMut(&str) + Send),
     cancel: &Arc<AtomicBool>,
 ) -> Result<Reply, CallError> {
-    let first = call_once(req, quirks, on_text, cancel).await;
+    complete_with_images(req, quirks, on_text, cancel, &[]).await
+}
+
+/// Keep image bytes out of persisted chat logs and attach them only to this turn.
+pub async fn complete_with_images(
+    req: &Request<'_>, quirks: &mut Quirks, on_text: &mut (dyn FnMut(&str) + Send),
+    cancel: &Arc<AtomicBool>, images: &[(&str, String)],
+) -> Result<Reply, CallError> {
+    let first = call_once(req, quirks, on_text, cancel, images).await;
     match first {
         Err(e) if e.kind == ErrKind::BadRequest && !(quirks.no_effort && quirks.no_stream_options) => {
             quirks.no_effort = true;
             quirks.no_stream_options = true;
-            call_once(req, quirks, on_text, cancel).await
+            call_once(req, quirks, on_text, cancel, images).await
         }
         other => other,
     }
+}
+
+fn attach_images(body: &mut Value, images: &[(&str, String)], anthropic: bool, responses: bool) {
+    if images.is_empty() { return; }
+    let Some(rows) = body[if responses { "input" } else { "messages" }].as_array_mut() else { return };
+    let Some(user) = rows.iter_mut().rev().find(|m| m["role"] == "user" && (m["content"].is_string()
+        || m["content"].as_array().is_some_and(|parts| parts.iter().any(|p| p["type"] == "text")))) else { return };
+    let mut parts = match user["content"].take() {
+        Value::Array(parts) => parts,
+        text => vec![json!({"type": if responses { "input_text" } else { "text" }, "text":text})],
+    };
+    for (mime, data) in images {
+        let url = format!("data:{mime};base64,{data}");
+        parts.push(if anthropic { json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}}) }
+            else if responses { json!({"type":"input_image","image_url":url}) }
+            else { json!({"type":"image_url","image_url":{"url":url}}) });
+    }
+    user["content"] = Value::Array(parts);
+}
+
+#[test]
+fn image_stays_with_request_after_tool_results() {
+    let mut b = json!({"messages":[{"role":"user","content":"review"},{"role":"user","content":[{"type":"tool_result"}]}]});
+    attach_images(&mut b, &[("image/png", "YWJj".into())], true, false);
+    assert_eq!(b["messages"][0]["content"][1]["source"]["data"], "YWJj");
+    assert_eq!(b["messages"][1]["content"].as_array().unwrap().len(), 1);
+    let mut chat = json!({"messages":[{"role":"user","content":"review"}]});
+    attach_images(&mut chat, &[("image/png","YWJj".into())],false,false);
+    assert_eq!(chat["messages"][0]["content"][1]["image_url"]["url"], "data:image/png;base64,YWJj");
+    let mut responses = json!({"input":[{"role":"user","content":"review"}]});
+    attach_images(&mut responses, &[("image/png","YWJj".into())],false,true);
+    assert_eq!(responses["input"][0]["content"][1]["type"],"input_image");
 }
 
 async fn call_once(
@@ -141,13 +181,22 @@ async fn call_once(
     quirks: &Quirks,
     on_text: &mut (dyn FnMut(&str) + Send),
     cancel: &Arc<AtomicBool>,
+    images: &[(&str, String)],
 ) -> Result<Reply, CallError> {
     let base = req.provider.base_url.trim_end_matches('/');
-    let (url, body) = match req.provider.kind.as_str() {
+    let (url, mut body) = match req.provider.kind.as_str() {
         "anthropic" => (format!("{base}/v1/messages"), anthropic_body(req, quirks)),
         _ if uses_responses(req.provider) => (format!("{base}/responses"), responses_body(req, quirks)),
         _ => (format!("{base}/chat/completions"), openai_body(req, quirks)),
     };
+    let anthropic = req.provider.kind == "anthropic";
+    let responses = !anthropic && uses_responses(req.provider);
+    attach_images(&mut body, images, anthropic, responses);
+    if req.json {
+        let limit = if req.system.contains(crate::router::JUDGE_CORE) { 1024 } else { 4096 };
+        body[if responses { "max_output_tokens" } else { "max_tokens" }] = json!(limit);
+        if !responses && !quirks.no_effort { body["temperature"] = json!(0); }
+    }
     let client = crate::net::client_builder()
         .connect_timeout(Duration::from_secs(30))
         .build()
@@ -458,10 +507,13 @@ fn anthropic_body(req: &Request<'_>, q: &Quirks) -> Value {
         let mut scores = serde_json::Map::new();
         let names = ["scope", "reasoning", "ambiguity", "risk", "context", "verify"];
         for name in names { scores.insert(name.into(), json!({"type":"number"})); }
+        let flags = ["needs_vision","needs_tools","needs_web","needs_long_context","needs_bulk_parallel"];
+        let needs: serde_json::Map<String, Value> = flags.iter().map(|f| (f.to_string(), json!({"type":"boolean"}))).collect();
         body["output_config"] = json!({"format":{"type":"json_schema","schema":{
             "type":"object","additionalProperties":false,
-            "required":["axes","task","confidence","why","questions"],
+            "required":["axes","needs","task","confidence","why","questions"],
             "properties":{
+                "needs":{"type":"object","properties":needs,"required":flags,"additionalProperties":false},
                 "axes":{"type":"object","properties":scores,"required":names,"additionalProperties":false},
                 "task":{"type":"string"},"confidence":{"type":"number"},"why":{"type":"string"},
                 "questions":{"type":"array","items":{"type":"object","additionalProperties":false,

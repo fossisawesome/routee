@@ -13,6 +13,14 @@ class ChatsTest {
         EntryInfo(n.toULong(), kind, text, error, id)
 
     /** A step as a routee too old to say how it went sends it. */
+    @Test
+    fun actionsOnlyApplyToLatestSupportedReply() {
+        val replies = listOf(entry(0, "reply", id = "stronger"), entry(1, "reply", id = "defaults"), entry(2, "done"))
+        assertEquals(1uL to "Use defaults", resultAction(replies))
+        assertEquals(null, resultAction(replies + entry(3, "you")))
+        assertEquals(null, resultAction(listOf(entry(0, "reply"))))
+    }
+
     private fun plain(n: Int, text: String, state: StepState = StepState.UNKNOWN) =
         Step(n.toULong(), text, 0, 0, false, state, false)
 

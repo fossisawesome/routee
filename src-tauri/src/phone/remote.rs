@@ -578,7 +578,11 @@ pub fn entry_item(n: usize, e: &Entry, app: u32) -> Option<EntryItem> {
             }
             Some(out)
         }
-        Entry::Assistant { text, .. } => item("reply", clip(text, REPLY_CHARS), false),
+        Entry::Assistant { text, .. } => {
+            let mut reply = item("reply", clip(text, REPLY_CHARS), false)?;
+            if new { reply.id = "stronger".into(); }
+            Some(reply)
+        }
         Entry::ToolUse { id, name, input, subagent } => {
             let mut out = item("tool", tool_line(name, input), false)?;
             if new {
@@ -609,7 +613,11 @@ pub fn entry_item(n: usize, e: &Entry, app: u32) -> Option<EntryItem> {
             Some(out)
         }
         Entry::Subagent { model, output, ok, .. } => item("tool", clip(&format!("subagent {model} · {output}"), LINE_CHARS), !ok),
-        Entry::Clarify { questions, .. } => item("reply", clip(&questions.join("\n"), REPLY_CHARS), false),
+        Entry::Clarify { questions, .. } => {
+            let mut reply = item("reply", clip(&questions.join("\n"), REPLY_CHARS), false)?;
+            if new && questions.iter().any(|q| q.contains("(default: ")) { reply.id = "defaults".into(); }
+            Some(reply)
+        }
         Entry::TurnDone { cost_usd, input_tokens, output_tokens, account } if new => {
             item("done", usage(*cost_usd, *input_tokens, *output_tokens, account.as_deref()), false)
         }
@@ -624,6 +632,33 @@ pub fn entry_item(n: usize, e: &Entry, app: u32) -> Option<EntryItem> {
         }
         _ => None,
     }
+}
+
+/// Resolve on the desktop so the phone never has to replay clipped transcript text.
+pub fn transcript_action(entries: &[Entry], command: &str) -> Result<String, String> {
+    let Some(index) = command.strip_prefix("/routee-result ") else { return Ok(command.into()) };
+    let latest = entries.iter().rposition(|e| matches!(e, Entry::User {..} | Entry::Assistant {..} | Entry::Clarify {..}));
+    if let Some(i) = latest.filter(|i| Some(*i) == index.parse::<usize>().ok()) {
+        match &entries[i] {
+            Entry::Assistant {..} => return Ok("/stronger".into()),
+            Entry::Clarify { prompt, questions } => {
+                let defaults = questions.iter().filter(|q| q.contains("(default: ")).cloned().collect::<Vec<_>>();
+                if !defaults.is_empty() { return Ok(format!("/go {prompt}\n\nSuggested defaults (no permission granted):\n{}", defaults.join("\n"))); }
+            }
+            _ => {}
+        }
+    }
+    Err("This result is no longer current.".into())
+}
+
+#[test]
+fn transcript_buttons_use_the_current_full_request() {
+    let mut rows = vec![Entry::Clarify { prompt: "task".repeat(3000), questions: vec!["Target? (default: staging)".into()] }];
+    assert_eq!(entry_item(0, &rows[0], 4).unwrap().id, "defaults");
+    assert!(transcript_action(&rows, "/routee-result 0").unwrap().contains(&"task".repeat(3000)));
+    rows.push(Entry::Assistant { text: "done".into(), provider: "x".into() });
+    assert!(transcript_action(&rows, "/routee-result 0").is_err());
+    assert_eq!(transcript_action(&rows, "/routee-result 1").unwrap(), "/stronger");
 }
 
 /// Secrets taken out, then cut to size: in that order, so a cut can't leave half of one.

@@ -176,6 +176,7 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
     // Until routee answers, [UiState.transcript] may still be another chat's.
     val entries = if (state.watching == id) state.transcript else emptyList()
     val live = if (state.watching == id) state.live else ""
+    val action = remember(entries) { routee.phone.logic.resultAction(entries) }
     val arrivals = remember(id) { Arrivals() }
     val items = remember(entries) { chatItems(entries).also { all -> arrivals.update(all.map { it.n }) }.asReversed() }
     val asking = state.pending.filter { it.sessionId == id }
@@ -234,7 +235,19 @@ private fun Transcript(state: UiState, id: String, session: SessionInfo?, modifi
                 Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null).riseIn(fresh)) {
                     when (item) {
                         is ChatItem.You -> Yours(item.text, if (state.files && item.ts != 0L && Nav.side == null) ({ held = item }) else null)
-                        is ChatItem.Reply -> Reply(item.text)
+                        is ChatItem.Reply -> Column {
+                            Reply(item.text)
+                            if (action != null && action.first == item.n && !busy && session != null) {
+                                Pill(action.second,
+                                    enabled = state.connected && state.unlocked && Composer.sending == null,
+                                    onClick = {
+                                        val command = "/routee-result ${item.n}"
+                                        val req = Phone.sendPrompt(id, command, Composer.modes[id] ?: "auto")
+                                        Composer.sending = Sending(id, req, creating = false, text = command, files = false)
+                                    },
+                                )
+                            }
+                        }
                         is ChatItem.Steps -> Steps(item, busy, item.n in open) { toggle(item.n) }
                         is ChatItem.Thought -> Thought(item.text, item.n in open) { toggle(item.n) }
                         is ChatItem.Picked -> Picked(item, item.n in open) { toggle(item.n) }

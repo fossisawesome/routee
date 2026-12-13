@@ -1307,6 +1307,11 @@ impl remote::Desk for RemoteDesk<'_> {
 
     fn send(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<crate::router::Effort>, files: &[String]) -> Result<(), String> {
         let opts = crate::engine::SendOpts { pin: model.map(String::from), effort, attachments: files.to_vec() };
+        if text.starts_with("/routee-result ") {
+            let session = self.engine.session(session_id).map_err(|e| e.to_string())?;
+            let action = remote::transcript_action(&session.entries, text)?;
+            return start_turn(self.engine, session_id, &action, mode, opts);
+        }
         start_turn(self.engine, session_id, text, mode, opts)
     }
 
@@ -1326,6 +1331,7 @@ impl remote::Desk for RemoteDesk<'_> {
 
     fn queue(&mut self, session_id: &str, text: &str, mode: &str, model: Option<&str>, effort: Option<crate::router::Effort>) -> Result<(), String> {
         let opts = crate::engine::SendOpts { pin: model.map(String::from), effort, ..Default::default() };
+        if text.starts_with("/routee-result ") { return Err("Wait for the turn to finish.".into()); }
         self.engine.submit(session_id.to_string(), text.to_string(), mode.to_string(), opts);
         Ok(())
     }

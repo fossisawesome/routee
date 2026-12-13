@@ -10,18 +10,18 @@ fn patterns() -> &'static [(Regex, &'static str)] {
         vec![
             (Regex::new(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----").unwrap(), "[redacted key]"),
             (
-                Regex::new(r"\b(sk-[A-Za-z0-9_\-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|xox[baprs]-[A-Za-z0-9\-]{10,})")
+                Regex::new(r"\b(aa_[A-Za-z0-9_\-]{16,}|sk-[A-Za-z0-9_\-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|xox[baprs]-[A-Za-z0-9\-]{10,})")
                     .unwrap(),
                 "[redacted key]",
             ),
             (Regex::new(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{16,}").unwrap(), "Bearer [redacted]"),
             // `.env`-style lines: the name stays, the value goes.
             (
-                Regex::new(r"(?m)^(\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIAL)[A-Za-z0-9_]*\s*[=:]\s*).+$").unwrap(),
+                Regex::new(r"(?mi)^(\s*(?:export\s+)?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIAL)(?:_[A-Za-z0-9_]+)?\s*[=:]\s*).+$").unwrap(),
                 "${1}[redacted]",
             ),
             // A secret named in running text (`use DB_PASSWORD=hunter2`), wherever it sits.
-            (Regex::new(r"\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Z0-9_]*\s*[=:]\s*)\S+").unwrap(), "${1}[redacted]"),
+            (Regex::new(r"(?i)\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)(?:_[A-Z0-9_]+)?\s*[=:]\s*)\S+").unwrap(), "${1}[redacted]"),
             (Regex::new(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}").unwrap(), "[email]"),
         ]
     })

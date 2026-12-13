@@ -719,6 +719,7 @@ pub struct CodexModel {
     pub is_default: bool,
     /// The reasoning efforts it supports (`low` … `xhigh`); empty when the list doesn't say.
     pub efforts: Vec<String>,
+    pub vision: Option<bool>,
 }
 
 /// Reads a `model/list` result. The list sits under `data` (or `models`/`items` in other
@@ -748,7 +749,9 @@ pub fn parse_models(v: &Value) -> Vec<CodexModel> {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        out.push(CodexModel { id, name, is_default, efforts });
+        let vision = m.get("inputModalities").or_else(|| m.get("input_modalities")).and_then(Value::as_array)
+            .map(|items| items.iter().any(|kind| kind == "image"));
+        out.push(CodexModel { id, name, is_default, efforts, vision });
     }
     out
 }
@@ -929,7 +932,7 @@ mod model_list_tests {
         ], "nextCursor": null });
         let m = parse_models(&v);
         assert_eq!(m.len(), 2);
-        assert_eq!(m[0], CodexModel { id: "gpt-x-codex".into(), name: "GPT X Codex".into(), is_default: true, efforts: vec![] });
+        assert_eq!(m[0], CodexModel { id: "gpt-x-codex".into(), name: "GPT X Codex".into(), is_default: true, vision: None, efforts: vec![] });
         assert_eq!(m[1].name, "gpt-x-mini");
         assert!(!m[1].is_default);
         assert_eq!(parse_models(&serde_json::json!({ "models": [{ "id": "only-id" }] }))[0].id, "only-id");
@@ -1053,6 +1056,12 @@ mod tests {
         let at = |s: &str| a.iter().position(|x| x == s).unwrap();
         assert!(a.iter().any(|x| x.starts_with("mcp_servers.routee.command=")));
         assert!(a.iter().rposition(|x| x.starts_with("mcp_servers.routee.")).unwrap() < at("resume"));
+    }
+
+    #[test]
+    fn models_list_reports_image_inputs() {
+        let models = parse_models(&serde_json::json!({"data":[{"model":"v","inputModalities":["text","image"]},{"model":"t","input_modalities":["text"]}]}));
+        assert_eq!((models[0].vision, models[1].vision), (Some(true), Some(false)));
     }
 
     #[test]
