@@ -42,6 +42,11 @@ impl ZenModel {
         self.kind == "chat" && self.tools && self.price_in == Some(0.0) && self.price_out == Some(0.0)
     }
 
+    /// A paid chat model fit for agent work: tool calls and a price. Joins the catalog switched off.
+    pub fn is_paid_chat(&self) -> bool {
+        self.kind == "chat" && self.tools && self.price_in.is_some_and(|p| p > 0.0)
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "name": self.name,
@@ -480,11 +485,13 @@ pub struct SyncReport {
 pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model: &mut String, today: jiff::civil::Date) -> SyncReport {
     let mut r = SyncReport::default();
     let free: Vec<&ZenModel> = zen.iter().filter(|m| m.is_free_chat()).collect();
-    let is_free_listed = |name: &str| free.iter().any(|m| m.id == name);
+    let paid: Vec<&ZenModel> = zen.iter().filter(|m| m.is_paid_chat()).collect();
+    let is_listed = |name: &str| free.iter().chain(paid.iter()).any(|m| m.id == name);
 
-    // Free models that left the list are turned off; ones that came back are turned on again.
-    for e in catalog.iter_mut().filter(|e| e.provider == "zen" && e.free) {
-        let listed = is_free_listed(model_name(e));
+    // Models that left the list are turned off; free ones that came back are turned on again. A paid
+    // model that comes back stays off: paid models are only ever turned on by the user.
+    for e in catalog.iter_mut().filter(|e| e.provider == "zen") {
+        let listed = is_listed(model_name(e));
         if !listed && !e.unlisted {
             e.unlisted = true;
             if e.enabled {
@@ -493,8 +500,10 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
             }
         } else if listed && e.unlisted {
             e.unlisted = false;
-            e.enabled = true;
-            r.back.push(e.alias.clone());
+            if e.free {
+                e.enabled = true;
+                r.back.push(e.alias.clone());
+            }
         }
     }
 
@@ -505,8 +514,10 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
         }
     }
 
-    // New free models join, enabled, with a metadata estimate until the judge ranks them.
-    for m in &free {
+    // New free models join enabled, new paid ones switched off, each with a metadata estimate until
+    // the judge ranks them.
+    for m in free.iter().chain(paid.iter()) {
+        let is_free = m.is_free_chat();
         let id = format!("zen/{}", m.id);
         if catalog.iter().any(|e| e.id == id) {
             continue;
@@ -520,8 +531,8 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
             alias,
             provider: "zen".into(),
             level,
-            free: true,
-            enabled: true,
+            free: is_free,
+            enabled: is_free,
             level_by: "metadata".into(),
             level_note: why,
             efforts: m.efforts.clone(),
@@ -997,6 +1008,34 @@ mod tests {
         // A second sync changes nothing.
         let again = sync_catalog(&mut cat, &zen(), &mut judge, today());
         assert!(again.added.is_empty() && again.turned_off.is_empty());
+    }
+
+    #[test]
+    fn paid_zen_models_join_switched_off_and_never_switch_themselves_on() {
+        let mut cat = default_catalog();
+        let mut judge = String::new();
+        let r = sync_catalog(&mut cat, &zen(), &mut judge, today());
+        let sol = cat.iter().find(|e| e.id == "zen/gpt-6.1-sol").expect("the paid chat model joins");
+        assert!(!sol.free && !sol.enabled, "paid and off by default");
+        assert_eq!(sol.provider, "zen");
+        assert!(r.added.contains(&sol.alias));
+        assert!(cat.iter().find(|e| e.id == "zen/iceman-free").unwrap().enabled, "free ones still join enabled");
+        // Not a chat model with tools: left out.
+        assert!(!cat.iter().any(|e| e.id.contains("embedding") || e.id.contains("jev-1.13")));
+        // The user turns it on. A second sync leaves that alone and adds nothing.
+        cat.iter_mut().find(|e| e.id == "zen/gpt-6.1-sol").unwrap().enabled = true;
+        let again = sync_catalog(&mut cat, &zen(), &mut judge, today());
+        assert!(again.added.is_empty());
+        assert!(cat.iter().find(|e| e.id == "zen/gpt-6.1-sol").unwrap().enabled);
+        // It leaves the list: off. It comes back: still off, because the user must switch it on.
+        let without: Vec<ZenModel> = zen().into_iter().filter(|m| m.id != "gpt-6.1-sol").collect();
+        sync_catalog(&mut cat, &without, &mut judge, today());
+        let gone = cat.iter().find(|e| e.id == "zen/gpt-6.1-sol").unwrap();
+        assert!(gone.unlisted && !gone.enabled);
+        let back = sync_catalog(&mut cat, &zen(), &mut judge, today());
+        let again_listed = cat.iter().find(|e| e.id == "zen/gpt-6.1-sol").unwrap();
+        assert!(!again_listed.unlisted && !again_listed.enabled, "a paid model that returns stays off");
+        assert!(!back.back.contains(&again_listed.alias));
     }
 
     #[test]
