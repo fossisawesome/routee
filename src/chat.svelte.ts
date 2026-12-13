@@ -14,6 +14,7 @@ import { withQuote } from "./reply";
 import { kfmt } from "./format";
 import { layer } from "./modal";
 import { recentFolders, showContext, type SettingsPage } from "./projects";
+import { RoutePreview } from "./route-preview";
 import { MODES, sessionKey, store } from "./state.svelte";
 import { toast } from "./toasts.svelte";
 import { designRequest } from "./tools";
@@ -81,6 +82,9 @@ export class SessionView {
   input = $state<HTMLTextAreaElement>(undefined!);
   /** Whether the prompt box has text: decides if the send button shows stop while a turn runs. */
   typed = $state(false);
+  /** What the router would pick for the draft ("Estimate: Opus · high · ~$0.012"); empty when there is none. */
+  routeEstimate = $state("");
+  private routePreview = new RoutePreview((a) => api.routeEstimate(a.text, a.mode, a.sessionId, a.model, a.effort), (label) => (this.routeEstimate = label));
   scroller!: HTMLElement;
   sentinel!: HTMLElement;
   thread!: HTMLElement;
@@ -708,8 +712,15 @@ export class SessionView {
   private autosize() {
     this.typed = this.input.value.trim() !== "";
     this.saveDraft();
+    this.refreshEstimate();
     this.input.style.height = "auto";
     this.input.style.height = Math.min(240, this.input.scrollHeight) + "px";
+  }
+
+  /** Asks for the draft's route preview once typing pauses. Also called when the model or effort changes. */
+  refreshEstimate() {
+    const text = this.input?.value ?? "";
+    this.routePreview.update(text.trim() ? { text, mode: store.mode, sessionId: this.session?.id ?? null, ...this.picker?.value() } : null);
   }
 
   /** Puts a prompt (and files) back at the front of its session's draft, open or not. */

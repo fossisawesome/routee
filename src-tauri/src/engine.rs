@@ -868,6 +868,17 @@ impl Engine {
         self.route_with_options(raw_prompt, mode, attached, attached_notes, attached_chars, pin, effort_pin, session, preview, false).await
     }
 
+    /// The route a draft would get and what it would cost on a per-token API, for the preview
+    /// under the prompt box. Local only (a guess from the text, no judge call), so it is free to
+    /// ask while the person types. Nothing is sent or logged.
+    pub async fn route_estimate(&self, prompt: &str, mode: &str, session: Option<&Session>, model: Option<&str>, effort: Option<Effort>) -> (Decision, Option<f64>) {
+        let (d, _, _) = self.route_with_options(prompt, mode, 0, &[], 0, model, effort, session, true, true).await;
+        let m = Engine::model_entry(&self.cfg(), &d.model);
+        let input = session.map(|s| router::conversation_tokens(&s.entries).max(s.context_tokens)).unwrap_or(0) + (prompt.chars().count() as u64).div_ceil(4);
+        let cost = router::estimate_cost(&m, input);
+        (d, cost)
+    }
+
     pub async fn route_with_options(&self, raw_prompt: &str, mode: &str, attached: usize, attached_notes: &[String], attached_chars: usize, pin: Option<&str>, effort_pin: Option<Effort>, session: Option<&Session>, preview: bool, local_preview: bool) -> (Decision, String, bool) {
         let cfg = self.cfg();
         // Recent turns, and the model that answered the last one (it holds the conversation).

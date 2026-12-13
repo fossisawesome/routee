@@ -105,11 +105,65 @@ pub trait Desk {
     fn side_item(&self, session_id: &str) -> Option<SessionItem>;
     /// Opens (returning its id) or clears (returning nothing) the side chat of `parent`.
     fn side(&mut self, parent: &str, open: bool) -> Result<String, String>;
+    /// Records a vote that the route of a turn (`route_id`) should have been `higher` or `lower`.
+    /// Err says why it wasn't taken (the route isn't in that chat).
+    fn route_vote(&mut self, session_id: &str, route_id: &str, direction: &str) -> Result<(), String>;
 }
 
 /// What this routee understands of the app's messages, told to it in `Catalog`: 3 adds
-/// queueing, pinning, searching and side chats; 4 adds rewind, changes and attachments; 5 adds artifacts.
-pub const PC_LEVEL: u32 = 5;
+/// queueing, pinning, searching and side chats; 4 adds rewind, changes and attachments; 5 adds artifacts;
+/// 6 adds route votes, route previews and the route id on `route` entries.
+pub const PC_LEVEL: u32 = 6;
+
+/// A draft the phone wants a route preview of.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EstimateAsk {
+    pub session_id: Option<String>,
+    pub text: String,
+    pub mode: String,
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+}
+
+/// Whether a route preview may go to the engine, or the `Done` that refuses it. A preview only
+/// guesses locally and sends nothing, so it works on a locked phone.
+pub fn estimate_check(m: &Msg, desk: &dyn Desk) -> Option<Result<EstimateAsk, Msg>> {
+    let Msg::RouteEstimate { req, session_id, text, mode, model, effort } = m else { return None };
+    let no = |why: &str| Some(Err(done(*req, false, why, None)));
+    let text = text.trim();
+    if text.is_empty() {
+        return no("There's nothing to estimate.");
+    }
+    if text.chars().count() > MAX_PROMPT {
+        return no("That's too long to send from the phone.");
+    }
+    let Some(mode) = MODES.iter().find(|x| **x == mode.as_str()) else { return no("That isn't a mode routee knows.") };
+    if let Some(id) = session_id {
+        if !desk.sessions().iter().any(|s| &s.id == id) && desk.side_item(id).is_none() {
+            return no("That chat is gone.");
+        }
+    }
+    let picked = match model {
+        Some(id) => match desk.models().into_iter().find(|m| &m.id == id) {
+            Some(m) => Some(m),
+            None => return no("That model isn't available any more."),
+        },
+        None => None,
+    };
+    let effort = match effort {
+        Some(e) => match Effort::parse(e).filter(|_| picked.as_ref().is_none_or(|m| m.efforts.contains(e))) {
+            Some(e) => Some(e),
+            None => return no("That model has no such effort."),
+        },
+        None => None,
+    };
+    Some(Ok(EstimateAsk { session_id: session_id.clone(), text: text.into(), mode: engine_mode(mode).into(), model: model.clone(), effort }))
+}
+
+/// The answer to a preview: the route picked and its label.
+pub fn estimate_msg(req: u64, alias: &str, effort: Effort, cost_usd: Option<f64>) -> Msg {
+    Msg::RouteEstimated { req, label: crate::router::estimate_label(alias, effort.as_str(), cost_usd), alias: alias.into(), effort: effort.as_str().into(), cost_usd }
+}
 
 /// A rewind the phone may ask the engine for.
 #[derive(Debug, PartialEq, Eq)]
@@ -363,6 +417,22 @@ pub fn handle(m: &Msg, phone: &Phone, desk: &mut dyn Desk) -> Option<Msg> {
             }
             match desk.send(&s.id, text, engine_mode(mode), model.as_deref(), effort, &files) {
                 Ok(()) => done(req, true, if s.trusted { "Sent." } else { "Sent. This folder isn't trusted, so it runs read-only in plan mode." }, Some(s.id)),
+                Err(e) => done(req, false, &e, Some(s.id)),
+            }
+        }
+        Msg::RouteVote { req, session_id, route_id, direction } => {
+            let req = *req;
+            if !phone.unlocked {
+                return Some(done(req, false, "Unlock your phone first.", None));
+            }
+            if !matches!(direction.as_str(), "higher" | "lower") {
+                return Some(done(req, false, "Pick higher or lower.", None));
+            }
+            let Some(s) = desk.sessions().into_iter().find(|s| &s.id == session_id).or_else(|| desk.side_item(session_id)) else {
+                return Some(done(req, false, "That chat is gone.", None));
+            };
+            match desk.route_vote(&s.id, route_id, direction) {
+                Ok(()) => done(req, true, "Noted.", Some(s.id)),
                 Err(e) => done(req, false, &e, Some(s.id)),
             }
         }
@@ -628,7 +698,10 @@ pub fn entry_item(n: usize, e: &Entry, app: u32) -> Option<EntryItem> {
             if let Some(a) = account {
                 line = format!("{line} · {a}");
             }
-            item("route", format!("{line}\n{}", clip(&decision.why, LINE_CHARS)), false)
+            let mut out = item("route", format!("{line}\n{}", clip(&decision.why, LINE_CHARS)), false)?;
+            // The vote buttons name the route by it ([`Msg::RouteVote`]).
+            if app >= 6 { out.id = decision.log_id.clone().unwrap_or_default(); }
+            Some(out)
         }
         _ => None,
     }
@@ -769,6 +842,7 @@ mod tests {
         sides: Vec<(String, bool)>,
         files_sent: Vec<String>,
         answered: Vec<(String, Option<Vec<Reply>>)>,
+        voted: Vec<(String, String, String)>,
     }
 
     impl Desk for FakeDesk {
@@ -864,6 +938,13 @@ mod tests {
         fn side(&mut self, parent: &str, open: bool) -> Result<String, String> {
             self.sides.push((parent.into(), open));
             Ok(if open { "side1".into() } else { String::new() })
+        }
+        fn route_vote(&mut self, session_id: &str, route_id: &str, direction: &str) -> Result<(), String> {
+            if route_id == "other" {
+                return Err("Unknown route".into());
+            }
+            self.voted.push((session_id.into(), route_id.into(), direction.into()));
+            Ok(())
         }
     }
 
@@ -1308,6 +1389,61 @@ mod tests {
         assert!(old.iter().all(|e| e.id.is_empty() && e.added == 0 && e.removed == 0 && !e.sub));
         assert_eq!(old[2].text, "subagent haiku · found");
         assert_eq!(old[3].text, "");
+    }
+
+    #[test]
+    fn a_route_entry_carries_its_id_for_the_vote_buttons() {
+        let Entry::Route { mut decision, account } = route() else { unreachable!() };
+        decision.log_id = Some("r-42".into());
+        let e = Entry::Route { decision, account };
+        assert_eq!(entry_item(0, &e, 6).unwrap().id, "r-42");
+        // An older app is sent what it always got.
+        assert_eq!(entry_item(0, &e, 5).unwrap().id, "");
+        assert_eq!(entry_item(0, &route(), 6).unwrap().id, "");
+    }
+
+    #[test]
+    fn a_vote_needs_an_unlocked_phone_and_a_known_chat_and_reaches_the_log() {
+        let mut d = FakeDesk::default();
+        let vote = |id: &str, route: &str, dir: &str| Msg::RouteVote { req: 1, session_id: id.into(), route_id: route.into(), direction: dir.into() };
+        assert_eq!(run(vote("s1", "r1", "higher"), false, &[], &mut d), (false, "Unlock your phone first.".into()));
+        assert_eq!(run(vote("s1", "r1", "sideways"), true, &[], &mut d), (false, "Pick higher or lower.".into()));
+        assert_eq!(run(vote("nope", "r1", "lower"), true, &[], &mut d), (false, "That chat is gone.".into()));
+        assert_eq!(run(vote("s1", "other", "lower"), true, &[], &mut d), (false, "Unknown route".into()));
+        assert!(d.voted.is_empty());
+        assert_eq!(run(vote("s1", "r1", "lower"), true, &[], &mut d), (true, "Noted.".into()));
+        assert_eq!(d.voted, [("s1".into(), "r1".into(), "lower".into())]);
+    }
+
+    #[test]
+    fn a_route_preview_is_checked_before_the_engine_guesses() {
+        let d = FakeDesk::default();
+        let ask = |text: &str, session: Option<&str>, model: Option<&str>, effort: Option<&str>| {
+            estimate_check(&Msg::RouteEstimate { req: 3, session_id: session.map(Into::into), text: text.into(), mode: "default".into(), model: model.map(Into::into), effort: effort.map(Into::into) }, &d).unwrap()
+        };
+        let why = |r: Result<EstimateAsk, Msg>| match r {
+            Err(Msg::Done { ok: false, message, req: 3, .. }) => message,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(why(ask("  ", None, None, None)), "There's nothing to estimate.");
+        assert_eq!(why(ask("x", Some("nope"), None, None)), "That chat is gone.");
+        assert_eq!(why(ask("x", None, Some("gone"), None)), "That model isn't available any more.");
+        assert_eq!(why(ask("x", None, Some("sonnet"), Some("max"))), "That model has no such effort.");
+        assert_eq!(why(ask(&"x".repeat(MAX_PROMPT + 1), None, None, None)), "That's too long to send from the phone.");
+        // A locked phone may still preview: it sends nothing.
+        let ok = ask(" fix it ", Some("s1"), Some("sonnet"), Some("high")).unwrap();
+        assert_eq!(ok, EstimateAsk { session_id: Some("s1".into()), text: "fix it".into(), mode: "manual".into(), model: Some("sonnet".into()), effort: Some(Effort::High) });
+        assert!(estimate_check(&Msg::Ping { n: 1 }, &d).is_none());
+    }
+
+    #[test]
+    fn the_preview_answer_carries_the_label_the_desktop_shows() {
+        match estimate_msg(3, "Opus", Effort::High, Some(0.0123)) {
+            Msg::RouteEstimated { req: 3, label, alias, effort, cost_usd } => {
+                assert_eq!((label.as_str(), alias.as_str(), effort.as_str(), cost_usd), ("Estimate: Opus · high · ~$0.012", "Opus", "high", Some(0.0123)));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     fn detail(entries: &[Entry], n: u64) -> (String, String, String, bool, bool) {

@@ -353,6 +353,27 @@ pub enum Msg {
         #[serde(default)]
         attachments: Vec<String>,
     },
+    /// phone → routee: say the route picked for a turn should have been `higher` or `lower`
+    /// (the desktop's Higher and Lower buttons). `route_id` is the `id` of the turn's `route`
+    /// entry. Needs the phone unlocked and an app that sees pc level 6; answered with [`Msg::Done`].
+    RouteVote { req: u64, session_id: String, route_id: String, direction: String },
+    /// phone → routee: what route the draft `text` would get, without sending it. Answered
+    /// with [`Msg::RouteEstimated`], or a failed [`Msg::Done`]. `session_id` None is a new chat.
+    /// routee only guesses locally (no judge call), so it is cheap enough to ask while typing.
+    RouteEstimate {
+        req: u64,
+        session_id: Option<String>,
+        text: String,
+        mode: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+    },
+    /// routee → phone: the answer to [`Msg::RouteEstimate`]. `label` is the line to show, the
+    /// same one the desktop shows ("Estimate: Opus · high · ~$0.012"); `cost_usd` is None when
+    /// the model isn't billed per token.
+    RouteEstimated { req: u64, label: String, alias: String, effort: String, cost_usd: Option<f64> },
     /// phone → routee: stop a session's running turn.
     StopTurn { req: u64, session_id: String },
     /// phone → routee: start a session in one of the offered folders. Needs the phone unlocked.
@@ -451,10 +472,22 @@ mod tests {
             Msg::Changes { req: 2, session_id: "s".into() },
             Msg::ChangesResult { req: 2, session_id: "s".into(), state: "ok".into(), message: String::new(), base: "origin/main".into(), files: vec![ChangeItem { path: "a".into(), kind: "new".into(), add: 1, del: 0, note: String::new(), diff: "+ x".into() }], more: 0 },
             Msg::Rewind { req: 1, session_id: "s".into(), entry: 2, ts: 99, conversation: true, code: false },
+            Msg::RouteVote { req: 1, session_id: "s".into(), route_id: "r1".into(), direction: "higher".into() },
+            Msg::RouteEstimate { req: 2, session_id: None, text: "fix it".into(), mode: "auto".into(), model: None, effort: Some("high".into()) },
+            Msg::RouteEstimated { req: 2, label: "Estimate: Opus · high".into(), alias: "Opus".into(), effort: "high".into(), cost_usd: None },
             Msg::StepDetail { session_id: "s".into(), n: 3, input: "ls".into(), diff: String::new(), output: "a".into(), error: false, running: true },
         ] {
             assert_eq!(serde_json::from_str::<Msg>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
         }
+    }
+
+    #[test]
+    fn route_votes_and_previews_have_a_stable_wire_shape() {
+        let vote = Msg::RouteVote { req: 1, session_id: "s".into(), route_id: "r".into(), direction: "lower".into() };
+        assert_eq!(serde_json::to_string(&vote).unwrap(), r#"{"t":"route_vote","req":1,"session_id":"s","route_id":"r","direction":"lower"}"#);
+        // model and effort may be left out, as in SendPrompt.
+        let ask: Msg = serde_json::from_str(r#"{"t":"route_estimate","req":2,"session_id":null,"text":"hi","mode":"auto"}"#).unwrap();
+        assert_eq!(ask, Msg::RouteEstimate { req: 2, session_id: None, text: "hi".into(), mode: "auto".into(), model: None, effort: None });
     }
 
     fn theme() -> Msg {

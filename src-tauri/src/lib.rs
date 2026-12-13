@@ -278,10 +278,7 @@ async fn route_preview(e: Eng<'_>, prompt: String, mode: String, session_id: Opt
 #[tauri::command]
 async fn route_estimate(e: Eng<'_>, prompt: String, mode: String, session_id: Option<String>, model: Option<String>, effort: Option<router::Effort>) -> Res<serde_json::Value> {
     let session = session_id.as_deref().map(|id| e.session(id)).transpose().map_err(err)?;
-    let (d, _, _) = e.route_with_options(&prompt, &mode, 0, &[], 0, model.as_deref(), effort, session.as_ref(), true, true).await;
-    let m = Engine::model_entry(&e.cfg(), &d.model);
-    let input = session.as_ref().map(|s| router::conversation_tokens(&s.entries).max(s.context_tokens)).unwrap_or(0) + (prompt.chars().count() as u64).div_ceil(4);
-    let cost = router::estimate_cost(&m, input);
+    let (d, cost) = e.route_estimate(&prompt, &mode, session.as_ref(), model.as_deref(), effort).await;
     Ok(serde_json::json!({"decision": d, "cost_usd": cost}))
 }
 

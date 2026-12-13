@@ -432,6 +432,9 @@ pub enum Message {
     UploadDrop { id: String },
     Checkpoints { session_id: String, entries: Vec<u64> },
     Rewind { req: u64, session_id: String, entry: u64, ts: i64, conversation: bool, code: bool },
+    RouteVote { req: u64, session_id: String, route_id: String, direction: String },
+    RouteEstimate { req: u64, session_id: Option<String>, text: String, mode: String, model: Option<String>, effort: Option<String> },
+    RouteEstimated { req: u64, label: String, alias: String, effort: String, cost_usd: Option<f64> },
     Step { session_id: String, n: u64 },
     StepDetail { session_id: String, n: u64, input: String, diff: String, output: String, error: bool, running: bool },
     /// `reason`: "approval", "turn_finished", "turn_failed", "clarify" or "question".
@@ -571,6 +574,9 @@ impl From<Msg> for Message {
             Msg::UploadDrop { id } => Message::UploadDrop { id },
             Msg::Checkpoints { session_id, entries } => Message::Checkpoints { session_id, entries },
             Msg::Rewind { req, session_id, entry, ts, conversation, code } => Message::Rewind { req, session_id, entry, ts, conversation, code },
+            Msg::RouteVote { req, session_id, route_id, direction } => Message::RouteVote { req, session_id, route_id, direction },
+            Msg::RouteEstimate { req, session_id, text, mode, model, effort } => Message::RouteEstimate { req, session_id, text, mode, model, effort },
+            Msg::RouteEstimated { req, label, alias, effort, cost_usd } => Message::RouteEstimated { req, label, alias, effort, cost_usd },
             Msg::Step { session_id, n } => Message::Step { session_id, n },
             Msg::StepDetail { session_id, n, input, diff, output, error, running } => {
                 Message::StepDetail { session_id, n, input, diff, output, error, running }
@@ -695,6 +701,9 @@ impl TryFrom<Message> for Msg {
             Message::UploadDrop { id } => Msg::UploadDrop { id },
             Message::Checkpoints { session_id, entries } => Msg::Checkpoints { session_id, entries },
             Message::Rewind { req, session_id, entry, ts, conversation, code } => Msg::Rewind { req, session_id, entry, ts, conversation, code },
+            Message::RouteVote { req, session_id, route_id, direction } => Msg::RouteVote { req, session_id, route_id, direction },
+            Message::RouteEstimate { req, session_id, text, mode, model, effort } => Msg::RouteEstimate { req, session_id, text, mode, model, effort },
+            Message::RouteEstimated { req, label, alias, effort, cost_usd } => Msg::RouteEstimated { req, label, alias, effort, cost_usd },
             Message::Step { session_id, n } => Msg::Step { session_id, n },
             Message::StepDetail { session_id, n, input, diff, output, error, running } => {
                 Msg::StepDetail { session_id, n, input, diff, output, error, running }

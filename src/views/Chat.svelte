@@ -25,6 +25,7 @@
   import Tool from "../components/transcript/Tool.svelte";
   import { composerAction } from "../composer-action";
   import { renderMarkdown } from "../markdown";
+  import { PREVIEW_HINT } from "../route-preview";
   import { MODES, store } from "../state.svelte";
 
   let { view: given }: { view: SessionView } = $props();
@@ -171,8 +172,9 @@
           {/each}
         </div>
       </span>
-      <ModelPicker bind:this={view.picker} />
+      <ModelPicker bind:this={view.picker} onchange={() => view.refreshEstimate()} />
       {#if view.head.session}{#key view.head.session.id}<RouteRuleControl sessionId={view.head.session.id} rule={view.head.session.route_rule} />{/key}{/if}
+      {#if view.routeEstimate}<span class="dim t-small route-estimate" title={PREVIEW_HINT} aria-live="polite">{view.routeEstimate}</span>{/if}
       <span class="spacer"></span>
       <UsageRing />
       <span class="dim t-small">{view.context}</span>

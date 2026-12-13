@@ -638,7 +638,22 @@ impl Phone {
                     None => {}
                 }
             }
-            m @ (Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Rename { .. } | Msg::Delete { .. } | Msg::Decide { .. } | Msg::Answer { .. } | Msg::Mark { .. } | Msg::Unqueue { .. } | Msg::Side { .. }) => {
+            Msg::RouteEstimate { req, .. } => {
+                let desk = RemoteDesk { engine: &self.engine, phone: self };
+                match remote::estimate_check(&m, &desk) {
+                    Some(Err(no)) => self.send(device_id, no),
+                    Some(Ok(ask)) => {
+                        let (me, device) = (self.clone(), device_id.to_string());
+                        spawn(async move {
+                            let session = ask.session_id.as_deref().and_then(|id| me.engine.session(id).ok());
+                            let (d, cost) = me.engine.route_estimate(&ask.text, &ask.mode, session.as_ref(), ask.model.as_deref(), ask.effort).await;
+                            me.send(&device, remote::estimate_msg(req, &d.alias, d.effort, cost));
+                        });
+                    }
+                    None => {}
+                }
+            }
+            m @ (Msg::RouteVote { .. } | Msg::SendPrompt { .. } | Msg::StopTurn { .. } | Msg::NewSession { .. } | Msg::Rename { .. } | Msg::Delete { .. } | Msg::Decide { .. } | Msg::Answer { .. } | Msg::Mark { .. } | Msg::Unqueue { .. } | Msg::Side { .. }) => {
                 self.on_request(device_id, m);
             }
             // routee → phone messages coming from a phone are ignored.
@@ -1358,6 +1373,10 @@ impl remote::Desk for RemoteDesk<'_> {
             cwd: s.cwd,
             ..Default::default()
         })
+    }
+
+    fn route_vote(&mut self, session_id: &str, route_id: &str, direction: &str) -> Result<(), String> {
+        self.engine.route_feedback(session_id, route_id, direction).map_err(|e| e.to_string())
     }
 
     fn side(&mut self, parent: &str, open: bool) -> Result<String, String> {

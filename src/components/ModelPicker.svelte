@@ -7,6 +7,9 @@
   import { sessionKey, store } from "../state.svelte";
   import Select from "./Select.svelte";
 
+  /** Called after the person picks a model or effort. */
+  let { onchange }: { onchange?: () => void } = $props();
+
   /** The enabled models, grouped by who runs them, as of the last render. */
   let groups = $state.raw<{ label: string; models: ModelEntry[] }[] | null>(null);
   let efforts = $state.raw<Effort[]>([]);
@@ -72,7 +75,7 @@
 
 <Select quiet ariaLabel="Model" title="Model" value={model}
   options={[{ value: "", label: "Auto model" }, ...(groups ?? []).flatMap((g) => g.models.map((m) => ({ value: m.id, label: `${m.alias} · ${m.level}`, group: g.label })))]}
-  onchange={(v) => { model = v; save("model", model); renderEffort(); }} />
+  onchange={(v) => { model = v; save("model", model); renderEffort(); onchange?.(); }} />
 <Select quiet ariaLabel="Effort" title="Effort" value={effort}
   options={[{ value: "", label: "Auto effort" }, ...(groups ? efforts : []).map((e) => ({ value: e, label: e }))]}
-  onchange={(v) => { effort = v; save("effort", effort); }} />
+  onchange={(v) => { effort = v; save("effort", effort); onchange?.(); }} />

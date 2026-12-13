@@ -152,6 +152,28 @@ pub fn estimate_cost(m: &ModelEntry, input: u64) -> Option<f64> {
     }
 }
 
+/// A dollar amount as the app shows it (`cost` in `src/format.ts`): "$0", "<$0.001", "$0.012", "$1.50".
+pub fn usd_label(usd: f64) -> String {
+    if usd <= 0.0 {
+        "$0".into()
+    } else if usd < 0.001 {
+        "<$0.001".into()
+    } else if usd < 1.0 {
+        format!("${usd:.3}")
+    } else {
+        format!("${usd:.2}")
+    }
+}
+
+/// The line under the prompt box for a route preview. Both apps show the same words
+/// (`estimateLabel` in `src/route-preview.ts`); it says it's an estimate because the judge isn't asked.
+pub fn estimate_label(alias: &str, effort: &str, cost_usd: Option<f64>) -> String {
+    match cost_usd {
+        Some(c) => format!("Estimate: {alias} · {effort} · ~{}", usd_label(c)),
+        None => format!("Estimate: {alias} · {effort}"),
+    }
+}
+
 /// The judge's health for the Models page: the chain that would be asked, and each model's judge
 /// calls, failures and average time.
 pub fn judge_health(chain: &[String], stats: &std::collections::BTreeMap<String, crate::ranking::ModelStats>) -> serde_json::Value {
@@ -979,6 +1001,16 @@ pub fn combine_opinions(first: &mut Judged, second: Option<Judged>, model: &str)
 #[cfg(test)]
 mod scoring_tests {
     use super::*;
+
+    #[test]
+    fn the_estimate_label_says_estimate_and_matches_the_app() {
+        // The same strings are pinned in src/route-preview.test.ts.
+        assert_eq!(estimate_label("Opus", "high", Some(0.0123)), "Estimate: Opus · high · ~$0.012");
+        assert_eq!(estimate_label("Opus", "high", Some(1.5)), "Estimate: Opus · high · ~$1.50");
+        assert_eq!(estimate_label("Opus", "high", Some(0.0)), "Estimate: Opus · high · ~$0");
+        assert_eq!(estimate_label("Sonnet", "low", Some(0.0001)), "Estimate: Sonnet · low · ~<$0.001");
+        assert_eq!(estimate_label("Sonnet", "low", None), "Estimate: Sonnet · low");
+    }
 
     #[test]
     fn axes_only_and_second_opinion_keep_blocking_defaults() {
