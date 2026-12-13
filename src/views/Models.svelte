@@ -33,7 +33,9 @@
   const AXES = ["scope", "reasoning", "ambiguity", "risk", "context", "verify"] as const;
 
   const c = untrack(() => store.config);
-  const judgeOpts = Array.from(new Set([c.router.judge_model, ...c.router.catalog.filter((m) => m.enabled).map((m) => m.id), ...ocModels]));
+  // Paid models only: routee doesn't judge with free ones.
+  const isFree = (m: string) => m.includes("-free") || m.endsWith("big-pickle");
+  const judgeOpts = Array.from(new Set([c.router.judge_model, ...c.router.catalog.filter((m) => m.enabled).map((m) => m.id), ...ocModels])).filter((m) => m && !isFree(m));
   api.opencodeModels().then((m) => (ocModels = m));
 
   const all = routes();

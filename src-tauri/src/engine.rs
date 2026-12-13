@@ -713,12 +713,7 @@ impl Engine {
         } else {
             self.can_ask(cfg, chosen)
         };
-        let free = if self.opencode_available(cfg) {
-            cfg.router.catalog.iter().find(|m| m.enabled && m.free && m.provider == "opencode").map(|m| m.id.clone())
-        } else {
-            None
-        };
-        router::judge_order(chosen, runs, self.claude_available(cfg), self.codex_available(cfg), free)
+        router::judge_order(chosen, runs, self.claude_available(cfg), self.codex_available(cfg))
     }
 
     /// One question to a judge model. A CLI takes a while to start, so Claude, Codex and API

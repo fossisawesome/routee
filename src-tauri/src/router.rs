@@ -1015,24 +1015,26 @@ impl JudgeBreaker {
 /// Haiku; otherwise the free opencode judge, as before.
 pub const AUTO_JUDGE_CLAUDE: &str = "haiku";
 pub const AUTO_JUDGE_CODEX: &str = "codex/gpt-6-luna";
-pub const AUTO_JUDGE_FREE: &str = "opencode/deepseek-v4.1-flash-free";
+/// The fixed default of configs written before the automatic judge. Still read as automatic. Routee
+/// judges only with paid models, so this free one is never used.
+pub const LEGACY_FREE_DEFAULT: &str = "opencode/deepseek-v4.1-flash-free";
 
 pub fn auto_judge(first_sign_in: Option<&str>, has_claude_account: bool) -> &'static str {
     match first_sign_in {
         Some("claude") => AUTO_JUDGE_CLAUDE,
         Some("codex") => AUTO_JUDGE_CODEX,
         _ if has_claude_account => AUTO_JUDGE_CLAUDE,
-        _ => AUTO_JUDGE_FREE,
+        _ => AUTO_JUDGE_CODEX,
     }
 }
 
 /// An empty judge model, or the old fixed default that configs written before this change carry,
 /// means automatic.
 pub fn is_auto_judge(judge_model: &str) -> bool {
-    judge_model.is_empty() || judge_model == AUTO_JUDGE_FREE
+    judge_model.is_empty() || judge_model == LEGACY_FREE_DEFAULT
 }
 
-pub fn judge_order(chosen: &str, chosen_runs: bool, claude: bool, codex: bool, free_opencode: Option<String>) -> Vec<String> {
+pub fn judge_order(chosen: &str, chosen_runs: bool, claude: bool, codex: bool) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut push = |id: String| {
         if !out.contains(&id) {
@@ -1047,9 +1049,6 @@ pub fn judge_order(chosen: &str, chosen_runs: bool, claude: bool, codex: bool, f
     }
     if codex {
         push("codex/default".into());
-    }
-    if let Some(f) = free_opencode {
-        push(f);
     }
     out
 }
@@ -1723,15 +1722,15 @@ mod auto_judge_tests {
     }
 
     #[test]
-    fn without_a_record_a_claude_account_means_haiku_and_otherwise_free() {
+    fn without_a_record_a_claude_account_means_haiku_and_otherwise_luna() {
         assert_eq!(auto_judge(None, true), "haiku");
-        assert_eq!(auto_judge(None, false), AUTO_JUDGE_FREE);
+        assert_eq!(auto_judge(None, false), AUTO_JUDGE_CODEX, "no Claude: GPT Luna, a paid judge");
     }
 
     #[test]
     fn empty_and_the_old_default_are_automatic_but_a_chosen_model_is_not() {
         assert!(is_auto_judge(""));
-        assert!(is_auto_judge(AUTO_JUDGE_FREE));
+        assert!(is_auto_judge(LEGACY_FREE_DEFAULT));
         assert!(!is_auto_judge("haiku"));
         assert!(!is_auto_judge("opencode/big-pickle"));
     }
@@ -1900,10 +1899,10 @@ mod tests {
 
     #[test]
     fn judges_are_tried_in_order_once_each() {
-        let order = judge_order("opus", true, true, false, Some("zen/free".into()));
-        assert_eq!(order, vec!["opus", "haiku", "zen/free"]);
-        assert_eq!(judge_order("haiku", true, true, true, None), vec!["haiku", "codex/default"]);
-        assert_eq!(judge_order("opus", false, false, false, None), Vec::<String>::new());
+        let order = judge_order("opus", true, true, false);
+        assert_eq!(order, vec!["opus", "haiku"]);
+        assert_eq!(judge_order("haiku", true, true, true), vec!["haiku", "codex/default"]);
+        assert_eq!(judge_order("opus", false, false, false), Vec::<String>::new());
     }
 
     #[test]
