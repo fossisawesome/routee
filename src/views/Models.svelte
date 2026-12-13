@@ -177,7 +177,7 @@
     </Card>
   {/if}
   <Card title="Benchmarks">
-    <div class="dim t-small">Artificial Analysis lists each model and effort level with an intelligence index and a price. The judge sees the Claude and GPT rows. Get a key at artificialanalysis.ai; it is stored in your routee settings, not in the app.</div>
+    <div class="dim t-small">Artificial Analysis lists each model and effort level with an intelligence index and a price. The judge sees the Claude and GPT rows. Get a key at artificialanalysis.ai; it is stored in your routee settings, not in the app. With no key, routee reads the public leaderboard page instead (one row per model at its default effort, with the cost of a task).</div>
     <div class="form">
       <Field id="aa-key" label="Artificial Analysis key" type="password" get={(x) => x.router.artificial_analysis_key} save={(x, v) => (x.router.artificial_analysis_key = v.trim())} width="320px" />
     </div>

@@ -3307,24 +3307,21 @@ impl Engine {
         crate::artificial_analysis::judge_table(&cache.rows, &families, 40)
     }
 
-    /// Fetches the Artificial Analysis table with the user's key and caches it. Returns the number of
-    /// rows, or the reason it failed. No key: nothing to do.
+    /// Fetches the benchmark table and caches it: the API with the user's key when there is one,
+    /// otherwise the public leaderboard page. Returns the number of rows, or why it failed.
     pub async fn refresh_benchmarks(&self) -> anyhow::Result<usize> {
         let cfg = self.cfg();
-        let Some(key) = crate::artificial_analysis::key(&cfg.router.artificial_analysis_key) else {
-            anyhow::bail!("no Artificial Analysis key: add one in Models, or set ARTIFICIAL_ANALYSIS_API_KEY");
+        let (rows, source) = match crate::artificial_analysis::key(&cfg.router.artificial_analysis_key) {
+            Some(key) => (crate::artificial_analysis::fetch_all(&key).await?, "api"),
+            None => (crate::artificial_analysis::fetch_leaderboard().await?, "leaderboard"),
         };
-        let rows = crate::artificial_analysis::fetch_all(&key).await?;
         let n = rows.len();
-        crate::artificial_analysis::save_cache(&crate::artificial_analysis::Cache { fetched_at: now(), rows })?;
+        crate::artificial_analysis::save_cache(&crate::artificial_analysis::Cache { fetched_at: now(), source: source.into(), rows })?;
         Ok(n)
     }
 
     pub async fn rank_if_due(&self) {
-        let cfg = self.cfg();
-        if crate::artificial_analysis::key(&cfg.router.artificial_analysis_key).is_some()
-            && crate::artificial_analysis::is_stale(crate::artificial_analysis::load_cache().as_ref(), now())
-        {
+        if crate::artificial_analysis::is_stale(crate::artificial_analysis::load_cache().as_ref(), now()) {
             if let Err(e) = self.refresh_benchmarks().await {
                 eprintln!("routee: benchmarks not refreshed: {e}");
             }

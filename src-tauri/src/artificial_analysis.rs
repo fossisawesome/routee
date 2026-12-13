@@ -6,6 +6,12 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
+
+/// The public leaderboard page, used when there is no key. It lists one row per model at its default
+/// effort, with the index and the cost of a task (no per-token price).
+pub const LEADERBOARD: &str = "https://artificialanalysis.ai/leaderboards/models";
+const LABEL_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 pub const ENDPOINT: &str = "https://artificialanalysis.ai/api/v2/language/models/free";
 pub const ENV_KEY: &str = "ARTIFICIAL_ANALYSIS_API_KEY";
@@ -27,6 +33,9 @@ pub struct Row {
     pub index: Option<f64>,
     pub price_in: Option<f64>,
     pub price_out: Option<f64>,
+    /// Dollars for one task, from the leaderboard (which has no per-token price).
+    #[serde(default)]
+    pub cost_task: Option<f64>,
 }
 
 /// Splits `claude-haiku-5-5-xhigh` into (`claude-haiku-5-5`, Some("xhigh")). A slug without an effort
@@ -49,6 +58,7 @@ fn row(m: &Value) -> Option<Row> {
         index: num("/evaluations/artificial_analysis_intelligence_index"),
         price_in: num("/pricing/price_1m_input_tokens"),
         price_out: num("/pricing/price_1m_output_tokens"),
+        cost_task: None,
         slug,
         base,
         effort,
@@ -99,6 +109,9 @@ pub async fn fetch_all(key: &str) -> anyhow::Result<Vec<Row>> {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Cache {
     pub fetched_at: i64,
+    /// "api" or "leaderboard".
+    #[serde(default)]
+    pub source: String,
     pub rows: Vec<Row>,
 }
 
@@ -123,6 +136,73 @@ pub fn is_stale(cache: Option<&Cache>, now: i64) -> bool {
     cache.is_none_or(|c| now - c.fetched_at >= STALE_SECS)
 }
 
+/// A model name as a slug: "GPT-6.3 Astra" becomes "gpt-6-3-astra", the same base the API uses.
+pub fn slug_of_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in name.chars().flat_map(|c| c.to_lowercase()) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// The rows of the public leaderboard page. Each model row gives its name, its effort label (the
+/// default, e.g. "Max"), the intelligence index and the cost of a task. Rows whose label is not an
+/// effort word (open-weight "Reasoning", "64K Context") are skipped, as are repeats.
+pub fn parse_leaderboard(html: &str) -> Vec<Row> {
+    let name_re = regex::Regex::new(r#"alt="[^"]*"[^>]*/>([^<]+)<!-- --> <span class="font-normal text-neutral-500">([^<]+)</span>"#).expect("valid regex");
+    let cell_re = regex::Regex::new(r#"<div class="text-center">([^<]*)</div>"#).expect("valid regex");
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for seg in html.split("<tr").skip(1) {
+        let Some(c) = name_re.captures(seg) else { continue };
+        let name = c[1].trim().to_string();
+        let label = c[2].split(',').next().unwrap_or("").trim().to_lowercase();
+        if !LABEL_EFFORTS.contains(&label.as_str()) {
+            continue;
+        }
+        let base = slug_of_name(&name);
+        if !seen.insert((base.clone(), label.clone())) {
+            continue;
+        }
+        let cells: Vec<String> = cell_re.captures_iter(seg).map(|m| m[1].trim().to_string()).collect();
+        let index = cells.first().and_then(|s| s.parse::<f64>().ok());
+        let cost_task = cells.get(1).and_then(|s| s.trim_start_matches('$').replace(',', "").parse::<f64>().ok());
+        out.push(Row {
+            slug: format!("{base}-{label}"),
+            base,
+            effort: Some(label),
+            name,
+            index,
+            price_in: None,
+            price_out: None,
+            cost_task,
+        });
+    }
+    out
+}
+
+/// Fetches the public leaderboard. A page with no model rows (a layout change) is an error, so the
+/// cache is not overwritten with nothing.
+pub async fn fetch_leaderboard() -> anyhow::Result<Vec<Row>> {
+    let client = crate::net::client_builder().timeout(std::time::Duration::from_secs(30)).build()?;
+    let res = client.get(LEADERBOARD).send().await?;
+    let status = res.status();
+    anyhow::ensure!(status.is_success(), "the leaderboard answered {}", status.as_u16());
+    let rows = parse_leaderboard(&res.text().await?);
+    anyhow::ensure!(!rows.is_empty(), "the leaderboard page had no model rows (layout changed?)");
+    Ok(rows)
+}
+
 /// The judge's table: the Claude and GPT rows with an index, one line each, best index first within
 /// a family. `families` are slug prefixes (e.g. `claude-`, `gpt-`). Empty when there is nothing to show.
 pub fn judge_table(rows: &[Row], families: &[&str], max_lines: usize) -> String {
@@ -136,8 +216,9 @@ pub fn judge_table(rows: &[Row], families: &[&str], max_lines: usize) -> String 
         .take(max_lines)
         .map(|r| {
             let effort = r.effort.as_deref().map(|e| format!(" {e}")).unwrap_or_default();
-            let price = match (r.price_in, r.price_out) {
-                (Some(i), Some(o)) => format!("${i}/${o} per 1M in/out"),
+            let price = match (r.price_in, r.price_out, r.cost_task) {
+                (Some(i), Some(o), _) => format!("${i}/${o} per 1M in/out"),
+                (_, _, Some(c)) => format!("${c} per task"),
                 _ => "price unknown".into(),
             };
             format!("- {}{effort}: intelligence index {}, {price}", r.base, r.index.unwrap_or_default())
@@ -219,10 +300,52 @@ mod tests {
         assert!(rows.len() > 100);
     }
 
+    const LEADERBOARD_SNIPPET: &str = r#"<table><tr><th>Model</th></tr>
+<tr><td><button><img alt="Anthropic" src="/img/a.svg"/>Claude Haiku 5.5<!-- --> <span class="font-normal text-neutral-500">Max</span></button></td><td><div class="text-center">37</div></td><td><div class="text-center">$1.87</div></td><td><div class="text-center">14.6</div></td></tr>
+<tr><td><button><img alt="OpenAI" src="/img/o.svg"/>GPT-6.3 Astra<!-- --> <span class="font-normal text-neutral-500">Max</span></button></td><td><div class="text-center">64</div></td><td><div class="text-center">$26.54</div></td></tr>
+<tr><td><button><img alt="Open" src="/img/x.svg"/>Nemotron 3 Ultra<!-- --> <span class="font-normal text-neutral-500">Reasoning</span></button></td><td><div class="text-center">20</div></td><td><div class="text-center">$0.10</div></td></tr>
+<tr><td><button><img alt="Anthropic" src="/img/a.svg"/>Claude Haiku 5.5<!-- --> <span class="font-normal text-neutral-500">Max</span></button></td><td><div class="text-center">37</div></td><td><div class="text-center">$1.87</div></td></tr>
+</table>"#;
+
+    #[test]
+    fn a_leaderboard_row_gives_its_slug_default_effort_index_and_cost() {
+        let rows = parse_leaderboard(LEADERBOARD_SNIPPET);
+        assert_eq!(rows.len(), 2, "the reasoning-label row and the repeat are left out");
+        assert_eq!(rows[0].base, "claude-haiku-5-5");
+        assert_eq!(rows[0].effort.as_deref(), Some("max"));
+        assert_eq!(rows[0].index, Some(37.0));
+        assert_eq!(rows[0].cost_task, Some(1.87));
+        assert_eq!(rows[1].base, "gpt-6-3-astra");
+        assert_eq!(rows[1].cost_task, Some(26.54));
+    }
+
+    #[test]
+    fn names_become_the_api_slugs() {
+        assert_eq!(slug_of_name("GPT-6.3 Astra"), "gpt-6-3-astra");
+        assert_eq!(slug_of_name("Claude Haiku 5.5"), "claude-haiku-5-5");
+        assert_eq!(slug_of_name("GPT-6 Luna"), "gpt-6-luna");
+    }
+
+    #[test]
+    fn a_cost_only_row_prints_its_cost_per_task() {
+        let rows = parse_leaderboard(LEADERBOARD_SNIPPET);
+        assert_eq!(judge_table(&rows, &["claude-"], 5), "- claude-haiku-5-5 max: intelligence index 37, $1.87 per task");
+    }
+
+    /// Scrapes the live leaderboard page. Run by hand: `cargo test --lib live_leaderboard -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_leaderboard() {
+        let rows = fetch_leaderboard().await.unwrap();
+        eprintln!("rows {}", rows.len());
+        eprintln!("{}", judge_table(&rows, &["claude-", "gpt-"], 60));
+        assert!(rows.len() > 20);
+    }
+
     #[test]
     fn a_missing_or_old_cache_is_stale() {
         assert!(is_stale(None, 100));
-        let c = Cache { fetched_at: 0, rows: vec![] };
+        let c = Cache { fetched_at: 0, source: String::new(), rows: vec![] };
         assert!(!is_stale(Some(&c), STALE_SECS - 1));
         assert!(is_stale(Some(&c), STALE_SECS));
     }
