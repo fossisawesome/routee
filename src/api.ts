@@ -16,6 +16,8 @@ export interface DirListing {
 
 export type Level = "light" | "mid" | "strong" | "frontier";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+/** A folder rule (4.12): a floor level and/or free models only, for chats in that folder. */
+export type ProjectPolicy = { cwd: string; floor: Level | null; free_only: boolean };
 export type Mode = "manual" | "accept-edits" | "plan" | "auto";
 
 export interface Axes {
@@ -228,6 +230,8 @@ export interface Config {
     ask_when_unclear: boolean;
     two_phase: boolean;
     mid_turn_escalation: boolean;
+    mode: string;
+    project_policies: ProjectPolicy[];
     unclear_threshold: number;
     catalog: ModelEntry[];
     rank_every_hours: number;

@@ -341,6 +341,10 @@ pub struct RouterConfig {
     pub two_phase: bool,
     /// Let a running model hand off to a stronger model. Off by default.
     pub mid_turn_escalation: bool,
+    /// Mode preset (audit 4.11): balanced (uses prefer_free), save_limits, best_quality or free_only.
+    pub mode: String,
+    /// Per-folder floors and free-only rules (audit 4.12).
+    pub project_policies: Vec<crate::router::ProjectPolicy>,
     /// Ambiguity score (0..1) at or above which questions are shown.
     pub unclear_threshold: f32,
     /// Every routable model, Claude, Codex and the APIs alike.
@@ -417,6 +421,8 @@ impl Default for RouterConfig {
             ask_when_unclear: true,
             two_phase: false,
             mid_turn_escalation: false,
+            mode: "balanced".into(),
+            project_policies: vec![],
             unclear_threshold: 0.7,
             catalog: crate::router::default_catalog(),
             rank_every_hours: 24,

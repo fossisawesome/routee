@@ -28,6 +28,12 @@
 
   const LEVELS: Level[] = ["light", "mid", "strong", "frontier"];
   const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+  const MODES = [
+    { id: "balanced", label: "Balanced", hint: "Uses the free-model setting below." },
+    { id: "save_limits", label: "Save limits", hint: "Prefers free models and caps effort at high." },
+    { id: "best_quality", label: "Best quality", hint: "Paid models allowed, no effort cap." },
+    { id: "free_only", label: "Free only", hint: "Like /free on every prompt." },
+  ];
   const AXES = ["scope", "reasoning", "ambiguity", "risk", "context", "verify"] as const;
 
   const c = untrack(() => store.config);
@@ -134,7 +140,7 @@
       <Card title="Routing">
         <Toggle label="Router on" get={(x) => x.router.enabled} set={(x, v) => (x.router.enabled = v)} />
         <Toggle label="AI judge ranks prompts" get={(x) => x.router.judge_enabled} set={(x, v) => (x.router.judge_enabled = v)} hint="Strong · medium when off or failing" />
-        <Toggle label="Prefer free models when one is good enough" get={(x) => x.router.prefer_free} set={(x, v) => (x.router.prefer_free = v)} />
+        <Toggle label="Prefer free models when one is good enough" get={(x) => x.router.prefer_free} set={(x, v) => (x.router.prefer_free = v)} hint="Used by Balanced mode. The other modes set this themselves." />
         <Toggle label="Ask for more context when a prompt is vague" get={(x) => x.router.ask_when_unclear} set={(x, v) => (x.router.ask_when_unclear = v)} />
         <Toggle label="Plan with a strong model, edit with the routed model" get={(x) => x.router.two_phase} set={(x, v) => (x.router.two_phase = v)} hint="For judged light or mid tasks: a strong model plans in read-only mode, then the routed model makes the changes. Extra model call." />
         <Toggle label="Allow mid-turn escalation" get={(x) => x.router.mid_turn_escalation} set={(x, v) => (x.router.mid_turn_escalation = v)} hint="The running model can request one stronger model when it gets stuck. Work so far is handed off. Extra model call." />
@@ -146,6 +152,26 @@
           <Field id="judge-timeout" label="Timeout (ms)" get={(x) => x.router.judge_timeout_ms} save={(x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000))} type="number" width="120px" />
           <Field id="skip-short" label="Skip under (chars)" get={(x) => x.router.skip_short_chars} save={(x, v) => (x.router.skip_short_chars = Math.max(0, Number(v) || 0))} type="number" width="120px" />
           <Field id="unclear" label="Ask at ambiguity ≥" get={(x) => x.router.unclear_threshold} save={(x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7)))} type="number" step={0.05} width="120px" />
+        </div>
+        <div class="form">
+          <label for="router-mode">Mode</label>
+          <Select id="router-mode" value={store.config.router.mode} onchange={(v) => store.saveConfig((x) => (x.router.mode = v))}
+            options={MODES.map((m) => ({ value: m.id, label: m.label }))} />
+        </div>
+        <div class="dim t-small">{MODES.find((m) => m.id === store.config.router.mode)?.hint ?? ""}</div>
+        <div class="dim t-small">Folder rules: chats in these folders never route below the floor. Explicit /overrides still win.</div>
+        {#each store.config.router.project_policies as p, i (i)}
+          <div class="hstack">
+            <input class="field mono" aria-label="Folder path" value={p.cwd} placeholder="C:\path\to\folder"
+              onchange={(e) => store.saveConfig((x) => (x.router.project_policies[i].cwd = e.currentTarget.value.trim()))} />
+            <Select id="folder-floor-{i}" value={p.floor ?? ""} onchange={(v) => store.saveConfig((x) => (x.router.project_policies[i].floor = (v || null) as Level | null))}
+              options={[{ value: "", label: "No floor" }, ...LEVELS.map((l) => ({ value: l, label: `Floor ${l}` }))]} />
+            <label class="hstack"><input type="checkbox" checked={p.free_only} onchange={(e) => store.saveConfig((x) => (x.router.project_policies[i].free_only = e.currentTarget.checked))} /> Free only</label>
+            <Button onclick={() => store.saveConfig((x) => x.router.project_policies.splice(i, 1))}>Remove</Button>
+          </div>
+        {/each}
+        <div class="hstack">
+          <Button onclick={() => store.saveConfig((x) => x.router.project_policies.push({ cwd: "", floor: null, free_only: false }))}>Add folder rule</Button>
         </div>
       </Card>
     </div>

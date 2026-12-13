@@ -382,6 +382,63 @@ pub fn temper(level: Level, effort: Effort, axes: &Axes) -> (Level, Effort, bool
     (l, e, l != level || e != effort)
 }
 
+/// The mode presets (audit 4.11): one setting that sets the cost and effort posture.
+pub const MODES: [&str; 4] = ["balanced", "save_limits", "best_quality", "free_only"];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModePolicy {
+    pub prefer_free: bool,
+    pub free_only: bool,
+    /// The highest effort an automatic pick may ask for.
+    pub max_effort: Option<Effort>,
+}
+
+/// What a mode sets. "balanced" keeps the user's own `prefer_free` setting; unknown modes count as balanced.
+pub fn mode_policy(mode: &str, prefer_free: bool) -> ModePolicy {
+    match mode {
+        "save_limits" => ModePolicy { prefer_free: true, free_only: false, max_effort: Some(Effort::High) },
+        "best_quality" => ModePolicy { prefer_free: false, free_only: false, max_effort: None },
+        "free_only" => ModePolicy { prefer_free: true, free_only: true, max_effort: None },
+        _ => ModePolicy { prefer_free, free_only: false, max_effort: None },
+    }
+}
+
+/// A folder rule (audit 4.12): chats in `cwd` never route below `floor`, and optionally use free models only.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectPolicy {
+    pub cwd: String,
+    #[serde(default)]
+    pub floor: Option<Level>,
+    #[serde(default)]
+    pub free_only: bool,
+}
+
+fn norm_cwd(p: &str) -> String {
+    p.trim().replace('\\', "/").trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// The rule for a folder, matched without regard to slashes, trailing slashes or case.
+pub fn project_policy<'a>(policies: &'a [ProjectPolicy], cwd: &str) -> Option<&'a ProjectPolicy> {
+    let want = norm_cwd(cwd);
+    if want.is_empty() {
+        return None;
+    }
+    policies.iter().find(|p| norm_cwd(&p.cwd) == want)
+}
+
+/// Caps effort at the mode's maximum and raises the level to the folder's floor. Returns whether anything changed.
+pub fn apply_policy(level: Level, effort: Effort, max_effort: Option<Effort>, floor: Option<Level>) -> (Level, Effort, bool) {
+    let e = match max_effort {
+        Some(m) if effort > m => m,
+        _ => effort,
+    };
+    let l = match floor {
+        Some(f) if level < f => f,
+        _ => level,
+    };
+    (l, e, l != level || e != effort)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ChooseOpts {
     pub prefer_free: bool,
@@ -1292,6 +1349,10 @@ pub struct Adjust<'a> {
     pub level: Level,
     pub effort: Effort,
     pub why: String,
+    /// Mode cap on effort (audit 4.11).
+    pub max_effort: Option<Effort>,
+    /// Folder floor on level (audit 4.12).
+    pub floor: Option<Level>,
     pub axes: &'a Axes,
     /// The pick came from a judge (not a fixed default).
     pub judged: bool,
@@ -1335,6 +1396,11 @@ pub fn adjust_pick(a: Adjust) -> Adjusted {
         if changed {
             trace.eased_from = Some(format!("{} {}", level.as_str(), effort.as_str()));
             why = format!("{why} · eased from {} {}", level.as_str(), effort.as_str());
+            (level, effort) = (l, e);
+        }
+        let (l, e, changed) = apply_policy(level, effort, a.max_effort, a.floor);
+        if changed {
+            why = format!("{why} · folder and mode rules applied");
             (level, effort) = (l, e);
         }
     }
@@ -1668,6 +1734,8 @@ mod tier2_tests {
             level: Level::Mid,
             effort: Effort::Medium,
             why: "w".into(),
+            max_effort: None,
+            floor: None,
             axes,
             judged: true,
             confidence: None,
@@ -2368,5 +2436,82 @@ My own rule.")), "an edited copy stays");
         let s = judge_input("SYS", &[], "hello there", &[], None);
         assert!(!s.contains("Recent conversation"));
         assert!(!s.contains("currently on"));
+    }
+}
+
+#[cfg(test)]
+mod mode_and_folder_tests {
+    use super::*;
+
+    #[test]
+    fn balanced_keeps_the_users_free_setting_and_unknown_modes_fall_back_to_it() {
+        assert_eq!(mode_policy("balanced", false), ModePolicy { prefer_free: false, free_only: false, max_effort: None });
+        assert_eq!(mode_policy("balanced", true).prefer_free, true);
+        assert_eq!(mode_policy("nonsense", false), mode_policy("balanced", false));
+    }
+
+    #[test]
+    fn each_preset_sets_its_posture() {
+        let save = mode_policy("save_limits", false);
+        assert!(save.prefer_free && !save.free_only);
+        assert_eq!(save.max_effort, Some(Effort::High));
+        let best = mode_policy("best_quality", true);
+        assert!(!best.prefer_free && !best.free_only && best.max_effort.is_none());
+        let free = mode_policy("free_only", false);
+        assert!(free.prefer_free && free.free_only);
+    }
+
+    #[test]
+    fn mode_cap_lowers_effort_but_never_raises_it() {
+        assert_eq!(apply_policy(Level::Strong, Effort::Max, Some(Effort::High), None), (Level::Strong, Effort::High, true));
+        assert_eq!(apply_policy(Level::Strong, Effort::Low, Some(Effort::High), None), (Level::Strong, Effort::Low, false));
+        assert_eq!(apply_policy(Level::Strong, Effort::Max, None, None), (Level::Strong, Effort::Max, false));
+    }
+
+    #[test]
+    fn folder_floor_raises_the_level_and_never_lowers_it() {
+        assert_eq!(apply_policy(Level::Light, Effort::Low, None, Some(Level::Strong)), (Level::Strong, Effort::Low, true));
+        assert_eq!(apply_policy(Level::Frontier, Effort::Low, None, Some(Level::Strong)), (Level::Frontier, Effort::Low, false));
+    }
+
+    #[test]
+    fn folder_rules_match_regardless_of_slashes_case_and_trailing_separator() {
+        let rules = vec![ProjectPolicy { cwd: "C:\\Work\\Repo\\".into(), floor: Some(Level::Strong), free_only: false }];
+        assert!(project_policy(&rules, "c:/work/repo").is_some());
+        assert!(project_policy(&rules, "C:/Work/Repo/").is_some());
+        assert!(project_policy(&rules, "C:/Work/Other").is_none());
+        assert!(project_policy(&rules, "").is_none(), "no folder, no rule");
+        assert!(project_policy(&[ProjectPolicy { cwd: "  ".into(), floor: None, free_only: true }], "").is_none());
+    }
+
+    #[test]
+    fn a_folder_floor_wins_over_a_judged_light_pick_in_adjust() {
+        let cat = default_catalog();
+        let ctx = RouteContext { trusted: true, claude_available: true, codex_available: true, api_ready: vec![] };
+        let opts = ChooseOpts::default();
+        let axes = Axes::default();
+        let a = adjust_pick(Adjust { level: Level::Light, effort: Effort::Low, floor: Some(Level::Strong), ..adjust_for(&cat, &ctx, &opts, &axes) });
+        assert_eq!(a.level, Level::Strong);
+        assert!(a.why.contains("folder and mode rules"));
+    }
+
+    fn adjust_for<'a>(cat: &'a [ModelEntry], ctx: &'a RouteContext, opts: &'a ChooseOpts, axes: &'a Axes) -> Adjust<'a> {
+        Adjust {
+            level: Level::Mid,
+            effort: Effort::Medium,
+            why: "w".into(),
+            max_effort: None,
+            floor: None,
+            axes,
+            judged: true,
+            confidence: None,
+            enabled: true,
+            may_stick: false,
+            last: None,
+            catalog: cat,
+            ctx,
+            sticky: StickyCtx { tokens: 0, idle_secs: None, prefer_free: false },
+            opts,
+        }
     }
 }

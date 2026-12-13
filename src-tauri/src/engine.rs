@@ -842,9 +842,12 @@ impl Engine {
             api_ready: self.api_ready(&cfg),
         };
         let conv_tokens = session.map(|s| router::conversation_tokens(&s.entries).max(s.context_tokens)).unwrap_or(0);
+        // Mode preset (4.11) and folder rule (4.12) shape the pick; explicit /overrides still win.
+        let mode_p = router::mode_policy(&cfg.router.mode, cfg.router.prefer_free);
+        let folder = session.and_then(|s| router::project_policy(&cfg.router.project_policies, &s.cwd).cloned());
         let opts = ChooseOpts {
-            prefer_free: cfg.router.prefer_free,
-            free_only: ov.free_only,
+            prefer_free: mode_p.prefer_free,
+            free_only: ov.free_only || mode_p.free_only || folder.as_ref().is_some_and(|f| f.free_only),
             needs_vision: router::notes_have_images(attached_notes),
             needs_tokens: router::needed_tokens(conv_tokens, prompt.chars().count(), 0),
             cooling: self.cooldowns.lock().unwrap().active(now()),
@@ -930,6 +933,8 @@ impl Engine {
             level,
             effort,
             why,
+            max_effort: mode_p.max_effort,
+            floor: folder.as_ref().and_then(|f| f.floor),
             axes: &axes,
             judged: source == Source::Judge,
             confidence,
@@ -941,7 +946,7 @@ impl Engine {
             sticky: router::StickyCtx {
                 tokens: conv_tokens,
                 idle_secs: before.and_then(|e| router::idle_secs(e, now())),
-                prefer_free: cfg.router.prefer_free,
+                prefer_free: mode_p.prefer_free,
             },
             opts: &opts,
         });
