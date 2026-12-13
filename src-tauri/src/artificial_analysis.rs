@@ -52,6 +52,8 @@ pub fn split_effort(slug: &str) -> (String, Option<String>) {
 fn row(m: &Value) -> Option<Row> {
     let slug = m.get("slug")?.as_str()?.to_string();
     let (base, effort) = split_effort(&slug);
+    // A slug with no effort word is the model's default, which the leaderboard labels Max.
+    let effort = effort.or_else(|| Some("max".to_string()));
     let num = |p: &str| m.pointer(p).and_then(|v| v.as_f64());
     Some(Row {
         name: m.get("name").and_then(|v| v.as_str()).unwrap_or(&slug).to_string(),
@@ -264,8 +266,17 @@ mod tests {
         assert_eq!(rows.len(), 3, "a row without a slug is dropped, one without an index is kept");
         assert_eq!(rows[0].base, "claude-haiku-5-5");
         assert_eq!(rows[0].effort.as_deref(), Some("xhigh"));
+        assert_eq!(rows[1].effort.as_deref(), Some("low"));
         assert_eq!(rows[0].index, Some(35.0));
         assert_eq!(rows[2].index, None);
+    }
+
+    #[test]
+    fn a_slug_with_no_effort_word_is_the_max_default() {
+        let v = json!({"data": [{"slug": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "evaluations": {"artificial_analysis_intelligence_index": 37}}]});
+        let (rows, _) = parse_page(&v);
+        assert_eq!(rows[0].base, "claude-haiku-5-5");
+        assert_eq!(rows[0].effort.as_deref(), Some("max"));
     }
 
     #[test]
