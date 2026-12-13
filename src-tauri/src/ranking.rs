@@ -507,10 +507,12 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
         }
     }
 
-    // Each Zen model's effort levels come from Zen's metadata.
+    // Each Zen model's effort levels and prices come from Zen's metadata.
     for e in catalog.iter_mut().filter(|e| e.provider == "zen") {
         if let Some(z) = zen.iter().find(|z| z.id == model_name(e)) {
             e.efforts = z.efforts.clone();
+            e.price_in = z.price_in;
+            e.price_out = z.price_out;
         }
     }
 
@@ -536,6 +538,8 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
             level_by: "metadata".into(),
             level_note: why,
             efforts: m.efforts.clone(),
+            price_in: m.price_in,
+            price_out: m.price_out,
             ..Default::default()
         });
     }
@@ -1017,6 +1021,7 @@ mod tests {
         let r = sync_catalog(&mut cat, &zen(), &mut judge, today());
         let sol = cat.iter().find(|e| e.id == "zen/gpt-6.1-sol").expect("the paid chat model joins");
         assert!(!sol.free && !sol.enabled, "paid and off by default");
+        assert_eq!((sol.price_in, sol.price_out), (Some(2.0), Some(10.0)), "its price is kept for costing turns");
         assert_eq!(sol.provider, "zen");
         assert!(r.added.contains(&sol.alias));
         assert!(cat.iter().find(|e| e.id == "zen/iceman-free").unwrap().enabled, "free ones still join enabled");

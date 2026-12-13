@@ -2133,6 +2133,9 @@ impl Engine {
         }
         let mut quirks = llm::Quirks::default();
         let (mut tokens_in, mut tokens_out) = (0u64, 0u64);
+        // Every step re-reads the conversation, so cost sums each step's input, not the largest.
+        let mut billed_in = 0u64;
+        let (price_in, price_out) = cfg.router.catalog.iter().find(|m| m.id == d.model).map(|m| (m.price_in, m.price_out)).unwrap_or((None, None));
         let steps = cfg.agent.max_steps.max(1);
 
         for step in 0..steps {
@@ -2155,6 +2158,12 @@ impl Engine {
             };
             tokens_in = reply.input_tokens.max(tokens_in);
             tokens_out += reply.output_tokens;
+            billed_in += reply.input_tokens;
+            let cap = cfg.safety.max_turn_usd;
+            if cap > 0.0 && router::api_cost(price_in, price_out, billed_in, tokens_out) >= cap {
+                self.notice(session_id, "warn", format!("stopped: this turn reached its ${cap:.2} cap · send \"continue\" to keep going"));
+                break;
+            }
             let ctx_now = reply.input_tokens + reply.output_tokens;
             if ctx_now > 0 {
                 self.edit(session_id, |s| s.context_tokens = ctx_now);
@@ -2226,7 +2235,11 @@ impl Engine {
         if cancelled.load(Ordering::SeqCst) {
             self.notice(session_id, "dim", "stopped");
         }
-        self.push(session_id, Entry::TurnDone { cost_usd: 0.0, input_tokens: tokens_in, output_tokens: tokens_out, account: Some(p.name.clone()) });
+        let cost = router::api_cost(price_in, price_out, billed_in, tokens_out);
+        if cost > 0.0 {
+            self.with_state(|s| s.add_api_cost(cost));
+        }
+        self.push(session_id, Entry::TurnDone { cost_usd: cost, input_tokens: tokens_in, output_tokens: tokens_out, account: Some(p.name.clone()) });
         Ok(TurnEnd::Done)
     }
 

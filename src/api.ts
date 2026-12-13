@@ -105,6 +105,9 @@ export interface ModelEntry {
   claude_listed?: boolean;
   /** The effort levels this model offers (empty: not known, a guess by provider is used). */
   efforts: string[];
+  /** US dollars per million input and output tokens, when the provider lists them. */
+  price_in?: number | null;
+  price_out?: number | null;
 }
 
 export interface RankReport {

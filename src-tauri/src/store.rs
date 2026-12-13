@@ -663,7 +663,20 @@ impl AccountState {
 impl RuntimeState {
     /// What every account has spent today, in US dollars.
     pub fn spent_today(&self) -> f64 {
-        self.accounts.values().map(|a| a.cost_today()).sum()
+        let api = if self.api_spend_day == today() { self.api_spend } else { 0.0 };
+        self.accounts.values().map(|a| a.cost_today()).sum::<f64>() + api
+    }
+
+    /// Adds what an API turn cost (see `router::api_cost`) to today's spend.
+    pub fn add_api_cost(&mut self, cost: f64) {
+        if cost <= 0.0 {
+            return;
+        }
+        if self.api_spend_day != today() {
+            self.api_spend_day = today();
+            self.api_spend = 0.0;
+        }
+        self.api_spend += cost;
     }
 }
 
@@ -689,6 +702,11 @@ pub struct RuntimeState {
     /// for the token dashboard in Settings.
     #[serde(default)]
     pub output_log: BTreeMap<String, BTreeMap<String, u64>>,
+    /// What API models (Zen and other keyed providers) cost on `api_spend_day`, in US dollars.
+    #[serde(default)]
+    pub api_spend_day: String,
+    #[serde(default)]
+    pub api_spend: f64,
 }
 
 impl RuntimeState {
@@ -936,5 +954,13 @@ Done, retries are in.".into(),
         st.accounts.insert("a".into(), a.clone());
         st.accounts.insert("b".into(), a);
         assert!((st.spent_today() - 0.2).abs() < 1e-9);
+        st.add_api_cost(0.5);
+        st.add_api_cost(0.0);
+        assert!((st.spent_today() - 0.7).abs() < 1e-9, "API spend counts toward today's total");
+        st.api_spend_day = "2000-01-01".into();
+        assert!((st.spent_today() - 0.2).abs() < 1e-9, "an earlier day's API spend is not today's");
+        st.add_api_cost(0.1);
+        assert_eq!(st.api_spend_day, today());
+        assert!((st.api_spend - 0.1).abs() < 1e-9, "a new day starts from zero");
     }
 }

@@ -125,6 +125,17 @@ pub struct ModelEntry {
     pub pending_level: Option<Level>,
     /// Recent ranking changes with their reasons, newest last.
     pub rank_history: Vec<String>,
+    /// US dollars per million input and output tokens, from the provider's list. None: not known,
+    /// so a turn on this model is not costed.
+    pub price_in: Option<f64>,
+    pub price_out: Option<f64>,
+}
+
+/// What an API turn cost: tokens read and written at the model's per-million prices. Cached input
+/// is billed in full here, so this can overstate a little. Unknown prices cost nothing.
+pub fn api_cost(price_in: Option<f64>, price_out: Option<f64>, tokens_in: u64, tokens_out: u64) -> f64 {
+    let per = |price: Option<f64>, tokens: u64| price.unwrap_or(0.0) * tokens as f64 / 1_000_000.0;
+    per(price_in, tokens_in) + per(price_out, tokens_out)
 }
 
 impl ModelEntry {
@@ -175,6 +186,8 @@ impl Default for ModelEntry {
             context_tokens: 0,
             pending_level: None,
             rank_history: vec![],
+            price_in: None,
+            price_out: None,
         }
     }
 }
@@ -2933,5 +2946,23 @@ mod auto_judge_tests {
         assert_eq!(judge_choice(&free, "haiku", &cat), "haiku", "a free model is replaced by the automatic judge");
         assert_eq!(judge_choice("", "haiku", &cat), "haiku");
         assert_eq!(judge_choice("sonnet", "haiku", &cat), "sonnet", "a paid choice stays");
+    }
+}
+
+#[cfg(test)]
+mod api_cost_tests {
+    use super::*;
+
+    #[test]
+    fn cost_is_tokens_times_the_per_million_prices() {
+        let c = api_cost(Some(2.0), Some(10.0), 500_000, 100_000);
+        assert!((c - 2.0).abs() < 1e-9, "0.5M in at $2 plus 0.1M out at $10 is $2, got {c}");
+    }
+
+    #[test]
+    fn unknown_or_free_prices_cost_nothing() {
+        assert_eq!(api_cost(None, None, 1_000_000, 1_000_000), 0.0);
+        assert_eq!(api_cost(Some(0.0), Some(0.0), 1_000_000, 1_000_000), 0.0);
+        assert!(api_cost(Some(1.0), None, 1_000_000, 5) > 0.99, "a missing output price only drops the output part");
     }
 }
