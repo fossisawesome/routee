@@ -704,7 +704,9 @@ impl Engine {
     /// The judges to try, in order: the chosen judge if it can run, then the backups that can run
     /// (see `router::judge_order`).
     fn judge_chain(&self, cfg: &Config) -> Vec<String> {
-        let chosen = &cfg.router.judge_model;
+        let auto = router::auto_judge(cfg.first_sign_in.as_deref(), cfg.accounts.iter().any(|a| a.enabled));
+        let chosen_owned = if router::is_auto_judge(&cfg.router.judge_model) { auto.to_string() } else { cfg.router.judge_model.clone() };
+        let chosen = &chosen_owned;
         let runs = if Self::judges_on_opencode(cfg, chosen) {
             let paid_with_key = !Self::model_entry(cfg, chosen).free && opencode::api_key(cfg).is_some();
             !self.opencode_limited() && (self.opencode_available(cfg) || paid_with_key)

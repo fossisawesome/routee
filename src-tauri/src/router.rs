@@ -1010,6 +1010,28 @@ impl JudgeBreaker {
 
 /// The judges to try, in order: the chosen one if it can run, then the backups that can run:
 /// Claude's Haiku, Codex's default, then a free opencode model. Each judge appears once.
+/// The judge the router uses when the user hasn't picked one: Claude's Haiku when Claude was the
+/// first sign-in, GPT Luna (through opencode) when Codex was. With no record, a Claude account means
+/// Haiku; otherwise the free opencode judge, as before.
+pub const AUTO_JUDGE_CLAUDE: &str = "haiku";
+pub const AUTO_JUDGE_CODEX: &str = "opencode/gpt-6-luna";
+pub const AUTO_JUDGE_FREE: &str = "opencode/deepseek-v4.1-flash-free";
+
+pub fn auto_judge(first_sign_in: Option<&str>, has_claude_account: bool) -> &'static str {
+    match first_sign_in {
+        Some("claude") => AUTO_JUDGE_CLAUDE,
+        Some("codex") => AUTO_JUDGE_CODEX,
+        _ if has_claude_account => AUTO_JUDGE_CLAUDE,
+        _ => AUTO_JUDGE_FREE,
+    }
+}
+
+/// An empty judge model, or the old fixed default that configs written before this change carry,
+/// means automatic.
+pub fn is_auto_judge(judge_model: &str) -> bool {
+    judge_model.is_empty() || judge_model == AUTO_JUDGE_FREE
+}
+
 pub fn judge_order(chosen: &str, chosen_runs: bool, claude: bool, codex: bool, free_opencode: Option<String>) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut push = |id: String| {
@@ -1687,6 +1709,31 @@ mod tier2_tests {
         let h = history(&e, 12, 400, 4000);
         assert_eq!(h.len(), 2 - 1, "only the answered copy is left");
         assert!(h[0].text.contains("the list"));
+    }
+}
+
+#[cfg(test)]
+mod auto_judge_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_sign_in_picks_the_judge() {
+        assert_eq!(auto_judge(Some("claude"), false), "haiku");
+        assert_eq!(auto_judge(Some("codex"), true), AUTO_JUDGE_CODEX, "the first sign-in wins over a later Claude account");
+    }
+
+    #[test]
+    fn without_a_record_a_claude_account_means_haiku_and_otherwise_free() {
+        assert_eq!(auto_judge(None, true), "haiku");
+        assert_eq!(auto_judge(None, false), AUTO_JUDGE_FREE);
+    }
+
+    #[test]
+    fn empty_and_the_old_default_are_automatic_but_a_chosen_model_is_not() {
+        assert!(is_auto_judge(""));
+        assert!(is_auto_judge(AUTO_JUDGE_FREE));
+        assert!(!is_auto_judge("haiku"));
+        assert!(!is_auto_judge("opencode/big-pickle"));
     }
 }
 

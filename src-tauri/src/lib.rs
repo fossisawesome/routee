@@ -433,7 +433,11 @@ fn add_account(e: Eng, name: String, plan: String, token_budget_5h: u64) -> Res<
         token_budget_week: 0,
     };
     let a = acct.clone();
-    e.update_cfg(|c| c.accounts.push(a)).map_err(err)?;
+    e.update_cfg(|c| {
+        c.accounts.push(a);
+        c.first_sign_in.get_or_insert_with(|| "claude".into());
+    })
+    .map_err(err)?;
     e.emit(UiEvent::Accounts);
     Ok(acct)
 }
@@ -708,6 +712,11 @@ async fn codex_login(e: Eng<'_>, id: String) -> Res<String> {
             st.last_error = None;
         }
     });
+    if matches!(r, codex::Login::Done) {
+        let _ = e.update_cfg(|c| {
+            c.first_sign_in.get_or_insert_with(|| "codex".into());
+        });
+    }
     e.emit(UiEvent::Accounts);
     Ok(match r {
         codex::Login::Done => "done",
