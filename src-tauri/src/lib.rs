@@ -1,6 +1,7 @@
 //! routee: a minimal, TUI-style harness around Claude Code and opencode.
 
 mod accounts;
+mod artificial_analysis;
 mod alerts;
 mod agent_tools;
 mod artifacts;
@@ -333,6 +334,11 @@ mod pasted_tests {
 #[tauri::command]
 fn router_stats() -> router_stats::Stats {
     router_stats::load()
+}
+
+#[tauri::command]
+async fn refresh_benchmarks(e: Eng<'_>) -> Res<usize> {
+    e.refresh_benchmarks().await.map_err(err)
 }
 
 #[tauri::command]
@@ -1179,6 +1185,7 @@ pub fn run() {
             route_preview,
             router_stats,
             get_judge_prompt,
+            refresh_benchmarks,
             judge_models,
             save_judge_prompt,
             save_pasted_image,

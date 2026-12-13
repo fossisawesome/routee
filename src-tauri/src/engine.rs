@@ -916,7 +916,8 @@ impl Engine {
             // A judge outside the user's own Claude and Codex accounts sees less of the chat.
             let outside = chain.first().is_some_and(|m| Self::judges_on_opencode(&cfg, m));
             let seen = if outside { router::clip_history(&history, 150, 1500) } else { history.clone() };
-            let user = router::judge_user(&Self::learned_examples(), &judged, &seen, current.as_deref());
+            let bench = self.benchmark_table(&cfg);
+            let user = router::judge_user_with(&Self::learned_examples(), &judged, &seen, current.as_deref(), &bench);
             let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
             // The cache, the breaker and the judge chain are one tested step (router::judge_stage).
             let stage = router::judge_stage(&self.judge_cache, &self.judge_breaker, &cache_key, chain, now(), |model: String| {
@@ -3292,7 +3293,42 @@ impl Engine {
     }
 
     /// Re-ranks when the configured interval has passed. Called at start and hourly.
+    /// The Claude and GPT rows of the Artificial Analysis table for the judge, or empty when there is no
+    /// cached table or the table has nothing for the accounts the user has.
+    fn benchmark_table(&self, cfg: &Config) -> String {
+        let Some(cache) = crate::artificial_analysis::load_cache() else { return String::new() };
+        let mut families = vec![];
+        if self.claude_available(cfg) {
+            families.push("claude-");
+        }
+        if self.codex_available(cfg) {
+            families.push("gpt-");
+        }
+        crate::artificial_analysis::judge_table(&cache.rows, &families, 40)
+    }
+
+    /// Fetches the Artificial Analysis table with the user's key and caches it. Returns the number of
+    /// rows, or the reason it failed. No key: nothing to do.
+    pub async fn refresh_benchmarks(&self) -> anyhow::Result<usize> {
+        let cfg = self.cfg();
+        let Some(key) = crate::artificial_analysis::key(&cfg.router.artificial_analysis_key) else {
+            anyhow::bail!("no Artificial Analysis key: add one in Models, or set ARTIFICIAL_ANALYSIS_API_KEY");
+        };
+        let rows = crate::artificial_analysis::fetch_all(&key).await?;
+        let n = rows.len();
+        crate::artificial_analysis::save_cache(&crate::artificial_analysis::Cache { fetched_at: now(), rows })?;
+        Ok(n)
+    }
+
     pub async fn rank_if_due(&self) {
+        let cfg = self.cfg();
+        if crate::artificial_analysis::key(&cfg.router.artificial_analysis_key).is_some()
+            && crate::artificial_analysis::is_stale(crate::artificial_analysis::load_cache().as_ref(), now())
+        {
+            if let Err(e) = self.refresh_benchmarks().await {
+                eprintln!("routee: benchmarks not refreshed: {e}");
+            }
+        }
         let hours = self.cfg().router.rank_every_hours;
         if hours > 0 && now() - self.state().last_ranked >= hours as i64 * 3600 {
             let r = self.rank_models().await;

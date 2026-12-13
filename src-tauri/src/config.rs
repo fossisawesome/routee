@@ -342,6 +342,8 @@ pub struct RouterConfig {
     pub ask_when_unclear: bool,
     /// Numbered steps in one request run as separate turns, each routed on its own (audit 4.9).
     pub decompose: bool,
+    /// Artificial Analysis key for the benchmark table (audit 8.1). Blank: the ARTIFICIAL_ANALYSIS_API_KEY variable, or none.
+    pub artificial_analysis_key: String,
     /// Ambiguity score (0..1) at or above which questions are shown.
     pub unclear_threshold: f32,
     /// Every routable model, Claude and opencode alike.
@@ -417,6 +419,7 @@ impl Default for RouterConfig {
             learn_from_overrides: true,
             ask_when_unclear: true,
             decompose: false,
+            artificial_analysis_key: String::new(),
             unclear_threshold: 0.7,
             catalog: crate::router::default_catalog(),
             rank_every_hours: 24,

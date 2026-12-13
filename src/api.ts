@@ -250,6 +250,7 @@ export interface Config {
     learn_from_overrides: boolean;
     ask_when_unclear: boolean;
     decompose: boolean;
+    artificial_analysis_key: string;
     unclear_threshold: number;
     catalog: ModelEntry[];
     rank_every_hours: number;
@@ -514,6 +515,7 @@ export const api = {
 
   routePreview: (prompt: string, mode: Mode) => invoke<Decision>("route_preview", { prompt, mode }),
   routerStats: () => invoke<RouterStats>("router_stats"),
+  refreshBenchmarks: () => invoke<number>("refresh_benchmarks"),
   getJudgePrompt: () => invoke<string>("get_judge_prompt"),
   savePastedImage: (bytes: Uint8Array, ext: string) => invoke<string>("save_pasted_image", bytes, { headers: { ext } }),
   readImageFile: async (path: string) => new Uint8Array(await invoke<ArrayBuffer>("read_image_file", { path })),

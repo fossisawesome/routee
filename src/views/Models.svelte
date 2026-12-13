@@ -66,6 +66,7 @@
   let judgePrompt = $state("");
   let stats = $state<import("../api").RouterStats | null>(null);
   api.routerStats().then((s) => (stats = s)).catch(() => {});
+  const refreshBenchmarks = () => api.refreshBenchmarks().then((n) => toast(`Benchmarks refreshed: ${n} models`, "ok")).catch((e) => toast(String(e), "err"));
   api.getJudgePrompt().then((t) => (judgePrompt = t));
   const savePrompt = () => api.saveJudgePrompt(judgePrompt).then(() => toast("Judge prompt saved", "ok"));
   const resetPrompt = () => api.saveJudgePrompt("").then(() => api.getJudgePrompt()).then((t) => { judgePrompt = t; toast("Reset to default", "ok"); });
@@ -175,6 +176,15 @@
       {/each}
     </Card>
   {/if}
+  <Card title="Benchmarks">
+    <div class="dim t-small">Artificial Analysis lists each model and effort level with an intelligence index and a price. The judge sees the Claude and GPT rows. Get a key at artificialanalysis.ai; it is stored in your routee settings, not in the app.</div>
+    <div class="form">
+      <Field id="aa-key" label="Artificial Analysis key" type="password" get={(x) => x.router.artificial_analysis_key} save={(x, v) => (x.router.artificial_analysis_key = v.trim())} width="320px" />
+    </div>
+    <div class="hstack">
+      <Button onclick={refreshBenchmarks}>Refresh benchmarks</Button>
+    </div>
+  </Card>
   <Card title="Judge prompt">
     <div class="dim t-small">~/.routee/router/judge.md · the judge scores six axes and replies with JSON: axes, level, effort, why, questions.</div>
     <textarea id="judge-prompt" class="field mono" rows="14" spellcheck="false" aria-label="Judge system prompt" bind:value={judgePrompt}></textarea>
