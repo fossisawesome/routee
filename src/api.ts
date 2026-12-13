@@ -518,6 +518,7 @@ export const api = {
   readImageFile: async (path: string) => new Uint8Array(await invoke<ArrayBuffer>("read_image_file", { path })),
   saveJudgePrompt: (text: string) => invoke<void>("save_judge_prompt", { text }),
   opencodeModels: () => invoke<string[]>("opencode_models"),
+  judgeModels: () => invoke<string[]>("judge_models"),
 
   listAccounts: () => invoke<AccountView[]>("list_accounts"),
   outputLog: () => invoke<Record<string, Record<string, number>>>("output_log"),

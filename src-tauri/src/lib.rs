@@ -353,6 +353,20 @@ async fn opencode_models(e: Eng<'_>) -> Res<Vec<String>> {
     Ok(opencode::list_models(&e.cfg()).await)
 }
 
+/// Models of the enabled keyless local providers (Ollama, LM Studio), as `provider/model`, for the
+/// judge picker. A server that doesn't answer contributes nothing.
+#[tauri::command]
+async fn judge_models(e: Eng<'_>) -> Res<Vec<String>> {
+    let cfg = e.cfg();
+    let mut out = vec![];
+    for p in cfg.providers.iter().filter(|p| p.enabled && p.kind == "openai" && p.key_env.is_empty() && !p.base_url.is_empty()) {
+        if let Ok(ids) = llm::list_models(p, None).await {
+            out.extend(ids.into_iter().map(|m| format!("{}/{m}", p.id)));
+        }
+    }
+    Ok(out)
+}
+
 // ---------- accounts ----------
 
 #[derive(Serialize)]
@@ -1165,6 +1179,7 @@ pub fn run() {
             route_preview,
             router_stats,
             get_judge_prompt,
+            judge_models,
             save_judge_prompt,
             save_pasted_image,
             read_image_file,

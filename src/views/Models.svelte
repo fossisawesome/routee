@@ -37,6 +37,9 @@
   const isFree = (m: string) => m.includes("-free") || m.endsWith("big-pickle");
   const judgeOpts = Array.from(new Set([c.router.judge_model, ...c.router.catalog.filter((m) => m.enabled).map((m) => m.id), ...ocModels])).filter((m) => m && !isFree(m));
   api.opencodeModels().then((m) => (ocModels = m));
+  // Models of enabled local servers (Ollama, LM Studio), as provider/model.
+  let localJudges = $state<string[]>([]);
+  api.judgeModels().then((m) => (localJudges = m)).catch(() => {});
 
   const all = routes();
   const last = all[all.length - 1];
@@ -147,7 +150,7 @@
         <div class="form">
           <label for="judge-model">Judge model</label>
           <Select id="judge-model" value={c.router.judge_model} onchange={(v) => store.saveConfig((x) => (x.router.judge_model = v))}
-            options={[{ value: "", label: "Auto: Haiku or GPT Luna, by first sign-in" }, ...judgeOpts.filter((m) => m !== "").map((m) => ({ value: m, label: m }))]} />
+            options={[{ value: "", label: "Auto: Haiku or GPT Luna, by first sign-in" }, ...judgeOpts.filter((m) => m !== "").map((m) => ({ value: m, label: m })), ...localJudges.filter((m) => !judgeOpts.includes(m)).map((m) => ({ value: m, label: `${m} (local)` }))]} />
           <Field id="judge-timeout" label="Timeout (ms)" get={(x) => x.router.judge_timeout_ms} save={(x, v) => (x.router.judge_timeout_ms = Math.max(500, Number(v) || 8000))} type="number" width="120px" />
           <Field id="skip-short" label="Skip under (chars)" get={(x) => x.router.skip_short_chars} save={(x, v) => (x.router.skip_short_chars = Math.max(0, Number(v) || 0))} type="number" width="120px" />
           <Field id="unclear" label="Ask at ambiguity ≥" get={(x) => x.router.unclear_threshold} save={(x, v) => (x.router.unclear_threshold = Math.min(1, Math.max(0, Number(v) || 0.7)))} type="number" step={0.05} width="120px" />
