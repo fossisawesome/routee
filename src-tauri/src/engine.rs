@@ -96,10 +96,10 @@ impl RankReport {
     pub fn summary(&self) -> String {
         let mut parts: Vec<String> = vec![];
         if !self.sync.added.is_empty() {
-            parts.push(format!("new free models: {}", self.sync.added.join(", ")));
+            parts.push(format!("new Zen models (off until you turn them on): {}", self.sync.added.join(", ")));
         }
         if !self.sync.turned_off.is_empty() {
-            parts.push(format!("no longer free, turned off: {}", self.sync.turned_off.join(", ")));
+            parts.push(format!("left Zen's list, turned off: {}", self.sync.turned_off.join(", ")));
         }
         if !self.sync.back.is_empty() {
             parts.push(format!("back on Zen: {}", self.sync.back.join(", ")));
@@ -711,7 +711,7 @@ impl Engine {
     /// (see `router::judge_order`).
     fn judge_chain(&self, cfg: &Config) -> Vec<String> {
         let auto = router::auto_judge(cfg.first_sign_in.as_deref(), cfg.accounts.iter().any(|a| a.enabled));
-        let chosen = &router::judge_choice(&cfg.router.judge_model, auto, &cfg.router.catalog);
+        let chosen = &router::judge_choice(&cfg.router.judge_model, auto);
         let runs = self.can_ask(cfg, chosen);
         router::judge_order(chosen, runs, self.claude_available(cfg), self.codex_available(cfg))
     }
@@ -856,14 +856,12 @@ impl Engine {
         };
         let conv_tokens = session.map(|s| router::conversation_tokens(&s.entries).max(s.context_tokens)).unwrap_or(0);
         // Mode preset (4.11) and folder rule (4.12) shape the pick; explicit /overrides still win.
-        let mode_p = router::mode_policy(&cfg.router.mode, cfg.router.prefer_free);
+        let mode_p = router::mode_policy(&cfg.router.mode);
         let rule = router::combine_rules(
             session.and_then(|s| router::project_policy(&cfg.router.project_policies, &s.cwd)).map(|p| p.rule).unwrap_or_default(),
             session.and_then(|s| s.route_rule).unwrap_or_default(),
         );
         let opts = ChooseOpts {
-            prefer_free: mode_p.prefer_free,
-            free_only: ov.free_only || mode_p.free_only || rule.free_only,
             needs_vision: router::notes_have_images(attached_notes),
             needs_tokens: router::needed_tokens(conv_tokens, prompt.chars().count(), attached_chars),
             cooling: self.cooldowns.lock().unwrap().active(now()),
@@ -942,7 +940,7 @@ impl Engine {
             effort,
             why,
             max_effort: mode_p.max_effort,
-            floor: rule.floor,
+            floor: rule.floor.max(mode_p.floor),
             axes: &axes,
             judged: source == Source::Judge,
             confidence,
@@ -954,7 +952,6 @@ impl Engine {
             sticky: router::StickyCtx {
                 tokens: conv_tokens,
                 idle_secs: before.and_then(|e| router::idle_secs(e, now())),
-                prefer_free: mode_p.prefer_free,
             },
             opts: &opts,
         });
@@ -999,7 +996,6 @@ impl Engine {
                 model: String::new(),
                 alias: String::new(),
                 provider: String::new(),
-                free: false,
                 axes,
                 why,
                 source,
@@ -1459,7 +1455,7 @@ impl Engine {
                 &decision,
                 &cfg.router.catalog,
                 &ctx,
-                &ChooseOpts { prefer_free: false, needs_vision: images || router::notes_have_images(attached_notes), ..ChooseOpts::default() },
+                &ChooseOpts { needs_vision: images || router::notes_have_images(attached_notes), ..ChooseOpts::default() },
             );
             if let Some(planner) = planner {
                 let before = self.session(session_id).map(|s| s.entries.len()).unwrap_or(0);
@@ -1469,7 +1465,6 @@ impl Engine {
                 plan_decision.model = planner.id.clone();
                 plan_decision.alias = planner.alias.clone();
                 plan_decision.provider = planner.provider.clone();
-                plan_decision.free = planner.free;
                 plan_decision.fallbacks.clear();
                 plan_decision.questions.clear();
                 plan_decision.why = "two-phase routing · strong model planning".into();
@@ -1563,7 +1558,7 @@ impl Engine {
                     &entry,
                     &cfg.router.catalog,
                     &self.route_context(&cfg, trusted),
-                    &ChooseOpts { prefer_free: false, needs_vision: images, ..ChooseOpts::default() },
+                    &ChooseOpts { needs_vision: images, ..ChooseOpts::default() },
                 )
                 .map(|m| m.id)
             } else {
@@ -1662,7 +1657,7 @@ impl Engine {
                                     codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
                                     api_ready: self.api_ready_except(&cfg, "zen"),
                                 },
-                                &ChooseOpts { prefer_free: false, ..ChooseOpts::default() },
+                                &ChooseOpts::default(),
                             );
                             queue.extend(extra.drain(..).map(|m| m.id).filter(|id| id != &entry.id));
                         }
@@ -1689,7 +1684,7 @@ impl Engine {
                                 codex_available: !skipped.contains("codex") && self.codex_available(&cfg),
                                 api_ready: self.api_ready(&cfg),
                             },
-                            &ChooseOpts { prefer_free: true, ..ChooseOpts::default() },
+                            &ChooseOpts::default(),
                         );
                         queue.extend(extra.drain(..).map(|m| m.id).filter(|id| id != &entry.id));
                     }
@@ -1888,7 +1883,7 @@ impl Engine {
             Some((p, _)) if cfg.providers.iter().any(|x| x.id == p) => p.to_string(),
             _ => "claude".to_string(),
         };
-        ModelEntry { id: model.into(), alias: model.into(), provider, free: model.contains("-free"), ..Default::default() }
+        ModelEntry { id: model.into(), alias: model.into(), provider, ..Default::default() }
     }
 
     /// Whether `model` can be asked right now: its CLI is installed with a usable account, or its
@@ -3778,7 +3773,6 @@ fn with_model(d: &Decision, m: &ModelEntry) -> Decision {
     d.model = m.id.clone();
     d.alias = m.alias.clone();
     d.provider = m.provider.clone();
-    d.free = m.free;
     d
 }
 

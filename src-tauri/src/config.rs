@@ -337,8 +337,6 @@ pub struct RouterConfig {
     pub judge_timeout_ms: u64,
     /// Prompts shorter than this skip the judge and take mid level, medium effort.
     pub skip_short_chars: usize,
-    /// Prefer free models (no token cap) whenever one reaches the needed level.
-    pub prefer_free: bool,
     pub learn_from_overrides: bool,
     /// Stop and show the judge's questions when a prompt is too vague for a good result.
     pub ask_when_unclear: bool,
@@ -346,7 +344,7 @@ pub struct RouterConfig {
     pub two_phase: bool,
     /// Let a running model hand off to a stronger model. Off by default.
     pub mid_turn_escalation: bool,
-    /// Mode preset (audit 4.11): balanced (uses prefer_free), save_limits, best_quality or free_only.
+    /// Mode preset (audit 4.11): balanced, save_limits (effort capped at high) or best_quality (never below strong).
     pub mode: String,
     /// Per-folder floors and free-only rules (audit 4.12).
     pub project_policies: Vec<crate::router::ProjectPolicy>,
@@ -366,7 +364,7 @@ pub struct RouterConfig {
 }
 
 /// The newest catalog migration (see `migrate`).
-pub const CATALOG_REV: u32 = 3;
+pub const CATALOG_REV: u32 = 4;
 
 /// OpenAI's Codex CLI, driven through `codex app-server` (or `codex exec` on older versions),
 /// signed in by the user through Codex's own ChatGPT sign-in.
@@ -425,7 +423,6 @@ impl Default for RouterConfig {
             judge_model: String::new(),
             judge_timeout_ms: 8000,
             skip_short_chars: 40,
-            prefer_free: true,
             learn_from_overrides: true,
             ask_when_unclear: true,
             two_phase: false,
@@ -592,6 +589,15 @@ pub fn migrate(cfg: &mut Config) -> bool {
             }
         }
         cfg.router.catalog_rev = 3;
+    }
+    if cfg.router.catalog_rev < 4 {
+        // Rev 4: routee doesn't use free models. Free Zen entries leave the catalog (Zen's paid
+        // models join through the sync, switched off), and a free judge goes back to automatic.
+        cfg.router.catalog.retain(|m| !(m.provider == "zen" && crate::router::is_free_zen_id(&m.id)));
+        if crate::router::is_auto_judge(&cfg.router.judge_model) {
+            cfg.router.judge_model.clear();
+        }
+        cfg.router.catalog_rev = 4;
     }
     cfg.router.catalog_rev != start
 }
@@ -798,6 +804,42 @@ mod tests {
     }
 
     #[test]
+    fn a_config_that_still_has_the_free_settings_loads_and_drops_free_models() {
+        let toml = r#"
+[router]
+prefer_free = true
+judge_model = "zen/deepseek-v4.1-flash-free"
+catalog_rev = 3
+[[router.catalog]]
+id = "zen/big-pickle"
+alias = "pickle"
+provider = "zen"
+level = "strong"
+free = true
+enabled = true
+[[router.catalog]]
+id = "zen/gpt-6.1-sol"
+alias = "sol"
+provider = "zen"
+level = "frontier"
+enabled = false
+[[router.catalog]]
+id = "sonnet"
+alias = "sonnet"
+provider = "claude"
+level = "strong"
+enabled = true
+"#;
+        let mut cfg: Config = toml::from_str(toml).expect("old free keys are ignored, not an error");
+        assert!(migrate(&mut cfg));
+        let ids: Vec<&str> = cfg.router.catalog.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["zen/gpt-6.1-sol", "sonnet"], "free Zen entries go; paid ones stay");
+        assert_eq!(cfg.router.judge_model, "", "a free judge goes back to automatic");
+        assert_eq!(cfg.router.catalog_rev, CATALOG_REV);
+        assert!(!migrate(&mut cfg), "runs once");
+    }
+
+    #[test]
     fn older_router_configs_default_two_phase_to_off() {
         let cfg: RouterConfig = toml::from_str("enabled = true\njudge_enabled = true").unwrap();
         assert!(!cfg.two_phase);
@@ -845,10 +887,8 @@ enabled = true
         assert_eq!(pickle.level_by, "");
         assert!(migrate(&mut cfg));
         assert_eq!(cfg.router.catalog[0].id, "codex/default");
-        assert_eq!(cfg.router.catalog.len(), 2);
-        assert_eq!(cfg.router.catalog[1].id, "zen/big-pickle", "Zen's models are zen/ entries now");
-        assert_eq!(cfg.router.catalog[1].provider, "zen");
-        assert_eq!(cfg.router.judge_model, "zen/deepseek-v4.1-flash-free");
+        assert_eq!(cfg.router.catalog.len(), 1, "the old free Zen entry is dropped: routee doesn't use free models");
+        assert_eq!(cfg.router.judge_model, "", "a free judge goes back to automatic");
         assert!(!migrate(&mut cfg), "runs once");
         assert_eq!(cfg.router.rank_every_hours, 24);
     }

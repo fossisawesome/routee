@@ -68,15 +68,14 @@
     // The part before the first "/" names the provider: claude, codex, or an API provider id (zen included).
     const head = id.includes("/") ? id.split("/")[0] : "claude";
     const provider = ["claude", "codex"].includes(head) || c.providers.some((p) => p.id === head) ? head : "zen";
-    const free = provider === "zen" && /free|pickle/.test(id);
-    save((l) => l.push({ id, alias: id.split("/").pop()!.split("-")[0], provider, level: "mid", free, enabled: true, pinned: false, level_by: "", level_note: "", unlisted: false, efforts: [] }));
+    save((l) => l.push({ id, alias: id.split("/").pop()!.split("-")[0], provider, level: "mid", enabled: true, pinned: false, level_by: "", level_note: "", unlisted: false, efforts: [] }));
   }
 </script>
 
 <Card title="Model catalog">
   <div class="hstack wrap">
     <Button disabled={ranking} onclick={rank}>{ranking ? "Ranking…" : "Rank now"}</Button>
-    <span class="dim t-small">Checks Zen for new or retired free models, then the judge ranks every automatic level. Every</span>
+    <span class="dim t-small">Checks Zen for new or retired paid models (new ones start switched off), then the judge ranks every automatic level. Every</span>
     <NumberInput min={0} value={String(c.router.rank_every_hours)} ariaLabel="Re-rank every N hours" width="80px" onchange={(e) => { const v = e.currentTarget.value; store.saveConfig((x) => (x.router.rank_every_hours = Math.max(0, Math.round(Number(v)) || 0))); }} />
     <span class="dim t-small">hours (0 = only by hand)</span>
   </div>
@@ -89,7 +88,7 @@
             <input class="field" value={m.alias} aria-label="Alias for {m.id}" onchange={(ev) => { const v = ev.currentTarget.value.trim(); upd(m.id, (e) => (e.alias = v || e.alias)); }} />
             <span class="cat-id">
               <span class="mono ellipsis" title={m.id}>{m.id}</span>
-              {#if m.unlisted}<span class="warn t-small">{m.provider === "claude" ? "No longer listed by Claude Code" : "No longer free on Zen"}</span>{/if}
+              {#if m.unlisted}<span class="warn t-small">{m.provider === "claude" ? "No longer listed by Claude Code" : "No longer listed by Zen"}</span>{/if}
             </span>
             <Select ariaLabel="Provider for {m.alias}" value={m.provider} onchange={(v) => upd(m.id, (e) => (e.provider = v))}
               options={providerIds(m.provider).map((p) => ({ value: p, label: p }))} />
@@ -103,7 +102,17 @@
                 <span class={["src", ["judge", "benchmark"].includes(m.level_by) ? "" : ["family", "codex"].includes(m.level_by) ? "dim" : "warn"]} title={m.level_note || undefined}>{SOURCE[m.level_by] ?? m.level_by}</span>
               {/if}
             </span>
-            <label class="mini-switch"><span>Free</span><Switch on={m.free} onchange={() => upd(m.id, (e) => (e.free = !e.free))} label="{m.alias} is free" /></label>
+            {#if m.provider !== "claude" && m.provider !== "codex"}
+              <!-- US dollars per million tokens. Zen's come from its list; any other API model needs them typed in, or its turns aren't costed. -->
+              <span class="cat-price" title="US dollars per million input and output tokens. Blank: not costed.">
+                <input class="field" type="number" min="0" step="0.01" placeholder="in $" aria-label="Input price per million tokens for {m.alias}" value={m.price_in ?? ""}
+                  onchange={(ev) => { const v = ev.currentTarget.value.trim(); upd(m.id, (e) => (e.price_in = v === "" ? null : Math.max(0, Number(v) || 0))); }} />
+                <input class="field" type="number" min="0" step="0.01" placeholder="out $" aria-label="Output price per million tokens for {m.alias}" value={m.price_out ?? ""}
+                  onchange={(ev) => { const v = ev.currentTarget.value.trim(); upd(m.id, (e) => (e.price_out = v === "" ? null : Math.max(0, Number(v) || 0))); }} />
+              </span>
+            {:else}
+              <span></span>
+            {/if}
             <Button kind="plain" icon="close" title="Remove {m.alias}" onclick={() => remove(m.id)} />
           </div>
         {/each}

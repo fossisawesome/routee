@@ -99,8 +99,6 @@ pub struct ModelEntry {
     pub provider: String,
     /// The hardest level this model handles well.
     pub level: Level,
-    /// No token cap or cost: preferred when `prefer_free` is on.
-    pub free: bool,
     pub enabled: bool,
     /// Set when you pick the level yourself: ranking never changes it.
     pub pinned: bool,
@@ -174,7 +172,6 @@ impl Default for ModelEntry {
             alias: String::new(),
             provider: "zen".into(),
             level: Level::Mid,
-            free: false,
             enabled: true,
             pinned: false,
             level_by: String::new(),
@@ -192,24 +189,18 @@ impl Default for ModelEntry {
     }
 }
 
-fn m(id: &str, alias: &str, provider: &str, level: Level, free: bool) -> ModelEntry {
-    ModelEntry { id: id.into(), alias: alias.into(), provider: provider.into(), level, free, ..Default::default() }
+fn m(id: &str, alias: &str, provider: &str, level: Level) -> ModelEntry {
+    ModelEntry { id: id.into(), alias: alias.into(), provider: provider.into(), level, ..Default::default() }
 }
 
-/// Starting catalog. Claude and Codex levels are fixed by tier; Zen levels here are only a
-/// start, replaced by the judge's ranking (see `ranking`), and new free models are added as they appear.
+/// Starting catalog. Claude and Codex levels are fixed by tier. Zen's paid models join through
+/// `ranking::sync_catalog`, switched off, and their levels come from the judge's ranking.
 pub fn default_catalog() -> Vec<ModelEntry> {
     vec![
-        m("codex/default", "codex", "codex", Level::Frontier, false),
-        m("opus", "opus", "claude", Level::Frontier, false),
-        m("sonnet", "sonnet", "claude", Level::Strong, false),
-        m("haiku", "haiku", "claude", Level::Mid, false),
-        m("zen/deepseek-v4.1-flash-free", "deepseek", "zen", Level::Strong, true),
-        m("zen/big-pickle", "pickle", "zen", Level::Strong, true),
-        m("zen/flint-40b-free", "flint", "zen", Level::Mid, true),
-        m("zen/mimo-v2.6-flash-free", "mimo", "zen", Level::Mid, true),
-        m("zen/nemotron-3.5-super-vl-free", "nemotron", "zen", Level::Mid, true),
-        m("zen/hy4-flash-free", "hy4", "zen", Level::Light, true),
+        m("codex/default", "codex", "codex", Level::Frontier),
+        m("opus", "opus", "claude", Level::Frontier),
+        m("sonnet", "sonnet", "claude", Level::Strong),
+        m("haiku", "haiku", "claude", Level::Mid),
     ]
 }
 
@@ -263,7 +254,6 @@ pub struct Decision {
     pub alias: String,
     /// "claude" or "zen".
     pub provider: String,
-    pub free: bool,
     pub axes: Axes,
     pub why: String,
     pub source: Source,
@@ -311,15 +301,13 @@ pub struct Override {
     pub model: Option<String>,
     pub level: Option<Level>,
     pub effort: Option<Effort>,
-    /// `/free`: only free models.
-    pub free_only: bool,
     /// `/go`: run even if the judge wants more information.
     pub go: bool,
 }
 
 impl Override {
     pub fn any_choice(&self) -> bool {
-        self.model.is_some() || self.level.is_some() || self.effort.is_some() || self.free_only
+        self.model.is_some() || self.level.is_some() || self.effort.is_some()
     }
 }
 
@@ -334,8 +322,6 @@ pub fn parse_override(prompt: &str, catalog: &[ModelEntry]) -> (Override, String
         let tok = after[..end].to_ascii_lowercase();
         if tok == "go" {
             ov.go = true;
-        } else if tok == "free" {
-            ov.free_only = true;
         } else if let Some(e) = catalog.iter().find(|m| m.alias.eq_ignore_ascii_case(&tok) || m.id.eq_ignore_ascii_case(&tok)) {
             ov.model = Some(e.id.clone());
         } else if let Some(e) = Effort::parse(&tok) {
@@ -399,34 +385,32 @@ pub fn temper(level: Level, effort: Effort, axes: &Axes) -> (Level, Effort, bool
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModePolicy {
-    pub prefer_free: bool,
-    pub free_only: bool,
     /// The highest effort an automatic pick may ask for.
     pub max_effort: Option<Effort>,
+    /// The lowest level an automatic pick may fall to.
+    pub floor: Option<Level>,
 }
 
-/// What a mode sets. "balanced" keeps the user's own `prefer_free` setting; unknown modes count as balanced.
-pub fn mode_policy(mode: &str, prefer_free: bool) -> ModePolicy {
+/// What a mode sets: "save_limits" caps effort at high, "best_quality" never goes below strong,
+/// "balanced" changes nothing. Unknown modes count as balanced.
+pub fn mode_policy(mode: &str) -> ModePolicy {
     match mode {
-        "save_limits" => ModePolicy { prefer_free: true, free_only: false, max_effort: Some(Effort::High) },
-        "best_quality" => ModePolicy { prefer_free: false, free_only: false, max_effort: None },
-        "free_only" => ModePolicy { prefer_free: true, free_only: true, max_effort: None },
-        _ => ModePolicy { prefer_free, free_only: false, max_effort: None },
+        "save_limits" => ModePolicy { max_effort: Some(Effort::High), floor: None },
+        "best_quality" => ModePolicy { max_effort: None, floor: Some(Level::Strong) },
+        _ => ModePolicy { max_effort: None, floor: None },
     }
 }
 
-/// A routing rule (audit 4.11-4.12): a level floor and/or free models only. Set per folder or per chat.
+/// A routing rule (audit 4.12): a level floor, set per folder or per chat.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct RouteRule {
     #[serde(default)]
     pub floor: Option<Level>,
-    #[serde(default)]
-    pub free_only: bool,
 }
 
-/// The stricter of two rules: the higher floor, and free-only if either says so.
+/// The stricter of two rules: the higher floor.
 pub fn combine_rules(a: RouteRule, b: RouteRule) -> RouteRule {
-    RouteRule { floor: a.floor.max(b.floor), free_only: a.free_only || b.free_only }
+    RouteRule { floor: a.floor.max(b.floor) }
 }
 
 /// A folder rule (audit 4.12): chats in `cwd` follow `rule`.
@@ -465,8 +449,6 @@ pub fn apply_policy(level: Level, effort: Effort, max_effort: Option<Effort>, fl
 
 #[derive(Debug, Clone, Default)]
 pub struct ChooseOpts {
-    pub prefer_free: bool,
-    pub free_only: bool,
     /// The prompt carries an image: models that can't see it come last (audit 1.4).
     pub needs_vision: bool,
     /// Rough tokens the model must hold (conversation plus prompt); 0 skips the check (5.5).
@@ -486,9 +468,6 @@ fn skip_reason(m: &ModelEntry, ctx: &RouteContext, opts: &ChooseOpts) -> Option<
     }
     if !usable(m, ctx) {
         return Some(if m.provider == "codex" && !ctx.trusted { "folder not trusted" } else { "can't run now" });
-    }
-    if opts.free_only && !m.free {
-        return Some("not free");
     }
     None
 }
@@ -595,7 +574,7 @@ fn fit_for<'a>(usable: &[&'a ModelEntry], level: Level) -> Vec<(usize, &'a Model
 }
 
 /// Every usable model that reaches `level`, best pick first.
-/// Order: free first when preferred; then the lowest level that suffices (no frontier model
+/// Order: the lowest level that suffices (no frontier model
 /// for light work); then catalog order. If nothing reaches the level, the strongest models.
 /// Only the newest version of each model family is a candidate (gpt-6-luna over gpt-5.6-luna).
 pub fn candidates(catalog: &[ModelEntry], level: Level, ctx: &RouteContext, opts: &ChooseOpts) -> Vec<ModelEntry> {
@@ -603,7 +582,7 @@ pub fn candidates(catalog: &[ModelEntry], level: Level, ctx: &RouteContext, opts
     let usable = soft_filters(usable, opts);
     let mut fit = fit_for(&usable, level);
     let home = opts.home_provider.as_deref();
-    fit.sort_by_key(|(i, m)| (home.is_some_and(|h| m.provider != h), opts.prefer_free && !m.free, m.level, *i));
+    fit.sort_by_key(|(i, m)| (home.is_some_and(|h| m.provider != h), m.level, *i));
     fit.into_iter().map(|(_, m)| m.clone()).collect()
 }
 
@@ -680,7 +659,7 @@ fn benchmark_base(m: &ModelEntry, rows: &[crate::artificial_analysis::Row]) -> O
 /// rank by combined price and take the lowest sufficient effort on ties.
 pub fn prefer_value(d: &mut Decision, catalog: &[ModelEntry], ctx: &RouteContext, opts: &ChooseOpts,
                     rows: &[crate::artificial_analysis::Row]) {
-    if d.source != Source::Judge || d.free || rows.is_empty() { return; }
+    if d.source != Source::Judge || rows.is_empty() { return; }
     let Some(original) = catalog.iter().find(|m| m.id == d.model) else { return };
     let rates = |base: &str, effort: Effort| {
         let r = rows.iter().find(|r| r.base == base && r.effort.as_deref() == Some(effort.as_str()))?;
@@ -690,7 +669,7 @@ pub fn prefer_value(d: &mut Decision, catalog: &[ModelEntry], ctx: &RouteContext
     let mut best = None;
     let mut price = input + output;
     for m in candidates(catalog, Level::Light, ctx, opts) {
-        if m.free || m.provider != d.provider || m.id == d.model || (m.pinned && m.level < d.level) { continue; }
+        if m.provider != d.provider || m.id == d.model || (m.pinned && m.level < d.level) { continue; }
         let Some(base) = benchmark_base(&m, rows) else { continue };
         for effort in m.effort_options() {
             let Some((score, i, o)) = rates(&base, effort) else { continue };
@@ -732,17 +711,12 @@ pub fn decide(
         }
     }
     let first = list.first()?.clone();
-    // A free model with no cap can think longer on work just under its level, but not past high.
-    if first.free && opts.prefer_free && forced_model.is_none() && first.level > level && effort < Effort::High {
-        effort = effort.bump(1);
-    }
     Some(Decision {
         level,
         effort,
         model: first.id.clone(),
         alias: first.alias.clone(),
         provider: first.provider.clone(),
-        free: first.free,
         axes,
         why,
         source,
@@ -1090,7 +1064,6 @@ pub struct StickyCtx {
     pub tokens: u64,
     /// Seconds since the session's last prompt. None: no earlier prompt.
     pub idle_secs: Option<i64>,
-    pub prefer_free: bool,
 }
 
 /// Seconds since the last user prompt before the one being routed.
@@ -1103,17 +1076,13 @@ pub fn idle_secs(entries: &[crate::store::Entry], now: i64) -> Option<i64> {
 
 /// Whether to stay on the session's model, with the reason either way (it goes in the trace).
 /// Staying saves the new model re-reading the conversation, which is only worth anything while
-/// the cache is warm and the model isn't free: after a pause, or on a free model, there is
-/// nothing to save, and `prefer_free` should not be overridden for a paid model.
+/// the cache is warm: after a pause there is nothing to save.
 pub fn sticky_decision(judged: Level, last: Option<&str>, catalog: &[ModelEntry], ctx: &RouteContext, s: &StickyCtx) -> (Option<String>, String) {
     let Some(prev) = last.and_then(|l| catalog.iter().find(|m| m.id == l)) else {
         return (None, "no earlier model to stay on".into());
     };
     let cold = s.idle_secs.is_some_and(|i| i > CACHE_WARM_SECS);
-    if cold && s.prefer_free && !prev.free {
-        return (None, format!("left {}: cache is cold and free models are preferred", prev.alias));
-    }
-    let tolerance = if cold || prev.free { 0 } else { stick_tolerance(s.tokens) };
+    let tolerance = if cold { 0 } else { stick_tolerance(s.tokens) };
     if keep_previous(judged, prev, ctx, tolerance) {
         (Some(prev.id.clone()), format!("stayed on {} (room for {} level(s) lighter)", prev.alias, tolerance))
     } else {
@@ -1277,7 +1246,7 @@ impl JudgeBreaker {
 /// record, a Claude account means Haiku; otherwise GPT Luna. routee judges with paid models only.
 pub const AUTO_JUDGE_CLAUDE: &str = "haiku";
 pub const AUTO_JUDGE_CODEX: &str = "codex/gpt-6-luna";
-/// The fixed free defaults of older configs. They still read as automatic.
+/// The fixed free defaults of older configs. They still read as automatic, as does any `-free` model.
 pub const LEGACY_FREE_DEFAULTS: [&str; 2] = ["zen/deepseek-v4.1-flash-free", "opencode/deepseek-v4.1-flash-free"];
 
 pub fn auto_judge(first_sign_in: Option<&str>, has_claude_account: bool) -> &'static str {
@@ -1289,16 +1258,19 @@ pub fn auto_judge(first_sign_in: Option<&str>, has_claude_account: bool) -> &'st
     }
 }
 
-/// An empty judge model, or one of the old free defaults, means automatic.
-pub fn is_auto_judge(judge_model: &str) -> bool {
-    judge_model.is_empty() || LEGACY_FREE_DEFAULTS.contains(&judge_model)
+/// Zen's free models are the `-free` ones and `big-pickle`. Old configs list them.
+pub fn is_free_zen_id(id: &str) -> bool {
+    id.ends_with("-free") || id == "zen/big-pickle" || id == "big-pickle"
 }
 
-/// The judge to ask first: the chosen model, unless it is automatic or a free model, which are never
-/// used to judge (routee doesn't use free models).
-pub fn judge_choice(judge_model: &str, auto: &str, catalog: &[ModelEntry]) -> String {
-    let free = catalog.iter().any(|m| m.id == judge_model && m.free);
-    if is_auto_judge(judge_model) || free {
+/// An empty judge model, or an old free one, means automatic: routee doesn't use free models.
+pub fn is_auto_judge(judge_model: &str) -> bool {
+    judge_model.is_empty() || LEGACY_FREE_DEFAULTS.contains(&judge_model) || is_free_zen_id(judge_model)
+}
+
+/// The judge to ask first: the chosen model, unless it is automatic (or an old free one).
+pub fn judge_choice(judge_model: &str, auto: &str) -> String {
+    if is_auto_judge(judge_model) {
         auto.to_string()
     } else {
         judge_model.to_string()
@@ -1688,7 +1660,6 @@ mod two_phase_tests {
             model: "haiku".into(),
             alias: "haiku".into(),
             provider: "claude".into(),
-            free: false,
             axes: Axes::default(),
             why: String::new(),
             source,
@@ -1772,22 +1743,22 @@ mod tier2_tests {
         RouteContext { trusted: true, claude_available: true, codex_available: false, api_ready: vec!["zen".into()] }
     }
 
-    fn entry(id: &str, provider: &str, level: Level, free: bool) -> ModelEntry {
-        ModelEntry { id: id.into(), alias: id.into(), provider: provider.into(), level, free, ..ModelEntry::default() }
+    fn entry(id: &str, provider: &str, level: Level) -> ModelEntry {
+        ModelEntry { id: id.into(), alias: id.into(), provider: provider.into(), level, ..ModelEntry::default() }
     }
 
     #[test]
     fn an_image_prompt_goes_to_a_model_that_can_see_it() {
-        let cat = vec![entry("zen/free", "zen", Level::Strong, true), entry("sonnet", "claude", Level::Strong, false)];
-        let text_only = candidates(&cat, Level::Strong, &ctx(), &ChooseOpts { prefer_free: true, ..ChooseOpts::default() });
-        assert_eq!(text_only[0].id, "zen/free");
-        let with_image = candidates(&cat, Level::Strong, &ctx(), &ChooseOpts { prefer_free: true, needs_vision: true, ..ChooseOpts::default() });
-        assert_eq!(with_image[0].id, "sonnet", "the free model can't see the image");
+        let cat = vec![entry("zen/text", "zen", Level::Strong), entry("sonnet", "claude", Level::Strong)];
+        let text_only = candidates(&cat, Level::Strong, &ctx(), &ChooseOpts::default());
+        assert_eq!(text_only[0].id, "zen/text");
+        let with_image = candidates(&cat, Level::Strong, &ctx(), &ChooseOpts { needs_vision: true, ..ChooseOpts::default() });
+        assert_eq!(with_image[0].id, "sonnet", "the Zen model can't see the image");
         // Nothing can see it: the prompt still runs somewhere (the turn warns the image is left out).
-        let blind = vec![entry("zen/free", "zen", Level::Strong, true)];
+        let blind = vec![entry("zen/text", "zen", Level::Strong)];
         let c = candidates(&blind, Level::Strong, &ctx(), &ChooseOpts { needs_vision: true, ..ChooseOpts::default() });
         assert_eq!(c.len(), 1);
-        let seeing = ModelEntry { vision: Some(true), ..entry("zen/v", "zen", Level::Strong, true) };
+        let seeing = ModelEntry { vision: Some(true), ..entry("zen/v", "zen", Level::Strong) };
         assert!(seeing.sees_images());
     }
 
@@ -1803,7 +1774,7 @@ mod tier2_tests {
         c.park("sonnet", 1000);
         assert_eq!(c.active(1000 + COOLDOWN_SECS - 1), vec!["sonnet".to_string()]);
         assert!(c.active(1000 + COOLDOWN_SECS).is_empty());
-        let cat = vec![entry("zen/a", "zen", Level::Strong, false), entry("sonnet", "claude", Level::Strong, false)];
+        let cat = vec![entry("zen/a", "zen", Level::Strong), entry("sonnet", "claude", Level::Strong)];
         let opts = ChooseOpts { cooling: vec!["zen/a".into()], ..ChooseOpts::default() };
         assert_eq!(candidates(&cat, Level::Strong, &ctx(), &opts)[0].id, "sonnet");
         let only = vec![cat[0].clone()];
@@ -1812,9 +1783,9 @@ mod tier2_tests {
 
     #[test]
     fn a_model_with_too_small_a_window_is_skipped() {
-        let small = ModelEntry { context_tokens: 128_000, ..entry("zen/small", "zen", Level::Strong, true) };
-        let big = ModelEntry { context_tokens: 1_000_000, ..entry("zen/big", "zen", Level::Strong, true) };
-        let unknown = entry("zen/unknown", "zen", Level::Strong, true);
+        let small = ModelEntry { context_tokens: 128_000, ..entry("zen/small", "zen", Level::Strong) };
+        let big = ModelEntry { context_tokens: 1_000_000, ..entry("zen/big", "zen", Level::Strong) };
+        let unknown = entry("zen/unknown", "zen", Level::Strong);
         let cat = vec![small, big, unknown];
         let opts = ChooseOpts { needs_tokens: needed_tokens(150_000, 100, 0), ..ChooseOpts::default() };
         let ids: Vec<String> = candidates(&cat, Level::Strong, &ctx(), &opts).into_iter().map(|m| m.id).collect();
@@ -1824,9 +1795,9 @@ mod tier2_tests {
 
     #[test]
     fn exclusions_say_why_each_model_was_left_out() {
-        let mut off = entry("zen/off", "zen", Level::Strong, true);
+        let mut off = entry("zen/off", "zen", Level::Strong);
         off.enabled = false;
-        let cat = vec![off, entry("zen/low", "zen", Level::Light, true), entry("sonnet", "claude", Level::Strong, false), entry("codex/default", "codex", Level::Frontier, false)];
+        let cat = vec![off, entry("zen/low", "zen", Level::Light), entry("sonnet", "claude", Level::Strong), entry("codex/default", "codex", Level::Frontier)];
         let c = RouteContext { trusted: false, api_ready: vec!["zen".into()], ..ctx() };
         let why = |id: &str, ex: &[(String, String)]| ex.iter().find(|(i, _)| i == id).map(|(_, w)| w.clone());
         let ex = exclusions(&cat, Level::Strong, &c, &ChooseOpts::default());
@@ -1864,24 +1835,18 @@ mod tier2_tests {
     }
 
     #[test]
-    fn a_cold_cache_or_a_free_model_removes_the_reason_to_stay() {
-        let mut cat = vec![entry("sonnet", "claude", Level::Strong, false), entry("zen/f", "zen", Level::Strong, true)];
+    fn a_cold_cache_removes_the_reason_to_stay() {
+        let mut cat = vec![entry("sonnet", "claude", Level::Strong)];
         cat[0].alias = "sonnet".into();
-        let warm = StickyCtx { tokens: 50_000, idle_secs: Some(60), prefer_free: true };
+        let warm = StickyCtx { tokens: 50_000, idle_secs: Some(60) };
         let (pick, why) = sticky_decision(Level::Mid, Some("sonnet"), &cat, &ctx(), &warm);
         assert_eq!(pick.as_deref(), Some("sonnet"), "{why}");
         let cold = StickyCtx { idle_secs: Some(CACHE_WARM_SECS + 1), ..warm };
         let (pick, why) = sticky_decision(Level::Mid, Some("sonnet"), &cat, &ctx(), &cold);
         assert_eq!(pick, None, "{why}");
-        assert!(why.contains("cache is cold"));
-        let (pick, _) = sticky_decision(Level::Mid, Some("zen/f"), &cat, &ctx(), &warm);
-        assert_eq!(pick, None, "a free model has no cache to protect: one level lighter switches");
-        let (pick, _) = sticky_decision(Level::Strong, Some("zen/f"), &cat, &ctx(), &warm);
-        assert_eq!(pick.as_deref(), Some("zen/f"), "the same level stays");
-        // Cold but not preferring free: staying at the same level is still fine.
-        let not_free = StickyCtx { prefer_free: false, ..cold };
-        assert_eq!(sticky_decision(Level::Strong, Some("sonnet"), &cat, &ctx(), &not_free).0.as_deref(), Some("sonnet"));
-        assert_eq!(sticky_decision(Level::Mid, Some("sonnet"), &cat, &ctx(), &not_free).0, None);
+        assert!(why.contains("within 0 level"), "{why}");
+        // Cold: staying at the same level is still fine, one level lighter is not.
+        assert_eq!(sticky_decision(Level::Strong, Some("sonnet"), &cat, &ctx(), &cold).0.as_deref(), Some("sonnet"));
     }
 
     #[test]
@@ -1979,14 +1944,14 @@ mod tier2_tests {
             last: Some("sonnet"),
             catalog: cat,
             ctx,
-            sticky: StickyCtx { tokens: 50_000, idle_secs: Some(10), prefer_free: true },
+            sticky: StickyCtx { tokens: 50_000, idle_secs: Some(10) },
             opts,
         }
     }
 
     #[test]
     fn the_pick_steps_are_applied_in_order_and_traced() {
-        let cat = vec![entry("sonnet", "claude", Level::Strong, false)];
+        let cat = vec![entry("sonnet", "claude", Level::Strong)];
         let (c, o) = (ctx(), ChooseOpts::default());
         let axes = Axes::default();
         // Low confidence raises mid to strong; a warm sonnet is then stayed on.
@@ -2008,14 +1973,14 @@ mod tier2_tests {
         assert_eq!((l, e), (Level::Light, Effort::Low));
         assert!(why.starts_with("judge failed") && why.contains("local guess"));
         // With an earlier turn the last pick still wins.
-        let entries = vec![Entry::Route { decision: serde_json::from_value(serde_json::json!({"axes": {}, "level": "frontier", "effort": "high", "model": "opus", "alias": "opus", "provider": "claude", "free": false, "why": "", "source": "judge", "elapsed_ms": 1})).unwrap(), account: None }];
+        let entries = vec![Entry::Route { decision: serde_json::from_value(serde_json::json!({"axes": {}, "level": "frontier", "effort": "high", "model": "opus", "alias": "opus", "provider": "claude", "why": "", "source": "judge", "elapsed_ms": 1})).unwrap(), account: None }];
         let (l, e, _) = fallback_pick(&entries, "explain this", Level::Strong, Effort::Medium, "judge failed".into());
         assert_eq!((l, e), (Level::Frontier, Effort::High));
     }
 
     #[test]
     fn a_user_choice_or_a_switched_off_router_skips_the_steps() {
-        let cat = vec![entry("sonnet", "claude", Level::Strong, false)];
+        let cat = vec![entry("sonnet", "claude", Level::Strong)];
         let (c, o) = (ctx(), ChooseOpts::default());
         let axes = Axes::default();
         let a = adjust_pick(Adjust { may_stick: false, confidence: Some(0.1), ..adjust(&cat, &c, &o, &axes) });
@@ -2029,7 +1994,7 @@ mod tier2_tests {
 
     #[test]
     fn a_model_that_cannot_see_the_image_is_not_stayed_on() {
-        let cat = vec![entry("zen/f", "zen", Level::Strong, true)];
+        let cat = vec![entry("zen/f", "zen", Level::Strong)];
         let (c, axes) = (ctx(), Axes::default());
         let o = ChooseOpts { needs_vision: true, ..ChooseOpts::default() };
         let a = adjust_pick(Adjust { level: Level::Strong, last: Some("zen/f"), ..adjust(&cat, &c, &o, &axes) });
@@ -2057,12 +2022,12 @@ mod tier2_tests {
 
     #[test]
     fn a_stuck_model_must_fit_the_request_to_be_stayed_on() {
-        let sonnet = entry("sonnet", "claude", Level::Strong, false);
-        let free = entry("zen/f", "zen", Level::Strong, true);
+        let sonnet = entry("sonnet", "claude", Level::Strong);
+        let zen = entry("zen/f", "zen", Level::Strong);
         let plain = ChooseOpts::default();
-        assert!(fits_request(&sonnet, &plain) && fits_request(&free, &plain));
+        assert!(fits_request(&sonnet, &plain) && fits_request(&zen, &plain));
         let img = ChooseOpts { needs_vision: true, ..plain.clone() };
-        assert!(fits_request(&sonnet, &img) && !fits_request(&free, &img));
+        assert!(fits_request(&sonnet, &img) && !fits_request(&zen, &img));
         let cooling = ChooseOpts { cooling: vec!["sonnet".into()], ..plain };
         assert!(!fits_request(&sonnet, &cooling));
     }
@@ -2255,7 +2220,7 @@ mod tests {
     fn an_untrusted_folder_keeps_codex_out_of_the_route_but_not_zen() {
         let c = RouteContext { trusted: false, codex_available: true, ..ctx() };
         let cat = default_catalog();
-        let oc = cat.iter().find(|m| m.provider == "zen" && m.free).unwrap();
+        let oc = &ModelEntry { id: "zen/paid".into(), alias: "paid".into(), provider: "zen".into(), level: Level::Strong, ..ModelEntry::default() };
         assert!(usable(oc, &c), "Zen is an API and runs no project code");
         assert!(!usable(oc, &RouteContext { api_ready: vec![], ..c }), "no Zen key, no Zen model");
         let cl = cat.iter().find(|m| m.provider == "claude").unwrap();
@@ -2411,15 +2376,14 @@ mod tests {
 
     #[test]
     fn a_chat_stays_on_its_first_provider_unless_it_has_nothing_at_the_level() {
-        let m = |id: &str, provider: &str, level: Level, free: bool| ModelEntry { id: id.into(), alias: id.into(), provider: provider.into(), level, free, ..ModelEntry::default() };
-        let cat = vec![m("zen/free", "zen", Level::Mid, true), m("sonnet", "claude", Level::Mid, false), m("zen/big", "zen", Level::Frontier, true)];
+        let entry = |id: &str, provider: &str, level: Level| ModelEntry { id: id.into(), alias: id.into(), provider: provider.into(), level, ..ModelEntry::default() };
+        let cat = vec![entry("zen/mid", "zen", Level::Mid), entry("sonnet", "claude", Level::Mid), entry("zen/big", "zen", Level::Frontier)];
         let ctx = RouteContext { trusted: true, claude_available: true, codex_available: false, api_ready: vec!["zen".into()] };
-        let free = ChooseOpts { prefer_free: true, ..ChooseOpts::default() };
         let pick = |level: Level, home: Option<&str>| {
-            let opts = ChooseOpts { home_provider: home.map(String::from), ..free.clone() };
+            let opts = ChooseOpts { home_provider: home.map(String::from), ..ChooseOpts::default() };
             candidates(&cat, level, &ctx, &opts)[0].id.clone()
         };
-        assert_eq!(pick(Level::Mid, None), "zen/free", "no home: the free model");
+        assert_eq!(pick(Level::Mid, None), "zen/mid", "no home: catalog order decides");
         assert_eq!(pick(Level::Mid, Some("claude")), "sonnet", "the chat started on Claude: stay");
         assert_eq!(pick(Level::Frontier, Some("claude")), "zen/big", "nothing on Claude reaches frontier: switch");
     }
@@ -2429,12 +2393,13 @@ mod tests {
         assert!(sticky_note("sonnet").contains("cached"));
     }
     fn opts() -> ChooseOpts {
-        ChooseOpts { prefer_free: true, ..ChooseOpts::default() }
+        ChooseOpts::default()
     }
 
     #[test]
     fn picker_lists_only_enabled_models_that_can_run() {
         let mut cat = default_catalog();
+        cat.push(ModelEntry { id: "zen/paid".into(), alias: "paid".into(), provider: "zen".into(), level: Level::Strong, ..ModelEntry::default() });
         // Turned off by the user: hidden even though it could run.
         cat.iter_mut().find(|m| m.id == "sonnet").unwrap().enabled = false;
         // Claude not signed in: its models are hidden; Codex and Zen stay.
@@ -2443,7 +2408,7 @@ mod tests {
         assert!(!ids.contains(&"opus".to_string()));
         assert!(!ids.contains(&"haiku".to_string()));
         assert!(!ids.contains(&"sonnet".to_string()));
-        assert!(ids.contains(&"zen/big-pickle".to_string()));
+        assert!(ids.contains(&"zen/paid".to_string()));
         // Everything usable and enabled: all but the disabled one.
         let all = usable_ids(&cat, &RouteContext { codex_available: true, ..ctx() });
         assert!(all.contains(&"opus".to_string()) && all.contains(&"codex/default".to_string()));
@@ -2461,8 +2426,10 @@ mod tests {
 
     #[test]
     fn override_by_zen_alias() {
-        let (ov, _) = parse_override("/pickle do it", &default_catalog());
-        assert_eq!(ov.model.as_deref(), Some("zen/big-pickle"));
+        let mut cat = default_catalog();
+        cat.push(ModelEntry { id: "zen/kimi-k3".into(), alias: "kimi".into(), provider: "zen".into(), level: Level::Frontier, ..ModelEntry::default() });
+        let (ov, _) = parse_override("/kimi do it", &cat);
+        assert_eq!(ov.model.as_deref(), Some("zen/kimi-k3"));
     }
 
     #[test]
@@ -2533,11 +2500,15 @@ mod tests {
     }
 
     #[test]
-    fn free_strong_model_wins_strong_work_when_preferred() {
+    fn the_default_catalog_has_no_free_models() {
+        assert!(default_catalog().iter().all(|m| !is_free_zen_id(&m.id) && m.provider != "zen"));
+    }
+
+    #[test]
+    fn strong_work_goes_to_the_lowest_strong_model() {
         let d = decide(Level::Strong, Effort::High, Axes::default(), "x".into(), Source::Judge, &default_catalog(), &ctx(), &opts(), None).unwrap();
-        assert!(d.free, "picked {}", d.model);
-        assert_eq!(d.provider, "zen");
-        assert!(d.fallbacks.contains(&"sonnet".to_string()));
+        assert_eq!(d.model, "sonnet");
+        assert!(d.fallbacks.contains(&"opus".to_string()));
     }
 
     #[test]
@@ -2548,9 +2519,8 @@ mod tests {
 
     #[test]
     fn light_work_does_not_waste_a_big_model() {
-        let o = ChooseOpts { prefer_free: false, ..ChooseOpts::default() };
-        let d = decide(Level::Light, Effort::Low, Axes::default(), "x".into(), Source::Judge, &default_catalog(), &ctx(), &o, None).unwrap();
-        assert_eq!(d.alias, "hy4");
+        let d = decide(Level::Light, Effort::Low, Axes::default(), "x".into(), Source::Judge, &default_catalog(), &ctx(), &ChooseOpts::default(), None).unwrap();
+        assert_eq!(d.alias, "haiku", "the lowest model that suffices, not opus");
     }
 
     #[test]
@@ -2564,14 +2534,16 @@ mod tests {
     #[test]
     fn without_claude_accounts_zen_takes_everything() {
         let c = RouteContext { claude_available: false, ..ctx() };
-        let d = decide(Level::Frontier, Effort::Max, Axes::default(), "x".into(), Source::Judge, &default_catalog(), &c, &opts(), None).unwrap();
+        let mut cat = default_catalog();
+        cat.push(ModelEntry { id: "zen/kimi-k3".into(), alias: "kimi".into(), provider: "zen".into(), level: Level::Frontier, ..ModelEntry::default() });
+        let d = decide(Level::Frontier, Effort::Max, Axes::default(), "x".into(), Source::Judge, &cat, &c, &opts(), None).unwrap();
         assert_eq!(d.provider, "zen");
     }
 
     #[test]
     fn api_models_need_a_ready_provider() {
         let mut cat = default_catalog();
-        cat.insert(0, m("anthropic/claude-opus-5-5", "opus-api", "anthropic", Level::Frontier, false));
+        cat.insert(0, m("anthropic/claude-opus-5-5", "opus-api", "anthropic", Level::Frontier));
         let none = RouteContext { claude_available: false, api_ready: vec![], ..ctx() };
         assert!(decide(Level::Frontier, Effort::High, Axes::default(), "x".into(), Source::Judge, &cat, &none, &opts(), None).is_none());
         let ready = RouteContext { api_ready: vec!["anthropic".into()], ..none };
@@ -2579,7 +2551,7 @@ mod tests {
         assert_eq!(d.alias, "opus-api");
         // Zen models run through the Zen API with a key.
         let mut paid = default_catalog();
-        paid.push(m("zen/kimi-k3", "kimi", "zen", Level::Frontier, false));
+        paid.push(m("zen/kimi-k3", "kimi", "zen", Level::Frontier));
         let zen = RouteContext { api_ready: vec!["zen".into()], claude_available: false, ..ctx() };
         let d = decide(Level::Frontier, Effort::High, Axes::default(), "x".into(), Source::Judge, &paid, &zen, &opts(), None).unwrap();
         assert_eq!(d.alias, "kimi");
@@ -2623,21 +2595,10 @@ mod tests {
     }
 
     #[test]
-    fn mid_work_picks_the_lowest_free_model_that_fits() {
+    fn mid_work_picks_the_lowest_model_that_fits() {
         let d = decide(Level::Mid, Effort::Medium, Axes::default(), "x".into(), Source::Judge, &default_catalog(), &ctx(), &opts(), None).unwrap();
-        assert_eq!(d.alias, "flint");
+        assert_eq!(d.alias, "haiku");
         assert_eq!(d.effort, Effort::Medium);
-    }
-
-    #[test]
-    fn free_model_above_the_needed_level_thinks_longer() {
-        let cat: Vec<ModelEntry> = default_catalog().into_iter().filter(|m| m.alias != "flint" && m.alias != "mimo" && m.alias != "nemotron").collect();
-        let d = decide(Level::Mid, Effort::Medium, Axes::default(), "x".into(), Source::Judge, &cat, &ctx(), &opts(), None).unwrap();
-        assert_eq!(d.alias, "deepseek");
-        assert_eq!(d.effort, Effort::High);
-        // ...but never past high: that's where overthinking starts.
-        let d = decide(Level::Mid, Effort::High, Axes::default(), "x".into(), Source::Judge, &cat, &ctx(), &opts(), None).unwrap();
-        assert_eq!(d.effort, Effort::High);
     }
 
     #[test]
@@ -2824,21 +2785,16 @@ mod mode_and_folder_tests {
     use super::*;
 
     #[test]
-    fn balanced_keeps_the_users_free_setting_and_unknown_modes_fall_back_to_it() {
-        assert_eq!(mode_policy("balanced", false), ModePolicy { prefer_free: false, free_only: false, max_effort: None });
-        assert_eq!(mode_policy("balanced", true).prefer_free, true);
-        assert_eq!(mode_policy("nonsense", false), mode_policy("balanced", false));
+    fn balanced_changes_nothing_and_unknown_modes_fall_back_to_it() {
+        assert_eq!(mode_policy("balanced"), ModePolicy { max_effort: None, floor: None });
+        assert_eq!(mode_policy("nonsense"), mode_policy("balanced"));
+        assert_eq!(mode_policy("free_only"), mode_policy("balanced"), "the old free-only mode is gone");
     }
 
     #[test]
     fn each_preset_sets_its_posture() {
-        let save = mode_policy("save_limits", false);
-        assert!(save.prefer_free && !save.free_only);
-        assert_eq!(save.max_effort, Some(Effort::High));
-        let best = mode_policy("best_quality", true);
-        assert!(!best.prefer_free && !best.free_only && best.max_effort.is_none());
-        let free = mode_policy("free_only", false);
-        assert!(free.prefer_free && free.free_only);
+        assert_eq!(mode_policy("save_limits"), ModePolicy { max_effort: Some(Effort::High), floor: None });
+        assert_eq!(mode_policy("best_quality"), ModePolicy { max_effort: None, floor: Some(Level::Strong) });
     }
 
     #[test]
@@ -2856,31 +2812,31 @@ mod mode_and_folder_tests {
 
     #[test]
     fn folder_and_chat_rules_combine_to_the_stricter_of_each() {
-        let folder = RouteRule { floor: Some(Level::Mid), free_only: false };
-        let chat = RouteRule { floor: Some(Level::Strong), free_only: true };
-        assert_eq!(combine_rules(folder, chat), RouteRule { floor: Some(Level::Strong), free_only: true });
+        let folder = RouteRule { floor: Some(Level::Mid) };
+        let chat = RouteRule { floor: Some(Level::Strong) };
+        assert_eq!(combine_rules(folder, chat), RouteRule { floor: Some(Level::Strong) });
         assert_eq!(combine_rules(folder, RouteRule::default()), folder, "no chat rule leaves the folder rule");
         assert_eq!(combine_rules(RouteRule::default(), RouteRule::default()), RouteRule::default());
-        let high_folder = RouteRule { floor: Some(Level::Frontier), free_only: false };
+        let high_folder = RouteRule { floor: Some(Level::Frontier) };
         assert_eq!(combine_rules(high_folder, chat).floor, Some(Level::Frontier), "a higher folder floor is kept");
     }
 
     #[test]
     fn folder_rule_keeps_its_flat_json_shape() {
-        let p: ProjectPolicy = serde_json::from_str(r#"{"cwd":"C:/x","floor":"strong","free_only":true}"#).unwrap();
-        assert_eq!(p.rule, RouteRule { floor: Some(Level::Strong), free_only: true });
+        let p: ProjectPolicy = serde_json::from_str(r#"{"cwd":"C:/x","floor":"strong"}"#).unwrap();
+        assert_eq!(p.rule, RouteRule { floor: Some(Level::Strong) });
         let back = serde_json::to_value(&p).unwrap();
-        assert_eq!(back, serde_json::json!({"cwd":"C:/x","floor":"strong","free_only":true}));
+        assert_eq!(back, serde_json::json!({"cwd":"C:/x","floor":"strong"}));
     }
 
     #[test]
     fn folder_rules_match_regardless_of_slashes_case_and_trailing_separator() {
-        let rules = vec![ProjectPolicy { cwd: "C:\\Work\\Repo\\".into(), rule: RouteRule { floor: Some(Level::Strong), free_only: false } }];
+        let rules = vec![ProjectPolicy { cwd: "C:\\Work\\Repo\\".into(), rule: RouteRule { floor: Some(Level::Strong) } }];
         assert!(project_policy(&rules, "c:/work/repo").is_some());
         assert!(project_policy(&rules, "C:/Work/Repo/").is_some());
         assert!(project_policy(&rules, "C:/Work/Other").is_none());
         assert!(project_policy(&rules, "").is_none(), "no folder, no rule");
-        assert!(project_policy(&[ProjectPolicy { cwd: "  ".into(), rule: RouteRule { floor: None, free_only: true } }], "").is_none());
+        assert!(project_policy(&[ProjectPolicy { cwd: "  ".into(), rule: RouteRule { floor: None } }], "").is_none());
     }
 
     #[test]
@@ -2909,7 +2865,7 @@ mod mode_and_folder_tests {
             last: None,
             catalog: cat,
             ctx,
-            sticky: StickyCtx { tokens: 0, idle_secs: None, prefer_free: false },
+            sticky: StickyCtx { tokens: 0, idle_secs: None },
             opts,
         }
     }
@@ -2941,11 +2897,11 @@ mod auto_judge_tests {
 
     #[test]
     fn a_free_judge_is_never_used() {
-        let cat = default_catalog();
-        let free = cat.iter().find(|m| m.free).expect("the catalog has a free model").id.clone();
-        assert_eq!(judge_choice(&free, "haiku", &cat), "haiku", "a free model is replaced by the automatic judge");
-        assert_eq!(judge_choice("", "haiku", &cat), "haiku");
-        assert_eq!(judge_choice("sonnet", "haiku", &cat), "sonnet", "a paid choice stays");
+        assert_eq!(judge_choice("zen/iceman-free", "haiku"), "haiku", "a free model is replaced by the automatic judge");
+        assert_eq!(judge_choice("zen/big-pickle", "haiku"), "haiku");
+        assert_eq!(judge_choice("", "haiku"), "haiku");
+        assert_eq!(judge_choice("sonnet", "haiku"), "sonnet", "a paid choice stays");
+        assert_eq!(judge_choice("zen/gpt-6.1-sol", "haiku"), "zen/gpt-6.1-sol", "a paid Zen model stays");
     }
 }
 

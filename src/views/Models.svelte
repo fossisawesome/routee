@@ -30,16 +30,14 @@
   const LEVELS: Level[] = ["light", "mid", "strong", "frontier"];
   const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
   const MODES = [
-    { id: "balanced", label: "Balanced", hint: "Uses the free-model setting below." },
-    { id: "save_limits", label: "Save limits", hint: "Prefers free models and caps effort at high." },
-    { id: "best_quality", label: "Best quality", hint: "Paid models allowed, no effort cap." },
-    { id: "free_only", label: "Free only", hint: "Like /free on every prompt." },
+    { id: "balanced", label: "Balanced", hint: "No extra limits." },
+    { id: "save_limits", label: "Save limits", hint: "Caps effort at high." },
+    { id: "best_quality", label: "Best quality", hint: "Never routes below strong." },
   ];
   const AXES = ["scope", "reasoning", "ambiguity", "risk", "context", "verify"] as const;
 
   const c = untrack(() => store.config);
-  // Paid models only: routee doesn't judge with free ones.
-  const judgeOpts = Array.from(new Set([c.router.judge_model, ...c.router.catalog.filter((m) => m.enabled && !m.free).map((m) => m.id)])).filter((m) => m && !c.router.catalog.some((e) => e.id === m && e.free));
+  const judgeOpts = Array.from(new Set([c.router.judge_model, ...c.router.catalog.filter((m) => m.enabled).map((m) => m.id)])).filter((m) => m);
 
   const all = routes();
   const last = all[all.length - 1];
@@ -87,7 +85,7 @@
           {#if preview}
             {@const d = preview}
             <div class="pick">
-              <div><div class="dim t-small">Model</div><div class="t-head">{d.alias}{#if d.free}<span class="tag">free</span>{/if}</div></div>
+              <div><div class="dim t-small">Model</div><div class="t-head">{d.alias}</div></div>
               <div><div class="dim t-small">Level</div><div class="t-body bold">{d.level}</div></div>
               <div><div class="dim t-small">Effort</div><div class="t-body bold">{d.effort}</div></div>
               <div><div class="dim t-small">Took</div><div class="t-body bold">{duration(d.elapsed_ms)}</div></div>
@@ -131,7 +129,7 @@
           {#if recent.length}
             <div class="decisions">
               {#each recent as r}
-                <span class={["ellipsis", r.free && "ok"]} title="{r.alias} · {r.effort}">{r.alias} · {r.effort}</span>
+                <span class="ellipsis" title="{r.alias} · {r.effort}">{r.alias} · {r.effort}</span>
                 <span class="dim ellipsis" dir="auto" title={r.prompt}>{r.prompt}</span>
               {/each}
             </div>
@@ -145,7 +143,6 @@
       <Card title="Routing">
         <Toggle label="Router on" get={(x) => x.router.enabled} set={(x, v) => (x.router.enabled = v)} />
         <Toggle label="AI judge ranks prompts" get={(x) => x.router.judge_enabled} set={(x, v) => (x.router.judge_enabled = v)} hint="Strong · medium when off or failing" />
-        <Toggle label="Prefer free models when one is good enough" get={(x) => x.router.prefer_free} set={(x, v) => (x.router.prefer_free = v)} hint="Used by Balanced mode. The other modes set this themselves." />
         <Toggle label="Ask for more context when a prompt is vague" get={(x) => x.router.ask_when_unclear} set={(x, v) => (x.router.ask_when_unclear = v)} />
         <Toggle label="Plan with a strong model, edit with the routed model" get={(x) => x.router.two_phase} set={(x, v) => (x.router.two_phase = v)} hint="For judged light or mid tasks: a strong model plans in read-only mode, then the routed model makes the changes. Extra model call." />
         <Toggle label="Allow mid-turn escalation" get={(x) => x.router.mid_turn_escalation} set={(x, v) => (x.router.mid_turn_escalation = v)} hint="The running model can request one stronger model when it gets stuck. Work so far is handed off. Extra model call." />
@@ -172,12 +169,11 @@
               onchange={(e) => store.saveConfig((x) => (x.router.project_policies[i].cwd = e.currentTarget.value.trim()))} />
             <Select id="folder-floor-{i}" value={p.floor ?? ""} onchange={(v) => store.saveConfig((x) => (x.router.project_policies[i].floor = (v || null) as Level | null))}
               options={[{ value: "", label: "No floor" }, ...LEVELS.map((l) => ({ value: l, label: `Floor ${l}` }))]} />
-            <label class="hstack"><input type="checkbox" checked={p.free_only} onchange={(e) => store.saveConfig((x) => (x.router.project_policies[i].free_only = e.currentTarget.checked))} /> Free only</label>
             <Button onclick={() => store.saveConfig((x) => x.router.project_policies.splice(i, 1))}>Remove</Button>
           </div>
         {/each}
         <div class="hstack">
-          <Button onclick={() => store.saveConfig((x) => x.router.project_policies.push({ cwd: "", floor: null, free_only: false }))}>Add folder rule</Button>
+          <Button onclick={() => store.saveConfig((x) => x.router.project_policies.push({ cwd: "", floor: null }))}>Add folder rule</Button>
         </div>
       </Card>
     </div>

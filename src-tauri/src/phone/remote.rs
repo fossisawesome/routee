@@ -617,9 +617,6 @@ pub fn entry_item(n: usize, e: &Entry, app: u32) -> Option<EntryItem> {
         Entry::Thinking { text, .. } if new => item("thinking", clip(text, THINKING_CHARS), false),
         Entry::Route { decision, account } if new => {
             let mut line = format!("{} · {}", decision.alias, decision.effort.as_str());
-            if decision.free {
-                line.push_str(" · free");
-            }
             if let Some(a) = account {
                 line = format!("{line} · {a}");
             }
@@ -1231,7 +1228,7 @@ mod tests {
     fn route() -> Entry {
         let decision = serde_json::from_value(json!({
             "level": "strong", "effort": "high", "model": "claude-opus", "alias": "Opus", "provider": "claude",
-            "free": false, "axes": {}, "why": "a race to track down", "source": "judge", "elapsed_ms": 900, "judge_error": null,
+            "axes": {}, "why": "a race to track down", "source": "judge", "elapsed_ms": 900, "judge_error": null,
         }))
         .unwrap();
         Entry::Route { decision, account: Some("work".into()) }

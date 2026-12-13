@@ -285,7 +285,6 @@ mod tests {
             "model": "sonnet",
             "alias": "sonnet",
             "provider": "claude",
-            "free": false,
             "why": "test",
             "source": "judge",
             "elapsed_ms": 5,

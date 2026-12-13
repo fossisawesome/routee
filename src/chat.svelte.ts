@@ -210,10 +210,10 @@ export class SessionView {
   async commands(): Promise<SlashItem[]> {
     if (this.claudeCommands === null) this.claudeCommands = await api.claudeCommands().catch(() => null);
     const own = new Set(ROUTEE_COMMANDS.map((c) => c.name));
-    const taken = new Set([...own, ...this.picker.overrides({ free: true }).map((c) => c.name)]);
+    const taken = new Set([...own, ...this.picker.overrides().map((c) => c.name)]);
     return [
       ...ROUTEE_COMMANDS,
-      ...this.picker.overrides({ free: true }),
+      ...this.picker.overrides(),
       ...(this.claudeCommands ?? []).filter((c) => !taken.has(c)).map((name) => ({ name, hint: "Claude Code" })),
     ];
   }

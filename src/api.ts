@@ -16,10 +16,10 @@ export interface DirListing {
 
 export type Level = "light" | "mid" | "strong" | "frontier";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
-/** A folder rule (4.12): a floor level and/or free models only, for chats in that folder. */
-export type ProjectPolicy = { cwd: string; floor: Level | null; free_only: boolean };
+/** A folder rule (4.12): chats in that folder never route below the floor. */
+export type ProjectPolicy = { cwd: string; floor: Level | null };
 /** A routing rule for one chat (audit 4.12): stacks with the folder rule; the stricter applies. */
-export type RouteRule = { floor: Level | null; free_only: boolean };
+export type RouteRule = { floor: Level | null };
 export type Mode = "manual" | "accept-edits" | "plan" | "auto";
 
 export interface Axes {
@@ -38,7 +38,6 @@ export interface Decision {
   alias: string;
   /** "claude", "zen", "codex", or an API provider id (anthropic, openrouter, …). */
   provider: string;
-  free: boolean;
   axes: Axes;
   why: string;
   source: "judge" | "default" | "heuristic" | "override";
@@ -93,14 +92,13 @@ export interface ModelEntry {
   /** "claude", "zen", "codex", or an API provider id (anthropic, openrouter, …). */
   provider: string;
   level: Level;
-  free: boolean;
   enabled: boolean;
   /** You set the level; ranking leaves it alone. */
   pinned: boolean;
   /** "you", "judge", "metadata", "family", "codex", or "" for a starting estimate. */
   level_by: string;
   level_note: string;
-  /** Left Zen's free list, so routee turned it off. */
+  /** Left Zen's list, so routee turned it off. */
   unlisted: boolean;
   claude_listed?: boolean;
   /** The effort levels this model offers (empty: not known, a guess by provider is used). */
@@ -255,7 +253,6 @@ export interface Config {
     judge_model: string;
     judge_timeout_ms: number;
     skip_short_chars: number;
-    prefer_free: boolean;
     learn_from_overrides: boolean;
     ask_when_unclear: boolean;
     two_phase: boolean;

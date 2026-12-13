@@ -2,8 +2,8 @@
 //!
 //! - Claude models have a fixed scheme: Opus is frontier, Sonnet strong, Haiku mid, whatever the
 //!   version. OpenAI models use published coding benchmarks.
-//! - Free Zen models change often, so routee reads OpenCode Zen's public model list, adds new
-//!   free chat models, turns off ones that left the list, and asks the router's judge model to rank
+//! - Zen's paid models change often, so routee reads OpenCode Zen's public model list, adds new
+//!   paid chat models (switched off), turns off ones that left the list, and asks the router's judge model to rank
 //!   every automatic entry from that metadata and routee's own results with it.
 //! - When the judge can't run, a cautious estimate from the metadata stands in, labelled as such.
 //! - A level you set yourself is pinned and never changed.
@@ -37,11 +37,6 @@ pub struct ZenModel {
 }
 
 impl ZenModel {
-    /// Free to use and fit for agent work: a chat model with tool calls and no price.
-    pub fn is_free_chat(&self) -> bool {
-        self.kind == "chat" && self.tools && self.price_in == Some(0.0) && self.price_out == Some(0.0)
-    }
-
     /// A paid chat model fit for agent work: tool calls and a price. Joins the catalog switched off.
     pub fn is_paid_chat(&self) -> bool {
         self.kind == "chat" && self.tools && self.price_in.is_some_and(|p| p > 0.0)
@@ -447,7 +442,7 @@ fn param_billions(id: &str) -> Option<u32> {
 }
 
 /// Words that mean something else as `/overrides`.
-const RESERVED: &[&str] = &["go", "free", "light", "mid", "strong", "frontier", "low", "medium", "med", "high", "xhigh", "max"];
+const RESERVED: &[&str] = &["go", "light", "mid", "strong", "frontier", "low", "medium", "med", "high", "xhigh", "max"];
 
 /// A short, unique override name for a new model: "nemotron-3.5-lightning-free" → "lightning"
 /// when "nemotron" is taken.
@@ -484,12 +479,11 @@ pub struct SyncReport {
 /// Brings the Zen part of the catalog in line with Zen's list. Never called with an empty list.
 pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model: &mut String, today: jiff::civil::Date) -> SyncReport {
     let mut r = SyncReport::default();
-    let free: Vec<&ZenModel> = zen.iter().filter(|m| m.is_free_chat()).collect();
     let paid: Vec<&ZenModel> = zen.iter().filter(|m| m.is_paid_chat()).collect();
-    let is_listed = |name: &str| free.iter().chain(paid.iter()).any(|m| m.id == name);
+    let is_listed = |name: &str| paid.iter().any(|m| m.id == name);
 
-    // Models that left the list are turned off; free ones that came back are turned on again. A paid
-    // model that comes back stays off: paid models are only ever turned on by the user.
+    // Models that left the list are turned off. One that comes back stays off: paid models are only
+    // ever turned on by the user.
     for e in catalog.iter_mut().filter(|e| e.provider == "zen") {
         let listed = is_listed(model_name(e));
         if !listed && !e.unlisted {
@@ -500,10 +494,6 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
             }
         } else if listed && e.unlisted {
             e.unlisted = false;
-            if e.free {
-                e.enabled = true;
-                r.back.push(e.alias.clone());
-            }
         }
     }
 
@@ -516,10 +506,8 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
         }
     }
 
-    // New free models join enabled, new paid ones switched off, each with a metadata estimate until
-    // the judge ranks them.
-    for m in free.iter().chain(paid.iter()) {
-        let is_free = m.is_free_chat();
+    // New paid models join switched off, with a metadata estimate until the judge ranks them.
+    for m in &paid {
         let id = format!("zen/{}", m.id);
         if catalog.iter().any(|e| e.id == id) {
             continue;
@@ -533,8 +521,7 @@ pub fn sync_catalog(catalog: &mut Vec<ModelEntry>, zen: &[ZenModel], judge_model
             alias,
             provider: "zen".into(),
             level,
-            free: is_free,
-            enabled: is_free,
+            enabled: false,
             level_by: "metadata".into(),
             level_note: why,
             efforts: m.efforts.clone(),
@@ -615,7 +602,7 @@ pub fn rank_prompt(to_rank: &[(&ModelEntry, Option<&ZenModel>)], stats: &BTreeMa
     let models: Vec<Value> = to_rank
         .iter()
         .map(|(e, meta)| {
-            let mut v = json!({"id": e.id, "free": e.free});
+            let mut v = json!({"id": e.id});
             if let Some(m) = meta {
                 v["metadata"] = m.to_json();
             }
@@ -968,14 +955,10 @@ mod tests {
     }
 
     #[test]
-    fn free_chat_models_are_picked_out_of_the_zen_list() {
+    fn only_paid_chat_models_with_tools_are_picked_out_of_the_zen_list() {
         let z = zen();
-        let free: Vec<&str> = z.iter().filter(|m| m.is_free_chat()).map(|m| m.id.as_str()).collect();
-        assert!(free.contains(&"big-pickle") && free.contains(&"iceman-free"));
-        // A free "decision" model, an embedding model and a paid model are left out.
-        assert!(!free.contains(&"jev-1.13-free"));
-        assert!(!free.contains(&"text-embedding-3-small"));
-        assert!(!free.contains(&"gpt-6.1-sol"));
+        let paid: Vec<&str> = z.iter().filter(|m| m.is_paid_chat()).map(|m| m.id.as_str()).collect();
+        assert_eq!(paid, vec!["gpt-6.1-sol"], "free, decision and embedding models are left out");
         let pickle = z.iter().find(|m| m.id == "big-pickle").unwrap();
         assert_eq!(pickle.context, 200_000);
         assert!(pickle.reasoning && pickle.tools);
@@ -992,26 +975,12 @@ mod tests {
     }
 
     #[test]
-    fn new_free_models_join_and_vanished_ones_turn_off() {
+    fn free_zen_models_never_join_the_catalog() {
         let mut cat = default_catalog();
-        let mut judge = "zen/deepseek-v4.1-flash-free".to_string();
+        let mut judge = String::new();
         let r = sync_catalog(&mut cat, &zen(), &mut judge, today());
-        // The fixture lists iceman and nemotron-lightning, which the default catalog lacks.
-        assert!(r.added.contains(&"iceman".to_string()));
-        let lightning = cat.iter().find(|e| e.id == "zen/nemotron-3.5-lightning-free").unwrap();
-        assert_eq!(lightning.alias, "lightning", "nemotron was taken");
-        assert_eq!(lightning.level, Level::Light);
-        assert_eq!(lightning.level_by, "metadata");
-        // flint, mimo and hy4 are not in the trimmed fixture, so they read as gone.
-        let flint = cat.iter().find(|e| e.alias == "flint").unwrap();
-        assert!(!flint.enabled && flint.unlisted);
-        assert!(r.turned_off.contains(&"flint".to_string()));
-        // The judge model is still listed, so it stays.
-        assert_eq!(judge, "zen/deepseek-v4.1-flash-free");
-        assert!(r.judge_replaced.is_none());
-        // A second sync changes nothing.
-        let again = sync_catalog(&mut cat, &zen(), &mut judge, today());
-        assert!(again.added.is_empty() && again.turned_off.is_empty());
+        assert_eq!(r.added.len(), 1, "only the paid chat model joins: {:?}", r.added);
+        assert!(!cat.iter().any(|e| crate::router::is_free_zen_id(&e.id)), "no free model is added");
     }
 
     #[test]
@@ -1020,11 +989,10 @@ mod tests {
         let mut judge = String::new();
         let r = sync_catalog(&mut cat, &zen(), &mut judge, today());
         let sol = cat.iter().find(|e| e.id == "zen/gpt-6.1-sol").expect("the paid chat model joins");
-        assert!(!sol.free && !sol.enabled, "paid and off by default");
+        assert!(!sol.enabled, "paid models are off by default");
         assert_eq!((sol.price_in, sol.price_out), (Some(2.0), Some(10.0)), "its price is kept for costing turns");
         assert_eq!(sol.provider, "zen");
         assert!(r.added.contains(&sol.alias));
-        assert!(cat.iter().find(|e| e.id == "zen/iceman-free").unwrap().enabled, "free ones still join enabled");
         // Not a chat model with tools: left out.
         assert!(!cat.iter().any(|e| e.id.contains("embedding") || e.id.contains("jev-1.13")));
         // The user turns it on. A second sync leaves that alone and adds nothing.
@@ -1064,12 +1032,13 @@ mod tests {
     #[test]
     fn pinned_levels_are_never_ranked() {
         let mut cat = default_catalog();
-        let pickle = cat.iter_mut().find(|e| e.alias == "pickle").unwrap();
-        pickle.pinned = true;
-        pickle.level = Level::Light;
-        let n = apply_ranks(&mut cat, &[("zen/big-pickle".into(), Level::Frontier, "x".into())], "judge");
+        sync_catalog(&mut cat, &zen(), &mut String::new(), today());
+        let sol = cat.iter_mut().find(|e| e.id == "zen/gpt-6.1-sol").unwrap();
+        sol.pinned = true;
+        sol.level = Level::Light;
+        let n = apply_ranks(&mut cat, &[("zen/gpt-6.1-sol".into(), Level::Frontier, "x".into())], "judge");
         assert_eq!(n, 0);
-        assert_eq!(cat.iter().find(|e| e.alias == "pickle").unwrap().level, Level::Light);
+        assert_eq!(cat.iter().find(|e| e.id == "zen/gpt-6.1-sol").unwrap().level, Level::Light);
         // Claude entries aren't ranked either: their tier is fixed.
         assert_eq!(apply_ranks(&mut cat, &[("opus".into(), Level::Light, "x".into())], "judge"), 0);
     }
@@ -1086,13 +1055,14 @@ mod tests {
     #[test]
     fn the_rank_prompt_carries_metadata_and_results() {
         let z = zen();
-        let cat = default_catalog();
-        let pickle = cat.iter().find(|e| e.alias == "pickle").unwrap();
+        let mut cat = default_catalog();
+        sync_catalog(&mut cat, &z, &mut String::new(), today());
+        let pickle = cat.iter().find(|e| e.id == "zen/gpt-6.1-sol").unwrap();
         let mut stats = BTreeMap::new();
         stats.insert(pickle.id.clone(), ModelStats { ok: 7, failed: 2, refused: 0, unavailable: 0, ..ModelStats::default() });
         let p = rank_prompt(&[(pickle, meta_for(pickle, &z))], &stats);
-        assert!(p.contains("\"zen/big-pickle\""));
-        assert!(p.contains("\"context_tokens\": 200000"));
+        assert!(p.contains("\"zen/gpt-6.1-sol\""));
+        assert!(p.contains("\"context_tokens\": 1050000"));
         assert!(p.contains("\"turns_done\": 7"));
         assert!(p.contains("Claude Opus is frontier"));
     }

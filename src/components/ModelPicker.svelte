@@ -57,7 +57,7 @@
     return { model: model || undefined, effort: (effort || undefined) as Effort | undefined };
   }
 
-  export function overrides(extra: { free: boolean }): SlashItem[] {
+  export function overrides(): SlashItem[] {
     const models = enabled();
     const picked = models.find((m) => m.id === model);
     const items: SlashItem[] = [
@@ -66,13 +66,12 @@
       ...["light", "mid", "strong", "frontier"].map((l) => ({ name: l, hint: `a ${l}-level model`, override: true })),
       { name: "go", hint: "skip the clarifying questions", override: true },
     ];
-    if (extra.free) items.push({ name: "free", hint: "free models only", override: true });
     return items;
   }
 </script>
 
 <Select quiet ariaLabel="Model" title="Model" value={model}
-  options={[{ value: "", label: "Auto model" }, ...(groups ?? []).flatMap((g) => g.models.map((m) => ({ value: m.id, label: `${m.alias} · ${m.level}${m.free ? " · free" : ""}`, group: g.label })))]}
+  options={[{ value: "", label: "Auto model" }, ...(groups ?? []).flatMap((g) => g.models.map((m) => ({ value: m.id, label: `${m.alias} · ${m.level}`, group: g.label })))]}
   onchange={(v) => { model = v; save("model", model); renderEffort(); }} />
 <Select quiet ariaLabel="Effort" title="Effort" value={effort}
   options={[{ value: "", label: "Auto effort" }, ...(groups ? efforts : []).map((e) => ({ value: e, label: e }))]}

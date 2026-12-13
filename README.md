@@ -17,11 +17,11 @@ On top of these it adds a router, multi-account failover, an approval bridge and
 
 ## What it does
 
-- **Router.** An AI judge (any model: Claude, Codex, Zen or another API one; DeepSeek on Zen by default) scores each prompt on six axes. From
+- **Router.** An AI judge (any paid model: Claude, Codex, Zen or another API one; Haiku or GPT Luna by default, by your first sign-in) scores each prompt on six axes. From
   those scores it picks a **capability level** (light, mid, strong, frontier) and an **effort**
   (low … max), and the two are chosen independently. The judge's instructions live in
   `~/.routee/router/judge.md` (an unedited copy of an older default is upgraded automatically). While the
-  chosen judge can't run, Claude's Haiku, then Codex, then a free Zen model stands in. If the
+  chosen judge can't run, Claude's Haiku, then Codex stands in. routee uses no free models. If the
   judge is off, slow or returns bad JSON, the prompt gets strong level and medium effort; prompts under
   40 characters aren't judged and get mid level and medium effort.
   - The judge is told to be frugal, and routee holds it to its own scores: xhigh and max need deep
@@ -32,9 +32,11 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     effort that answered it, and leans towards keeping the chat on the model it already uses: a
     switch makes the new model re-read the whole conversation.
 - **Model catalog.** Claude, Codex, Zen and API models compete on equal terms. Any enabled model
-  that reaches the needed level can take a prompt. With "prefer free" on, free models with no token cap
-  win whenever one is good enough. A free model running just under its level gets one notch more effort,
-  up to high.
+  that reaches the needed level can take a prompt, the lowest level that suffices first. A mode preset
+  (Balanced, Save limits: effort capped at high, Best quality: never below strong) and floor rules
+  per folder or per chat (Models, and the composer row) narrow the pick. Zen's paid models join
+  switched off. Every API turn is costed from per-million-token prices (Zen's come from its list; type
+  other providers' prices into the catalog) and counts against the spend caps.
 - **Levels rank themselves.**
   - Claude's tiers are fixed whatever the version: Opus is frontier, Sonnet strong, Haiku mid. The same
     goes for API ids such as `anthropic/claude-sonnet-6-1`.
@@ -42,9 +44,9 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     shows the benchmark and score on each ranked entry. An OpenAI model without a cataloged score
     uses the light fallback and is marked unbenchmarked. `codex/default` is a frontier routing
     alias used before Codex provides concrete model IDs.
-  - Free Zen models change often. Every 24 hours (or on "rank now"), routee reads Zen's
-    public model list, adds new free chat models, and turns off ones that have left it. If the judge
-    model itself disappears, the best remaining free model takes over.
+  - Zen's models change often. Every 24 hours (or on "rank now"), routee reads Zen's
+    public model list, adds new paid chat models (switched off until you turn them on), and turns off ones
+    that have left it. If the judge model itself disappears, the judge goes back to automatic.
   - The judge model ranks the other automatic entries. It sees each model's published details (release
     date, context size, reasoning, description) and how the model has done in routee: turns finished,
     failed and refused.
@@ -52,10 +54,9 @@ On top of these it adds a router, multi-account failover, an approval bridge and
     "estimate". Earlier rankings are kept.
   - Pick a level yourself to pin it, and ranking leaves it alone. "pinned ↺" hands it back.
 - **Overrides.** Put tokens before a prompt:
-  - a model alias: `/opus`, `/deepseek`, `/pickle`
+  - a model alias: `/opus`, `/kimi`
   - a level: `/light` … `/frontier`
   - an effort: `/low` … `/max`
-  - `/free` to use free models only
   - `/go` to skip the clarify step
 - **routee's own agent loop.** Models on an API provider run in routee itself, not inside another CLI:
   - Tools named like Claude Code's: Read, Write, Edit, Bash, Grep, Glob, LS and TodoWrite, plus the

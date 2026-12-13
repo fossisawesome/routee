@@ -43,5 +43,5 @@ export interface PickerHandle {
   /** What to send with a prompt: the picked model and effort, if any. */
   value(): { model?: string; effort?: Effort };
   /** "/" menu entries for routing overrides: the models, the levels and efforts on offer. */
-  overrides(extra: { free: boolean }): SlashItem[];
+  overrides(): SlashItem[];
 }

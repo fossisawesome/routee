@@ -62,15 +62,15 @@ const BUILTIN: Theme[] = [
 ];
 
 function model(id: string, alias: string, provider: string, level: ModelEntry["level"], extra: Partial<ModelEntry> = {}): ModelEntry {
-  return { id, alias, provider, level, free: false, enabled: true, pinned: false, level_by: "judge", level_note: "", unlisted: false, efforts: [], ...extra };
+  return { id, alias, provider, level, enabled: true, pinned: false, level_by: "judge", level_note: "", unlisted: false, efforts: [], ...extra };
 }
 
 const DEMO_CATALOG: ModelEntry[] = [
   model("opus", "opus", "claude", "frontier", { level_by: "family" }),
   model("sonnet", "sonnet", "claude", "strong", { level_by: "family" }),
   model("haiku", "haiku", "claude", "mid", { level_by: "family" }),
-  model("zen/deepseek-free", "deepseek", "zen", "strong", { free: true, level_note: "strong on code benchmarks" }),
-  model("zen/qwen-free", "qwen", "zen", "mid", { free: true }),
+  model("zen/deepseek-pro", "deepseek", "zen", "strong", { level_note: "strong on code benchmarks" }),
+  model("zen/qwen", "qwen", "zen", "mid", {}),
   model("codex/gpt-5-codex", "codex", "codex", "frontier", { level_by: "codex" }),
   model("anthropic/claude-opus-5-5", "opus-api", "anthropic", "frontier", { level_by: "family" }),
 ];
@@ -85,7 +85,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     failover: { auto_switch: true, switch_early_pct: 90, carry_context: true, model_fallback: true, order: "priority", cooldown_minutes: 30, retry_limit_attempts: 3, wait_for_reset: false },
     router: {
       enabled: true, judge_enabled: true, judge_model: "", judge_timeout_ms: 8000, skip_short_chars: 24,
-      prefer_free: true, learn_from_overrides: true, ask_when_unclear: true, two_phase: false, mid_turn_escalation: false, mode: "balanced", project_policies: [], decompose: false, artificial_analysis_key: "", unclear_threshold: 0.7,
+      learn_from_overrides: true, ask_when_unclear: true, two_phase: false, mid_turn_escalation: false, mode: "balanced", project_policies: [], decompose: false, artificial_analysis_key: "", unclear_threshold: 0.7,
       catalog, rank_every_hours: 24, catalog_rev: 3,
     },
     mcp_servers: [
@@ -158,7 +158,7 @@ function session(id: string, title: string, cwd: string, updated: number, entrie
 
 function decision(over: Partial<import("../api").Decision> = {}): import("../api").Decision {
   return {
-    level: "strong", effort: "high", model: "sonnet", alias: "sonnet", provider: "claude", free: false,
+    level: "strong", effort: "high", model: "sonnet", alias: "sonnet", provider: "claude",
     axes: { scope: 0.4, reasoning: 0.7, ambiguity: 0.2, risk: 0.3, context: 0.5, verify: 0.6 },
     why: "a focused bug hunt across two files", source: "judge", elapsed_ms: 1400, judge_error: null,
     questions: [], fallbacks: ["opus"], ...over,
@@ -182,8 +182,8 @@ function comment(id: string, artboard: string, text: string, extra: Partial<impo
   return { id, artboard, x: 120, y: 80, text, author: "you", resolved: false, reply: "", created: now() - 600, ...extra };
 }
 
-function route(minsAgo: number, level: RouteLog["level"], effort: RouteLog["effort"], alias: string, free: boolean, prompt: string): RouteLog {
-  return { ts: Date.now() - minsAgo * 60_000, level, effort, alias, free, prompt };
+function route(minsAgo: number, level: RouteLog["level"], effort: RouteLog["effort"], alias: string, prompt: string): RouteLog {
+  return { ts: Date.now() - minsAgo * 60_000, level, effort, alias, prompt };
 }
 
 const JUDGE_PROMPT = "You route prompts for routee. Score six axes from 0 to 1: scope, reasoning, ambiguity, risk, context, verify.\nReply with JSON only: {\"axes\": {...}, \"level\": \"...\", \"effort\": \"...\", \"why\": \"...\", \"questions\": []}";
@@ -258,10 +258,10 @@ function demo(): Fixture {
       },
     },
     routes: [
-      route(5, "strong", "high", "sonnet", false, "why does the checkout test flake on CI"),
-      route(40, "mid", "low", "deepseek", true, "rename the cart helper"),
-      route(90, "frontier", "xhigh", "opus", false, "design the order sync"),
-      route(120, "light", "low", "qwen", true, "fix the typo in the README"),
+      route(5, "strong", "high", "sonnet", "why does the checkout test flake on CI"),
+      route(40, "mid", "low", "deepseek", "rename the cart helper"),
+      route(90, "frontier", "xhigh", "opus", "design the order sync"),
+      route(120, "light", "low", "qwen", "fix the typo in the README"),
     ],
     judgePrompt: JUDGE_PROMPT,
   };
@@ -283,17 +283,17 @@ function worst(): Fixture {
   const t = now();
   const longPrompt = "Aleksandra's checkout-flake investigation: why does tests/checkout.rs::retries_after_timeout fail only on the windows-2025 runner, and only when the payment mock at https://example.com/workspaces/acme/projects/q3-launch/docs/9f8e7d6c5b4a?tab=comments&filter=unresolved is slow?\n\nAlso check whether the retry budget (3) is enough.";
   const catalog: ModelEntry[] = [
-    model("openrouter/qwen/qwen3-coder-480b-a35b-instruct:free", "qwen3-coder-480b-a35b-instruct", "openrouter", "strong", { free: true, level_note: "Ranked strong: 480B MoE with 35B active, 256k context, tops SWE-bench Verified among open models as of the last sync; slower than deepseek on long diffs." }),
-    model("zen/kimi-k2.5-free", "kimi", "zen", "mid", { free: true, unlisted: true, enabled: false }),
+    model("openrouter/qwen/qwen3-coder-480b-a35b-instruct", "qwen3-coder-480b-a35b-instruct", "openrouter", "strong", { level_note: "Ranked strong: 480B MoE with 35B active, 256k context, tops SWE-bench Verified among open models as of the last sync; slower than deepseek on long diffs." }),
+    model("zen/kimi-k2.5", "kimi", "zen", "mid", { unlisted: true, enabled: false }),
     model("northwind-azure-openai-eastus2-prod/gpt-5-codex-2026-10-01", "gpt5codex-azure-eastus2", "northwind-azure-openai-eastus2-prod", "frontier", { pinned: true, level_by: "you" }),
     model("opus", "opus", "claude", "frontier", { level_by: "family" }),
     model("j", "j", "claude", "light", { level_by: "" }),
     model("openrouter/anthropic/claude-opus-5-5-20261101-thinking-extended", "o", "openrouter", "frontier", { level_by: "metadata" }),
-    model("zen/deepseek-v3.2-exp-reasoner-free", "deepseek-v3.2-exp-reasoner", "zen", "strong", { free: true }),
+    model("zen/deepseek-v3.2-exp-reasoner", "deepseek-v3.2-exp-reasoner", "zen", "strong", {}),
     model("codex/gpt-5-codex", "codex", "codex", "frontier", { level_by: "codex" }),
   ];
   const cfg = baseConfig(catalog);
-  cfg.router.judge_model = "zen/qwen3-coder-480b-a35b-instruct-free-preview";
+  cfg.router.judge_model = "zen/qwen3-coder-480b-a35b-instruct-preview";
   cfg.theme = "wisteria";
   cfg.default_cwd = LONG_CWD;
   cfg.codex.accounts = [
@@ -325,7 +325,7 @@ function worst(): Fixture {
   const entries: Entry[] = [
     { kind: "user", text: longPrompt, ts: t - 400 },
     { kind: "route", decision: decision({
-      alias: "qwen3-coder-480b-a35b-instruct", free: true, provider: "openrouter", level: "frontier", effort: "max",
+      alias: "qwen3-coder-480b-a35b-instruct", provider: "openrouter", level: "frontier", effort: "max",
       why: "cross-file timing bug with a flaky external dependency, Windows-only, and the user asks for a judgement call on the retry budget, so it needs both breadth and depth",
       elapsed_ms: 8000, judge_error: "timed out after 8000 ms; used strong · medium", fallbacks: ["opus", "openrouter/anthropic/claude-opus-5-5-20261101-thinking-extended", "codex/gpt-5-codex"],
     }), account: "Aleksandra Wiśniewska-Kowalczyk (personal)" },
@@ -340,7 +340,7 @@ function worst(): Fixture {
       new_string: Array.from({ length: 30 }, (_, i) => `    let backoff_${i} = jittered(BASE_BACKOFF_MS, ${i}, &mut rng);`).join("\n"),
     }, subagent: false },
     { kind: "tool_result", tool_use_id: "w3", content: "ok", is_error: false },
-    { kind: "subagent", model: "zen/deepseek-v3.2-exp-reasoner-free", prompt: "Read every test in packages/checkout-service-v2/tests and list the ones that use a fixed sleep instead of waiting on a signal, with file:line", output: "tests/checkout.rs:41\ntests/checkout.rs:88\ntests/cart.rs:12\ntests/refunds.rs:301", ok: false, elapsed_ms: 412_000 },
+    { kind: "subagent", model: "zen/deepseek-v3.2-exp-reasoner", prompt: "Read every test in packages/checkout-service-v2/tests and list the ones that use a fixed sleep instead of waiting on a signal, with file:line", output: "tests/checkout.rs:41\ntests/checkout.rs:88\ntests/cart.rs:12\ntests/refunds.rs:301", ok: false, elapsed_ms: 412_000 },
     { kind: "notice", level: "warn", text: "Aleksandra Wiśniewska-Kowalczyk (personal) hit its 5-hour limit. Switching to Jo; the session continues there with a summary. Resets in 4h 59m." },
     { kind: "clarify", prompt: "fix it", questions: [
       "Which runner: windows-2025, windows-2025-arm64, or both?",
@@ -435,10 +435,10 @@ function worst(): Fixture {
       },
     },
     routes: [
-      route(0, "frontier", "max", "qwen3-coder-480b-a35b-instruct", true, longPrompt.replace(/\s+/g, " ").slice(0, 120)),
-      route(1, "light", "low", "j", false, "x"),
-      route(2, "strong", "xhigh", "gpt5codex-azure-eastus2", false, "packages/checkout-service-v2/src/payments/mock/payment_mock_with_retry_budget_and_backoff.rs"),
-      ...Array.from({ length: 297 }, (_, i) => route(3 + i, (["light", "mid", "strong", "frontier"] as const)[i % 4], (["low", "medium", "high", "xhigh", "max"] as const)[i % 5], "sonnet", false, "routine prompt")),
+      route(0, "frontier", "max", "qwen3-coder-480b-a35b-instruct", longPrompt.replace(/\s+/g, " ").slice(0, 120)),
+      route(1, "light", "low", "j", "x"),
+      route(2, "strong", "xhigh", "gpt5codex-azure-eastus2", "packages/checkout-service-v2/src/payments/mock/payment_mock_with_retry_budget_and_backoff.rs"),
+      ...Array.from({ length: 297 }, (_, i) => route(3 + i, (["light", "mid", "strong", "frontier"] as const)[i % 4], (["low", "medium", "high", "xhigh", "max"] as const)[i % 5], "sonnet", "routine prompt")),
     ],
     judgePrompt: JUDGE_PROMPT,
   };
@@ -496,7 +496,7 @@ function one(): Fixture {
   d.phone = phone({ devices: [{ id: "d1", name: "Pixel 9", paired_at: t - DAY, last_seen: t - 60, connected: false, unlocked: false }] });
   d.ifaces = [d.ifaces[0]];
   d.design.canvas = { artboards: [board("one", "one", 0, 600, 400)], comments: [comment("c1", "one", "one comment")] };
-  d.routes = [route(1, "mid", "medium", "sonnet", false, "one")];
+  d.routes = [route(1, "mid", "medium", "sonnet", "one")];
   return d;
 }
 
@@ -507,7 +507,7 @@ function huge(): Fixture {
   const t = now();
   const levels = ["light", "mid", "strong", "frontier"] as const;
   d.config.router.catalog = Array.from({ length: 400 }, (_, i) =>
-    model(`openrouter/vendor-${i % 37}/model-${i}-instruct`, `m${i}`, "openrouter", levels[i % 4], { free: i % 3 === 0 }));
+    model(`openrouter/vendor-${i % 37}/model-${i}-instruct`, `m${i}`, "openrouter", levels[i % 4], {}));
   d.config.mcp_servers = Array.from({ length: 60 }, (_, i) => mcp(`server-${i}`, "npx", ["-y", `@example/mcp-server-${i}`]));
   d.accounts = Array.from({ length: 40 }, (_, i) => account(`a${i}`, `account-${i + 1}`, "max 5x", { active: i === 0, pct: (i * 7) % 101, window_tokens: i * 12_345, week_tokens: i * 123_456 }));
   const big: Entry[] = [];
@@ -528,7 +528,7 @@ function huge(): Fixture {
     artboards: Array.from({ length: 60 }, (_, i) => board(`b${i}`, `board ${i + 1}`, (i % 10) * 1540, 1440, 900)).map((b, i) => ({ ...b, y: Math.floor(i / 10) * 1000 })),
     comments: Array.from({ length: 300 }, (_, i) => comment(`c${i + 1}`, `b${i % 60}`, `comment ${i + 1}`)),
   };
-  d.routes = Array.from({ length: 300 }, (_, i) => route(i, levels[i % 4], (["low", "medium", "high", "xhigh", "max"] as const)[i % 5], "sonnet", false, `prompt ${i}`));
+  d.routes = Array.from({ length: 300 }, (_, i) => route(i, levels[i % 4], (["low", "medium", "high", "xhigh", "max"] as const)[i % 5], "sonnet", `prompt ${i}`));
   return d;
 }
 

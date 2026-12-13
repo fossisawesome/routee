@@ -38,7 +38,7 @@
   </div>
 {:else if e.kind === "route"}
   <div class="msg-route" title={tip}>
-    <span>{e.decision.alias}</span><span>{e.decision.effort}</span>{#if e.decision.free}<span>free</span>{/if}{#if e.account}<span>{e.account}</span>{/if}
+    <span>{e.decision.alias}</span><span>{e.decision.effort}</span>{#if e.account}<span>{e.account}</span>{/if}
   </div>
 {:else if e.kind === "assistant"}
   <div class="msg-ai md" dir="auto">{@html renderMarkdown(e.text)}</div>
