@@ -24,30 +24,24 @@ fn paths(t: &str) -> usize {
         .count()
 }
 
-/// The guess, with a short reason for the route line.
+/// The guess, with a short reason. Score: a build verb (add, fix, make, …) is one step up, a
+/// wide word two, an error or code paste one, several file paths one, a long prompt one; a score
+/// of 0 is light, 1 mid, 2 or more strong. Effort: care words mean high, light means low, else medium.
 pub fn guess(prompt: &str) -> (Level, Effort, String) {
     let t = prompt.to_lowercase();
     let words = t.split_whitespace().count();
-    let (mut score, mut effort) = (1i32, Effort::Medium);
+    let mut score = 0i32;
     let mut why: Vec<&str> = vec![];
-    if has(&t, EXPLAIN) && !has(&t, &["and fix", "and add", "and change"]) {
-        score -= 1;
-        effort = Effort::Low;
-        why.push("a question");
-    } else if has(&t, MECHANICAL) {
-        score -= 1;
-        effort = Effort::Low;
-        why.push("a mechanical edit");
-    } else if has(&t, BUILD) {
+    if has(&t, BUILD) && !has(&t, EXPLAIN) && !has(&t, MECHANICAL) {
+        score += 1;
         why.push("a change");
     }
     if has(&t, WIDE) {
-        score += 1;
+        score += 2;
         why.push("wide");
     }
     if t.contains("```") || t.contains("traceback") || t.contains("stack trace") || t.contains("panicked at") || t.contains("error:") {
         score += 1;
-        effort = effort.max(Effort::Medium);
         why.push("has code or an error");
     }
     if paths(&t) >= 3 {
@@ -58,17 +52,19 @@ pub fn guess(prompt: &str) -> (Level, Effort, String) {
         score += 1;
         why.push("long");
     }
-    if has(&t, CAREFUL) {
-        effort = Effort::High;
-        why.push("needs care");
-    }
     let level = match score {
         i32::MIN..=0 => Level::Light,
         1 => Level::Mid,
-        2 => Level::Strong,
         _ => Level::Strong,
     };
-    // A light, mechanical ask still gets mid when it is not clearly a question or a small edit.
+    let effort = if has(&t, CAREFUL) {
+        why.push("needs care");
+        Effort::High
+    } else if level == Level::Light {
+        Effort::Low
+    } else {
+        Effort::Medium
+    };
     (level, effort, format!("local guess: {}", if why.is_empty() { "no cues".to_string() } else { why.join(", ") }))
 }
 
@@ -97,8 +93,15 @@ mod tests {
     }
 
     #[test]
-    fn many_file_paths_count_as_wide() {
-        assert!(guess("update src/a.rs, src/b.rs and src/c.rs to take the new type").0 >= Level::Strong);
+    fn many_file_paths_raise_a_light_ask_to_mid() {
+        assert_eq!(guess("rename Order").0, Level::Light);
+        assert_eq!(guess("update src/a.rs, src/b.rs and src/c.rs to take the new type").0, Level::Mid);
+    }
+
+    #[test]
+    fn a_build_verb_is_a_change_but_a_question_about_it_is_not() {
+        assert_eq!(guess("add a button to the toolbar").0, Level::Mid);
+        assert_eq!(guess("what does the build step add to the output?").0, Level::Light);
     }
 
     #[test]
@@ -108,8 +111,9 @@ mod tests {
     }
 
     /// How the guess does on the golden set, as a floor so a change to the cues can't quietly
-    /// make it much worse. The live judge scores 37/49 on the same set; the fixed strong/medium default it
-    /// replaces scores 9/49 on level.
+    /// make it much worse. The live judge scores 41/49 on level (37 on both); the fixed strong/medium
+    /// default it replaces scores 9/49. The cues were tuned on this same set, so the floor is not a
+    /// held-out figure.
     #[test]
     fn the_guess_stays_near_the_golden_set_bands() {
         #[derive(serde::Deserialize)]
@@ -137,5 +141,5 @@ mod tests {
         assert!(level_ok * 100 >= cases.len() * FLOOR_LEVEL_PCT, "level in band {level_ok}/{}", cases.len());
     }
 
-    const FLOOR_LEVEL_PCT: usize = 40;
+    const FLOOR_LEVEL_PCT: usize = 60;
 }
