@@ -47,6 +47,29 @@ export interface Decision {
   trace?: Trace;
 }
 
+export interface StatRow {
+  key: string;
+  decisions: number;
+  judged: number;
+  judge_errors: number;
+  avg_judge_ms: number;
+  level_changed: number;
+  raised: number;
+  lowered: number;
+  sticky: number;
+  with_outcome: number;
+  done: number;
+  tool_calls: number;
+  tool_errors: number;
+  corrected: number;
+}
+
+export interface RouterStats {
+  by_judge: StatRow[];
+  by_prompt: StatRow[];
+  by_model: StatRow[];
+}
+
 export interface Trace {
   /** What the judge asked for, level effort. */
   judged: string | null;
@@ -489,6 +512,7 @@ export const api = {
   answerQuestion: (requestId: string, replies: Draft[] | null) => invoke<void>("answer_question", { requestId, replies }),
 
   routePreview: (prompt: string, mode: Mode) => invoke<Decision>("route_preview", { prompt, mode }),
+  routerStats: () => invoke<RouterStats>("router_stats"),
   getJudgePrompt: () => invoke<string>("get_judge_prompt"),
   savePastedImage: (bytes: Uint8Array, ext: string) => invoke<string>("save_pasted_image", bytes, { headers: { ext } }),
   readImageFile: async (path: string) => new Uint8Array(await invoke<ArrayBuffer>("read_image_file", { path })),

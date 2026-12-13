@@ -23,6 +23,7 @@
   import Toggle from "../components/Toggle.svelte";
   import { toast } from "../toasts.svelte";
   import { duration } from "../format";
+  import { statCells } from "../judge-stats";
   import { rebuild } from "../rebuild";
   import { routes } from "../routes";
   import { store } from "../state.svelte";
@@ -58,6 +59,8 @@
   const aliasOf = (id: string) => store.config.router.catalog.find((m) => m.id === id)?.alias ?? id;
 
   let judgePrompt = $state("");
+  let stats = $state<import("../api").RouterStats | null>(null);
+  api.routerStats().then((s) => (stats = s)).catch(() => {});
   api.getJudgePrompt().then((t) => (judgePrompt = t));
   const savePrompt = () => api.saveJudgePrompt(judgePrompt).then(() => toast("Judge prompt saved", "ok"));
   const resetPrompt = () => api.saveJudgePrompt("").then(() => api.getJudgePrompt()).then((t) => { judgePrompt = t; toast("Reset to default", "ok"); });
@@ -153,6 +156,19 @@
   <div class="part">
     {#key rev}<Catalog models={() => ocModels} {showAll} onshowall={() => { showAll = true; refresh(); }} {refresh} />{/key}
   </div>
+  {#if stats && stats.by_judge.length}
+    <Card title="Judge results">
+      <div class="dim t-small">From the route log: how each judge and judge prompt version has done. Changed: the routed level differs from the judge's. Corrected: the next prompt pushed back.</div>
+      {#each [{ title: "Judge model", rows: stats.by_judge }, { title: "Prompt version", rows: stats.by_prompt }] as { title, rows }}
+        <table class="t-small">
+          <thead><tr><th>{title}</th><th>Prompts</th><th>Failed</th><th>Speed</th><th>Changed</th><th>Corrected</th><th>Tool errors</th></tr></thead>
+          <tbody>
+            {#each rows as r}{@const c = statCells(r)}<tr><td class="mono">{c.key}</td><td>{c.decisions}</td><td>{c.failed}</td><td>{c.ms}</td><td>{c.changed}</td><td>{c.corrected}</td><td>{c.toolErrors}</td></tr>{/each}
+          </tbody>
+        </table>
+      {/each}
+    </Card>
+  {/if}
   <Card title="Judge prompt">
     <div class="dim t-small">~/.routee/router/judge.md · the judge scores six axes and replies with JSON: axes, level, effort, why, questions.</div>
     <textarea id="judge-prompt" class="field mono" rows="14" spellcheck="false" aria-label="Judge system prompt" bind:value={judgePrompt}></textarea>

@@ -29,6 +29,7 @@ mod ranking;
 mod router;
 mod redact;
 mod router_log;
+mod router_stats;
 mod seal;
 mod skills;
 mod store;
@@ -326,6 +327,11 @@ mod pasted_tests {
         assert_eq!(pasted_ext("../../x.exe"), "png");
         assert_eq!(pasted_ext(""), "png");
     }
+}
+
+#[tauri::command]
+fn router_stats() -> router_stats::Stats {
+    router_stats::load()
 }
 
 #[tauri::command]
@@ -1147,6 +1153,7 @@ pub fn run() {
             pending_questions,
             answer_question,
             route_preview,
+            router_stats,
             get_judge_prompt,
             save_judge_prompt,
             save_pasted_image,
