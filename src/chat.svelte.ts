@@ -2,7 +2,7 @@
 import { pickFolder } from "./pick";
 import { confirm } from "./confirm";
 import { flushSync, mount, unmount } from "svelte";
-import { api, type Entry, type Session, type SessionSummary, type Task, type UiEvent } from "./api";
+import { api, type Entry, type RouteRule, type Session, type SessionSummary, type Task, type UiEvent } from "./api";
 import { type Artifact, type Block, fileArtifact, versionsOf } from "./artifacts";
 import { SideChat } from "./side-chat.svelte";
 import { markSeen } from "./chat-status";
@@ -49,7 +49,7 @@ type OnList = (list: SessionSummary[], current: string | null) => void;
 
 /** The header as last drawn. It holds still while the chat's name is being typed. */
 interface Head {
-  session: { title: string; cwd: string } | null;
+  session: { id: string; title: string; cwd: string; route_rule: RouteRule | null } | null;
   trust: { by: string | null } | null;
   busy: boolean;
   stopping: boolean;
@@ -338,7 +338,7 @@ export class SessionView {
     const s = this.session;
     const t = this.trusted;
     this.head = {
-      session: s ? { title: s.title, cwd: s.cwd } : null,
+      session: s ? { id: s.id, title: s.title, cwd: s.cwd, route_rule: s.route_rule ?? null } : null,
       trust: s?.cwd && t?.cwd === s.cwd ? { by: t.by } : null,
       busy: this.busy,
       stopping: this.stopping,

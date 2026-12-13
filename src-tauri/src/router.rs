@@ -382,9 +382,6 @@ pub fn temper(level: Level, effort: Effort, axes: &Axes) -> (Level, Effort, bool
     (l, e, l != level || e != effort)
 }
 
-/// The mode presets (audit 4.11): one setting that sets the cost and effort posture.
-pub const MODES: [&str; 4] = ["balanced", "save_limits", "best_quality", "free_only"];
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModePolicy {
     pub prefer_free: bool,
@@ -403,14 +400,26 @@ pub fn mode_policy(mode: &str, prefer_free: bool) -> ModePolicy {
     }
 }
 
-/// A folder rule (audit 4.12): chats in `cwd` never route below `floor`, and optionally use free models only.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ProjectPolicy {
-    pub cwd: String,
+/// A routing rule (audit 4.11-4.12): a level floor and/or free models only. Set per folder or per chat.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct RouteRule {
     #[serde(default)]
     pub floor: Option<Level>,
     #[serde(default)]
     pub free_only: bool,
+}
+
+/// The stricter of two rules: the higher floor, and free-only if either says so.
+pub fn combine_rules(a: RouteRule, b: RouteRule) -> RouteRule {
+    RouteRule { floor: a.floor.max(b.floor), free_only: a.free_only || b.free_only }
+}
+
+/// A folder rule (audit 4.12): chats in `cwd` follow `rule`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectPolicy {
+    pub cwd: String,
+    #[serde(flatten)]
+    pub rule: RouteRule,
 }
 
 fn norm_cwd(p: &str) -> String {
@@ -2475,13 +2484,32 @@ mod mode_and_folder_tests {
     }
 
     #[test]
+    fn folder_and_chat_rules_combine_to_the_stricter_of_each() {
+        let folder = RouteRule { floor: Some(Level::Mid), free_only: false };
+        let chat = RouteRule { floor: Some(Level::Strong), free_only: true };
+        assert_eq!(combine_rules(folder, chat), RouteRule { floor: Some(Level::Strong), free_only: true });
+        assert_eq!(combine_rules(folder, RouteRule::default()), folder, "no chat rule leaves the folder rule");
+        assert_eq!(combine_rules(RouteRule::default(), RouteRule::default()), RouteRule::default());
+        let high_folder = RouteRule { floor: Some(Level::Frontier), free_only: false };
+        assert_eq!(combine_rules(high_folder, chat).floor, Some(Level::Frontier), "a higher folder floor is kept");
+    }
+
+    #[test]
+    fn folder_rule_keeps_its_flat_json_shape() {
+        let p: ProjectPolicy = serde_json::from_str(r#"{"cwd":"C:/x","floor":"strong","free_only":true}"#).unwrap();
+        assert_eq!(p.rule, RouteRule { floor: Some(Level::Strong), free_only: true });
+        let back = serde_json::to_value(&p).unwrap();
+        assert_eq!(back, serde_json::json!({"cwd":"C:/x","floor":"strong","free_only":true}));
+    }
+
+    #[test]
     fn folder_rules_match_regardless_of_slashes_case_and_trailing_separator() {
-        let rules = vec![ProjectPolicy { cwd: "C:\\Work\\Repo\\".into(), floor: Some(Level::Strong), free_only: false }];
+        let rules = vec![ProjectPolicy { cwd: "C:\\Work\\Repo\\".into(), rule: RouteRule { floor: Some(Level::Strong), free_only: false } }];
         assert!(project_policy(&rules, "c:/work/repo").is_some());
         assert!(project_policy(&rules, "C:/Work/Repo/").is_some());
         assert!(project_policy(&rules, "C:/Work/Other").is_none());
         assert!(project_policy(&rules, "").is_none(), "no folder, no rule");
-        assert!(project_policy(&[ProjectPolicy { cwd: "  ".into(), floor: None, free_only: true }], "").is_none());
+        assert!(project_policy(&[ProjectPolicy { cwd: "  ".into(), rule: RouteRule { floor: None, free_only: true } }], "").is_none());
     }
 
     #[test]

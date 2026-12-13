@@ -83,6 +83,9 @@ pub struct Session {
     /// Put away: listed apart, and not sent to the phone.
     #[serde(default)]
     pub archived: bool,
+    /// A routing rule for this chat only (audit 4.12); it stacks with the folder's rule.
+    #[serde(default)]
+    pub route_rule: Option<crate::router::RouteRule>,
 }
 
 /// The folder as it was before the prompt at `entry` (an index into `entries`).
@@ -181,6 +184,7 @@ impl Session {
             checkpoints: vec![],
             pinned: false,
             archived: false,
+            route_rule: None,
         }
     }
 

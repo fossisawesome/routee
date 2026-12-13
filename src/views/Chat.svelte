@@ -13,6 +13,7 @@
   import PreviewPane from "../components/PreviewPane.svelte";
   import FolderPicker from "../components/FolderPicker.svelte";
   import ModelPicker from "../components/ModelPicker.svelte";
+  import RouteRuleControl from "../components/RouteRuleControl.svelte";
   import UsageRing from "../components/UsageRing.svelte";
   import ReplyPop from "../components/ReplyPop.svelte";
   import QueueBar from "../components/QueueBar.svelte";
@@ -171,6 +172,7 @@
         </div>
       </span>
       <ModelPicker bind:this={view.picker} />
+      {#if view.head.session}{#key view.head.session.id}<RouteRuleControl sessionId={view.head.session.id} rule={view.head.session.route_rule} />{/key}{/if}
       <span class="spacer"></span>
       <UsageRing />
       <span class="dim t-small">{view.context}</span>

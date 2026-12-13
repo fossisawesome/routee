@@ -496,6 +496,19 @@ impl Engine {
     }
 
     /// Pins a chat to the top of the list, or puts it away. Archiving unpins.
+    /// Sets or clears a chat's own routing rule (audit 4.12). It applies from the next prompt.
+    pub fn set_session_route_rule(&self, id: &str, rule: Option<router::RouteRule>) -> anyhow::Result<()> {
+        self.session(id)?;
+        let rule = rule.filter(|r| *r != router::RouteRule::default());
+        {
+            let mut map = self.sessions.lock().unwrap();
+            let s = map.get_mut(id).ok_or_else(|| anyhow::anyhow!("no such chat"))?;
+            s.route_rule = rule;
+            store::save(s)?;
+        }
+        Ok(())
+    }
+
     pub fn mark_session(&self, id: &str, pinned: bool, archived: bool) -> anyhow::Result<()> {
         self.session(id)?;
         {
@@ -844,10 +857,13 @@ impl Engine {
         let conv_tokens = session.map(|s| router::conversation_tokens(&s.entries).max(s.context_tokens)).unwrap_or(0);
         // Mode preset (4.11) and folder rule (4.12) shape the pick; explicit /overrides still win.
         let mode_p = router::mode_policy(&cfg.router.mode, cfg.router.prefer_free);
-        let folder = session.and_then(|s| router::project_policy(&cfg.router.project_policies, &s.cwd).cloned());
+        let rule = router::combine_rules(
+            session.and_then(|s| router::project_policy(&cfg.router.project_policies, &s.cwd)).map(|p| p.rule).unwrap_or_default(),
+            session.and_then(|s| s.route_rule).unwrap_or_default(),
+        );
         let opts = ChooseOpts {
             prefer_free: mode_p.prefer_free,
-            free_only: ov.free_only || mode_p.free_only || folder.as_ref().is_some_and(|f| f.free_only),
+            free_only: ov.free_only || mode_p.free_only || rule.free_only,
             needs_vision: router::notes_have_images(attached_notes),
             needs_tokens: router::needed_tokens(conv_tokens, prompt.chars().count(), 0),
             cooling: self.cooldowns.lock().unwrap().active(now()),
@@ -934,7 +950,7 @@ impl Engine {
             effort,
             why,
             max_effort: mode_p.max_effort,
-            floor: folder.as_ref().and_then(|f| f.floor),
+            floor: rule.floor,
             axes: &axes,
             judged: source == Source::Judge,
             confidence,

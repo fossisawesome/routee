@@ -142,6 +142,11 @@ fn delete_session(e: Eng, id: String) -> Res<()> {
 }
 
 #[tauri::command]
+fn set_session_route_rule(e: Eng, id: String, rule: Option<router::RouteRule>) -> Res<()> {
+    e.set_session_route_rule(&id, rule).map_err(err)
+}
+
+#[tauri::command]
 fn rename_session(e: Eng, id: String, title: String) -> Res<()> {
     e.rename_session(&id, &title).map_err(err)
 }
@@ -1123,6 +1128,7 @@ pub fn run() {
             list_dir,
             delete_session,
             rename_session,
+            set_session_route_rule,
             mark_session,
             search_chats,
             is_busy,

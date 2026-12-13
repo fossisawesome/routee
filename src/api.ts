@@ -18,6 +18,8 @@ export type Level = "light" | "mid" | "strong" | "frontier";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 /** A folder rule (4.12): a floor level and/or free models only, for chats in that folder. */
 export type ProjectPolicy = { cwd: string; floor: Level | null; free_only: boolean };
+/** A routing rule for one chat (audit 4.12): stacks with the folder rule; the stricter applies. */
+export type RouteRule = { floor: Level | null; free_only: boolean };
 export type Mode = "manual" | "accept-edits" | "plan" | "auto";
 
 export interface Axes {
@@ -151,6 +153,8 @@ export interface Session {
   context_tokens: number;
   /** Snapshots of the folder taken before each prompt, for rewinding. `entry` indexes `entries`. */
   checkpoints?: { entry: number; commit: string; ts: number }[];
+  /** This chat's own routing rule (audit 4.12), or null. */
+  route_rule?: RouteRule | null;
 }
 
 export interface SessionSummary {
@@ -459,6 +463,7 @@ export const api = {
   configWarning: () => invoke<string | null>("config_warning"),
   openLink: (url: string) => invoke<void>("open_link", { url }),
   renameSession: (id: string, title: string) => invoke<void>("rename_session", { id, title }),
+  setSessionRouteRule: (id: string, rule: RouteRule | null) => invoke<void>("set_session_route_rule", { id, rule }),
   /** Back to before the prompt at `entry`. `ts` is that prompt's time, null when undoing a rewind. */
   rewindSession: (id: string, entry: number, ts: number | null, conversation: boolean, code: boolean) =>
     invoke<void>("rewind_session", { id, entry, ts, conversation, code }),
