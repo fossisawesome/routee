@@ -190,8 +190,10 @@ pub fn mode_rule(mode: &str) -> &'static str {
 const PLAN_RULE: &str = "[routee] Plan mode: read and search, but change nothing. End with a concrete, numbered plan.\n\n";
 
 /// `codex exec` arguments. Every option goes before `resume`, and the prompt is read from stdin.
-pub fn exec_args(cwd: &str, model: Option<&str>, effort: Option<&str>, sandbox: &str, resume: Option<&str>) -> Vec<String> {
+/// `config` is extra `-c key=value` pairs (see `exec_escalation_config`).
+pub fn exec_args(cwd: &str, model: Option<&str>, effort: Option<&str>, sandbox: &str, resume: Option<&str>, config: &[String]) -> Vec<String> {
     let mut a: Vec<String> = vec!["exec".into(), "--json".into(), "--skip-git-repo-check".into(), "--sandbox".into(), sandbox.into()];
+    a.extend(config.iter().cloned());
     if !cwd.is_empty() {
         a.extend(["-C".into(), cwd.into()]);
     }
@@ -497,13 +499,24 @@ pub fn routee_server_config(exe: &str, port: u16, token: &str, session: &str, wa
         tools.push(',');
         tools.push_str(crate::mcp_server::ESCALATE_TOOL);
     }
+    server_config(exe, port, token, session, &tools, timeout)
+}
+
+/// What `codex exec` gets when mid-turn escalation is on: routee's server with the escalation tool
+/// only. `exec` can't ask for approval, but it can call this tool, so a stuck model can still hand
+/// off.
+pub fn exec_escalation_config(exe: &str, port: u16, token: &str, session: &str) -> Vec<String> {
+    server_config(exe, port, token, session, crate::mcp_server::ESCALATE_TOOL, 0)
+}
+
+fn server_config(exe: &str, port: u16, token: &str, session: &str, tools: &str, timeout: u64) -> Vec<String> {
     let env = format!(
         "{{ROUTEE_BRIDGE_PORT = {}, ROUTEE_BRIDGE_TOKEN = {}, ROUTEE_SESSION = {}, {} = {}}}",
         toml_str(&port.to_string()),
         toml_str(token),
         toml_str(session),
         crate::mcp_server::ENV_ONLY,
-        toml_str(&tools),
+        toml_str(tools),
     );
     let pre = format!("mcp_servers.{}", crate::mcp_server::SERVER_NAME);
     [
@@ -1029,8 +1042,22 @@ mod tests {
     }
 
     #[test]
+    fn exec_escalation_config_offers_only_the_escalation_tool() {
+        let cfg = exec_escalation_config("routee", 4711, "token", "s1");
+        let joined = cfg.join(" ");
+        assert!(joined.contains(r#"ROUTEE_MCP_ONLY = "escalate_to_stronger_model""#), "{joined}");
+        assert!(!joined.contains("ask_user_question") && !joined.contains("claude_task"));
+        assert!(cfg.iter().step_by(2).all(|x| x == "-c"), "every pair is a -c override");
+        // Before `resume`, so codex exec reads them.
+        let a = exec_args("C:\\proj", None, None, "workspace-write", Some("abc"), &cfg);
+        let at = |s: &str| a.iter().position(|x| x == s).unwrap();
+        assert!(a.iter().any(|x| x.starts_with("mcp_servers.routee.command=")));
+        assert!(a.iter().rposition(|x| x.starts_with("mcp_servers.routee.")).unwrap() < at("resume"));
+    }
+
+    #[test]
     fn exec_args_put_options_before_resume_and_read_stdin() {
-        let a = exec_args("C:\\proj", None, Some("high"), "read-only", Some("abc"));
+        let a = exec_args("C:\\proj", None, Some("high"), "read-only", Some("abc"), &[]);
         let at = |s: &str| a.iter().position(|x| x == s).unwrap();
         assert_eq!(a[0], "exec");
         assert!(at("--json") < at("resume") && at("--sandbox") < at("resume") && at("-C") < at("resume"));

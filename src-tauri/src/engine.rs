@@ -152,7 +152,8 @@ struct Queued {
 }
 
 pub struct Engine {
-    app: AppHandle,
+    /// None only in tests, where there is no window to emit to.
+    app: Option<AppHandle>,
     cfg: RwLock<Config>,
     state: Mutex<RuntimeState>,
     /// Pauses judging after repeated judge failures (see `router::JudgeBreaker`).
@@ -292,9 +293,13 @@ fn clean_title(reply: &str) -> Option<String> {
 impl Engine {
     pub fn new(app: AppHandle) -> Arc<Engine> {
         store::purge_side_chats();
+        Self::build(Some(app), config::load())
+    }
+
+    fn build(app: Option<AppHandle>, cfg: Config) -> Arc<Engine> {
         Arc::new(Engine {
             app,
-            cfg: RwLock::new(config::load()),
+            cfg: RwLock::new(cfg),
             state: Mutex::new(store::load_state()),
             judge_breaker: Mutex::new(router::JudgeBreaker::default()),
             judge_cache: Mutex::new(router::JudgeCache::default()),
@@ -319,15 +324,16 @@ impl Engine {
             let _ = tap.send(ev.clone());
         }
         // Not run here: it takes locks that a caller of `emit` may be holding.
+        let Some(app) = self.app.clone() else { return };
         if matches!(ev, UiEvent::Permission { .. } | UiEvent::Question { .. } | UiEvent::Busy { busy: false, .. }) {
-            let (app, ev) = (self.app.clone(), ev.clone());
+            let (app, ev) = (app.clone(), ev.clone());
             tauri::async_runtime::spawn(async move {
                 if let Some(e) = app.try_state::<Arc<Engine>>() {
                     crate::alerts::on_event(&e, &app, &ev);
                 }
             });
         }
-        let _ = self.app.emit(EVENT, ev);
+        let _ = app.emit(EVENT, ev);
     }
 
     /// A chat's name and how its last turn ended. None for a side chat.
@@ -349,7 +355,9 @@ impl Engine {
             if let Some(tap) = &tap {
                 let _ = tap.send(ev.clone());
             }
-            let _ = app.emit(EVENT, ev);
+            if let Some(app) = &app {
+                let _ = app.emit(EVENT, ev);
+            }
         }
     }
 
@@ -1936,7 +1944,7 @@ impl Engine {
                 Runner::Codex => {
                     let bin = proc_util::resolve_program(&cfg.codex.path).ok_or_else(|| anyhow::anyhow!("Codex CLI not found"))?;
                     let acct = self.pick_codex(cfg, None).ok_or_else(|| anyhow::anyhow!("no Codex account is usable"))?;
-                    let args = codex::exec_args(&cwd, codex::model_arg(&entry.id), Some("low"), "read-only", None);
+                    let args = codex::exec_args(&cwd, codex::model_arg(&entry.id), Some("low"), "read-only", None, &[]);
                     let mut cmd = proc_util::command(&bin);
                     cmd.args(&args).current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
                     if let Some(h) = &acct.home {
@@ -2750,6 +2758,14 @@ impl Engine {
         let sandbox = codex::sandbox_for(mode);
         let mut effort = Some(d.effort.as_str());
         let mut fresh = switched_from.is_some();
+        // exec can't ask for approval, but it can still call the escalation tool.
+        let escalation_config = if self.escalation_enabled_for_run(session_id) {
+            std::env::current_exe()
+                .map(|exe| codex::exec_escalation_config(&exe.to_string_lossy(), *self.bridge_port.lock().unwrap(), &self.bridge_token, session_id))
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
         if mode == "manual" {
             self.notice(session_id, "dim", "codex exec can't ask for approval, so manual mode runs it read-only");
         }
@@ -2759,7 +2775,7 @@ impl Engine {
             let resume = if fresh { None } else { session.codex_thread.clone().filter(|_| own) };
             let text = self.codex_text(session_id, prompt, codex::mode_rule(mode), resume.is_some(), switched_from)?;
 
-            let args = codex::exec_args(&session.cwd, codex::model_arg(&d.model), effort, sandbox, resume.as_deref());
+            let args = codex::exec_args(&session.cwd, codex::model_arg(&d.model), effort, sandbox, resume.as_deref(), &escalation_config);
             let mut cmd = proc_util::command(&bin);
             cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
             if let Some(h) = &acct.home {
@@ -2789,6 +2805,7 @@ impl Engine {
             let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
             let (mut started, mut failure, mut usage) = (false, None::<String>, (0u64, 0u64));
             let mut commands: HashSet<String> = HashSet::new();
+            let mut escalation = None;
             while let Ok(Some(l)) = lines.next_line().await {
                 for ev in codex::parse_line(&l) {
                     match ev {
@@ -2833,6 +2850,13 @@ impl Engine {
                         _ => {}
                     }
                 }
+                // The model called the escalation tool: stop this run and hand over, like the
+                // app-server path does.
+                if let Some(reason) = self.take_escalation(session_id) {
+                    escalation = Some(reason);
+                    let _ = child.start_kill();
+                    break;
+                }
             }
             let status = child.wait().await?;
             let stderr = err_task.await.unwrap_or_default();
@@ -2840,6 +2864,9 @@ impl Engine {
             if usage != (0, 0) {
                 self.with_state(|s| s.codex_accounts.entry(acct.id.clone()).or_default().record(usage.0 + usage.1, 0.0));
                 self.emit(UiEvent::Accounts);
+            }
+            if let Some(reason) = escalation {
+                return Ok(CodexRun::Escalate(reason));
             }
             if cancelled.load(Ordering::SeqCst) {
                 return Ok(CodexRun::Done);
@@ -3601,7 +3628,7 @@ impl Engine {
     /// Whether anyone could answer a question now: a routee window is open, or a phone is paired
     /// (a phone that is away gets it when it reconnects).
     fn user_reachable(&self) -> bool {
-        !self.app.webview_windows().is_empty() || self.app.try_state::<Arc<crate::phone::Phone>>().is_some_and(|p| p.can_ask())
+        self.app.as_ref().is_some_and(|app| !app.webview_windows().is_empty() || app.try_state::<Arc<crate::phone::Phone>>().is_some_and(|p| p.can_ask()))
     }
 
     /// Asks the user an agent's questions and waits for the answer, the timeout, or the turn
@@ -4052,5 +4079,289 @@ mod scratch_tests {
         assert_eq!(a.len(), "2026-12-07-a1b2c3".len(), "{a}");
         assert!(a[..10].parse::<jiff::civil::Date>().is_ok(), "{a}");
         assert!(a[11..].chars().all(|c| c.is_ascii_hexdigit()), "{a}");
+    }
+}
+
+/// Engine-level tests: real turns through the router and routee's own agent loop, against a
+/// loopback API that speaks the OpenAI chat-completions stream. No window, no CLIs, no network.
+#[cfg(test)]
+mod flow_tests {
+    use super::*;
+    use crate::config::ApiProvider;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// The one data folder every flow test uses, so none of them touches the real ~/.routee.
+    fn use_temp_home() {
+        static HOME: std::sync::Once = std::sync::Once::new();
+        HOME.call_once(|| {
+            let dir = std::env::temp_dir().join(format!("routee-flow-tests-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::env::set_var("ROUTEE_HOME", dir);
+        });
+    }
+
+    /// A reply the mock API streams back for one request.
+    enum Reply {
+        Text(&'static str),
+        TextWithUsage(&'static str, u64, u64),
+        ToolCall(&'static str, &'static str),
+    }
+
+    struct Mock {
+        base: String,
+        /// Every request body, in arrival order.
+        seen: Arc<std::sync::Mutex<Vec<Value>>>,
+    }
+
+    impl Mock {
+        fn models(&self) -> Vec<String> {
+            self.seen.lock().unwrap().iter().map(|b| b["model"].as_str().unwrap_or("").to_string()).collect()
+        }
+
+        /// The full text of the nth request, to check what a model was told.
+        fn body(&self, n: usize) -> String {
+            self.seen.lock().unwrap()[n].to_string()
+        }
+    }
+
+    const JUDGE_LIGHT: &str = r#"{"axes":{"scope":0.1,"reasoning":0.1,"ambiguity":0.0,"risk":0.0,"context":0.1,"verify":0.1},"level":"light","effort":"low","why":"small"}"#;
+    const JUDGE_MID: &str = r#"{"axes":{"scope":0.3,"reasoning":0.3,"ambiguity":0.0,"risk":0.1,"context":0.2,"verify":0.2},"level":"mid","effort":"medium","why":"ordinary"}"#;
+
+    async fn mock(respond: impl Fn(&Value, usize) -> Reply + Send + Sync + 'static) -> Mock {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+        let (log, respond) = (seen.clone(), Arc::new(respond));
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let (log, respond) = (log.clone(), respond.clone());
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    let (head_end, len) = loop {
+                        let n = sock.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..i]).to_ascii_lowercase();
+                            let len = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                            break (i + 4, len);
+                        }
+                    };
+                    while buf.len() < head_end + len {
+                        let n = sock.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let body: Value = serde_json::from_slice(&buf[head_end..head_end + len]).unwrap_or(Value::Null);
+                    let nth = {
+                        let mut l = log.lock().unwrap();
+                        l.push(body.clone());
+                        l.len() - 1
+                    };
+                    let events: Vec<Value> = match respond(&body, nth) {
+                        Reply::Text(t) => vec![json!({"choices":[{"delta":{"content":t},"finish_reason":"stop"}]}), json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}})],
+                        Reply::TextWithUsage(t, i, o) => vec![json!({"choices":[{"delta":{"content":t},"finish_reason":"stop"}]}), json!({"choices":[],"usage":{"prompt_tokens":i,"completion_tokens":o}})],
+                        Reply::ToolCall(name, args) => vec![
+                            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":name,"arguments":args}}]},"finish_reason":"tool_calls"}]}),
+                            json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}),
+                        ],
+                    };
+                    let mut out = String::new();
+                    for e in events {
+                        out.push_str(&format!("data: {e}\n\n"));
+                    }
+                    out.push_str("data: [DONE]\n\n");
+                    let head = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", out.len());
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(out.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        Mock { base, seen }
+    }
+
+    fn zen(id: &str, level: crate::router::Level, price: Option<(f64, f64)>) -> ModelEntry {
+        ModelEntry { id: format!("zen/{id}"), alias: id.into(), provider: "zen".into(), level, price_in: price.map(|p| p.0), price_out: price.map(|p| p.1), ..Default::default() }
+    }
+
+    /// An engine with only routee's own agent loop on, pointed at the mock, and a trusted folder.
+    fn setup(base: &str, catalog: Vec<ModelEntry>, tune: impl FnOnce(&mut Config)) -> (Arc<Engine>, String) {
+        use_temp_home();
+        let mut cfg = Config::default();
+        cfg.accounts.clear();
+        cfg.codex.enabled = false;
+        cfg.providers = vec![ApiProvider { id: "zen".into(), name: "Zen".into(), base_url: format!("{base}/v1"), api_key: Some("k".into()), ..Default::default() }];
+        cfg.router.catalog = catalog;
+        cfg.router.skip_short_chars = 0;
+        cfg.router.judge_model = "zen/judge".into();
+        let dir = std::env::temp_dir().join(format!("routee-flow-proj-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        crate::trust::trust(&mut cfg, &cwd).unwrap();
+        tune(&mut cfg);
+        (Engine::build(None, cfg), cwd)
+    }
+
+    async fn run(e: &Arc<Engine>, session: &str, prompt: &str) {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        // What `submit` registers for a running turn: the handle escalation and the plan check use.
+        let cwd = e.session(session).unwrap().cwd;
+        let trusted = e.is_trusted(&cwd);
+        e.running.lock().unwrap().insert(
+            session.to_string(),
+            RunHandle { pid: None, cancelled: cancelled.clone(), mode: "accept-edits".into(), trusted, escalation_target: None, escalation_reason: None },
+        );
+        e.clone().turn(session, prompt, "", "accept-edits", 0, &[], true, &SendOpts::default(), &cancelled).await.unwrap();
+    }
+
+    fn judge_says(json: &'static str) -> impl Fn(&Value, usize) -> Reply + Send + Sync + 'static {
+        move |body, _| if body["model"] == "judge" { Reply::Text(json) } else { Reply::Text("done") }
+    }
+
+    fn turn_costs(e: &Engine, session: &str) -> Vec<f64> {
+        e.session(session).unwrap().entries.iter().filter_map(|x| if let Entry::TurnDone { cost_usd, .. } = x { Some(*cost_usd) } else { None }).collect()
+    }
+
+    use crate::router::Level;
+
+    #[tokio::test]
+    async fn two_phase_routing_plans_with_the_strong_model_then_edits_with_the_routed_one() {
+        let api = mock(|body, _| match body["model"].as_str() {
+            Some("judge") => Reply::Text(JUDGE_MID),
+            Some("planner") => Reply::Text("PLAN: step one, then step two"),
+            _ => Reply::Text("edited"),
+        })
+        .await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, None), zen("planner", Level::Strong, None)], |c| c.router.two_phase = true);
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "rename the helper").await;
+        assert_eq!(api.models(), vec!["judge", "planner", "editor"], "judge, then the strong planner, then the routed editor");
+        assert!(api.body(1).contains("read-only mode"), "the planner is told to plan, not edit");
+        assert!(api.body(2).contains("PLAN: step one, then step two"), "the editor gets the plan");
+        assert!(api.body(2).contains("rename the helper"), "and the original request");
+    }
+
+    #[tokio::test]
+    async fn two_phase_routing_off_runs_one_model() {
+        let api = mock(judge_says(JUDGE_MID)).await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, None), zen("planner", Level::Strong, None)], |_| {});
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "rename the helper").await;
+        assert_eq!(api.models(), vec!["judge", "editor"]);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_asks_to_escalate_hands_the_work_to_the_next_tier() {
+        let api = mock(|body, n| match body["model"].as_str() {
+            Some("judge") => Reply::Text(JUDGE_MID),
+            Some("editor") if n < 3 => Reply::ToolCall("escalate_to_stronger_model", r#"{"reason":"the parser rewrite is beyond me"}"#),
+            _ => Reply::Text("finished"),
+        })
+        .await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, None), zen("boss", Level::Strong, None)], |c| c.router.mid_turn_escalation = true);
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "rewrite the parser").await;
+        assert_eq!(api.models(), vec!["judge", "editor", "boss"]);
+        assert!(api.body(2).contains("requested a stronger model"), "the stronger model is told why");
+        assert!(api.body(2).contains("rewrite the parser"), "and gets the original request");
+        assert!(api.body(1).contains("escalate_to_stronger_model"), "the editor was offered the tool");
+    }
+
+    #[tokio::test]
+    async fn escalation_is_not_offered_when_the_setting_is_off() {
+        let api = mock(judge_says(JUDGE_MID)).await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, None), zen("boss", Level::Strong, None)], |_| {});
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "rewrite the parser").await;
+        assert!(!api.body(1).contains("escalate_to_stronger_model"));
+    }
+
+    #[tokio::test]
+    async fn an_api_turn_is_costed_and_counts_toward_todays_spend() {
+        let api = mock(|body, _| if body["model"] == "judge" { Reply::Text(JUDGE_MID) } else { Reply::TextWithUsage("done", 500_000, 100_000) }).await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, Some((2.0, 10.0)))], |_| {});
+        let s = e.new_session(cwd).unwrap();
+        let before = e.state().spent_today();
+        run(&e, &s.id, "do a thing").await;
+        let costs = turn_costs(&e, &s.id);
+        assert_eq!(costs.len(), 1);
+        assert!((costs[0] - 2.0).abs() < 1e-9, "0.5M in at $2 plus 0.1M out at $10 is $2, got {}", costs[0]);
+        assert!((e.state().spent_today() - before - 2.0).abs() < 1e-9, "the daily total grew by the turn's cost");
+    }
+
+    #[tokio::test]
+    async fn a_model_with_no_price_is_not_costed() {
+        let api = mock(|body, _| if body["model"] == "judge" { Reply::Text(JUDGE_MID) } else { Reply::TextWithUsage("done", 500_000, 100_000) }).await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, None)], |_| {});
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "do a thing").await;
+        assert_eq!(turn_costs(&e, &s.id), vec![0.0]);
+    }
+
+    #[tokio::test]
+    async fn a_turn_stops_at_the_per_turn_cap() {
+        // The model keeps calling a tool, which would loop. Each call reads 10 tokens at $200000 per
+        // million, so one call costs $2.00, over the $1.00 cap: the loop ends after it.
+        let api = mock(|body, _| match body["model"].as_str() {
+            Some("judge") => Reply::Text(JUDGE_MID),
+            _ => Reply::ToolCall("Bash", r#"{"command":"echo hi"}"#),
+        })
+        .await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, Some((200_000.0, 0.0)))], |c| c.safety.max_turn_usd = 1.0);
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "loop forever").await;
+        let editor_calls = api.models().iter().filter(|m| *m == "editor").count();
+        assert_eq!(editor_calls, 1, "one call crosses the cap, so no second step");
+        let notes: Vec<String> = e.session(&s.id).unwrap().entries.iter().filter_map(|x| if let Entry::Notice { text, .. } = x { Some(text.clone()) } else { None }).collect();
+        assert!(notes.iter().any(|n| n.contains("reached its $1.00 cap")), "{notes:?}");
+    }
+
+    #[tokio::test]
+    async fn a_chat_rule_a_folder_rule_and_a_mode_each_raise_the_pick() {
+        let cat = || vec![zen("light", Level::Light, None), zen("mid", Level::Mid, None), zen("strong", Level::Strong, None)];
+        let picks = |api: &Mock| api.models().into_iter().filter(|m| m != "judge").collect::<Vec<_>>();
+
+        // No rule: the judge says light, so the light model answers.
+        let api = mock(judge_says(JUDGE_LIGHT)).await;
+        let (e, cwd) = setup(&api.base, cat(), |_| {});
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "fix the typo").await;
+        assert_eq!(picks(&api), vec!["light"]);
+
+        // A rule on this chat: never below mid.
+        let api = mock(judge_says(JUDGE_LIGHT)).await;
+        let (e, cwd) = setup(&api.base, cat(), |_| {});
+        let s = e.new_session(cwd).unwrap();
+        e.set_session_route_rule(&s.id, Some(crate::router::RouteRule { floor: Some(Level::Mid) })).unwrap();
+        run(&e, &s.id, "fix the typo").await;
+        assert_eq!(picks(&api), vec!["mid"]);
+        assert_eq!(e.session(&s.id).unwrap().route_rule, Some(crate::router::RouteRule { floor: Some(Level::Mid) }), "the rule is on the saved chat");
+        e.set_session_route_rule(&s.id, Some(crate::router::RouteRule::default())).unwrap();
+        assert_eq!(e.session(&s.id).unwrap().route_rule, None, "an empty rule clears it");
+
+        // A rule on the folder, and a stricter one on the chat: the stricter wins.
+        let api = mock(judge_says(JUDGE_LIGHT)).await;
+        let (e, cwd) = setup(&api.base, cat(), |_| {});
+        let folder = cwd.clone();
+        e.update_cfg(|c| c.router.project_policies.push(crate::router::ProjectPolicy { cwd: folder, rule: crate::router::RouteRule { floor: Some(Level::Mid) } })).unwrap();
+        let s = e.new_session(cwd).unwrap();
+        e.set_session_route_rule(&s.id, Some(crate::router::RouteRule { floor: Some(Level::Strong) })).unwrap();
+        run(&e, &s.id, "fix the typo").await;
+        assert_eq!(picks(&api), vec!["strong"]);
+
+        // The best-quality mode never goes below strong.
+        let api = mock(judge_says(JUDGE_LIGHT)).await;
+        let (e, cwd) = setup(&api.base, cat(), |c| c.router.mode = "best_quality".into());
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "fix the typo").await;
+        assert_eq!(picks(&api), vec!["strong"]);
     }
 }
