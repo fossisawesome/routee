@@ -145,6 +145,7 @@
         <Toggle label="AI judge ranks prompts" get={(x) => x.router.judge_enabled} set={(x, v) => (x.router.judge_enabled = v)} hint="Strong · medium when off or failing" />
         <Toggle label="Ask for more context when a prompt is vague" get={(x) => x.router.ask_when_unclear} set={(x, v) => (x.router.ask_when_unclear = v)} />
         <Toggle label="Plan with a strong model, edit with the routed model" get={(x) => x.router.two_phase} set={(x, v) => (x.router.two_phase = v)} hint="For judged light or mid tasks: a strong model plans in read-only mode, then the routed model makes the changes. Extra model call." />
+        <Toggle label="Second opinion for expensive routes" get={(x) => x.router.second_judge} set={(x, v) => (x.router.second_judge = v)} hint="Ask another available judge for strong, frontier or API work. The higher level wins. Adds a model call." />
         <Toggle label="Allow mid-turn escalation" get={(x) => x.router.mid_turn_escalation} set={(x, v) => (x.router.mid_turn_escalation = v)} hint="The running model can request one stronger model when it gets stuck. Work so far is handed off. Extra model call." />
         <Toggle label="Split numbered steps into separate turns" get={(x) => x.router.decompose} set={(x, v) => (x.router.decompose = v)} hint="Each step of a numbered request is routed on its own" />
         <Toggle label="Learn from overrides" get={(x) => x.router.learn_from_overrides} set={(x, v) => (x.router.learn_from_overrides = v)} hint="Your /picks become judge examples" />
@@ -184,7 +185,7 @@
   {#if stats && stats.by_judge.length}
     <Card title="Judge results">
       <div class="dim t-small">From the route log: how each judge and judge prompt version has done. Changed: the routed level differs from the judge's. Corrected: the next prompt pushed back.</div>
-      {#each [{ title: "Judge model", rows: stats.by_judge }, { title: "Prompt version", rows: stats.by_prompt }] as { title, rows }}
+      {#each [{ title: "Judge model", rows: stats.by_judge }, { title: "Task type", rows: stats.by_task ?? [] }, { title: "Prompt version", rows: stats.by_prompt }] as { title, rows }}
         <table class="t-small">
           <thead><tr><th>{title}</th><th>Prompts</th><th>Failed</th><th>Speed</th><th>Changed</th><th>Corrected</th><th>Tool errors</th></tr></thead>
           <tbody>

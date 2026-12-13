@@ -107,10 +107,12 @@ pub struct Stats {
     pub by_prompt: Vec<Row>,
     /// By the model the turn was routed to.
     pub by_model: Vec<Row>,
+    pub by_task: Vec<Row>,
 }
 
 pub fn stats(rows: &[Joined]) -> Stats {
     let (mut judge, mut prompt, mut model): (BTreeMap<String, Acc>, BTreeMap<String, Acc>, BTreeMap<String, Acc>) = Default::default();
+    let mut task = BTreeMap::new();
     for j in rows {
         let d = &j.decision;
         let jm = d.get("judge_model").and_then(|v| v.as_str()).unwrap_or("none").to_string();
@@ -119,8 +121,9 @@ pub fn stats(rows: &[Joined]) -> Stats {
         add(judge.entry(jm).or_default(), j);
         add(prompt.entry(if pv.is_empty() { "unknown".into() } else { pv }).or_default(), j);
         add(model.entry(m).or_default(), j);
+        add(task.entry(d.get("task").and_then(|t| t.as_str()).unwrap_or("unclassified").to_string()).or_default(), j);
     }
-    Stats { by_judge: finish(judge), by_prompt: finish(prompt), by_model: finish(model) }
+    Stats { by_judge: finish(judge), by_prompt: finish(prompt), by_model: finish(model), by_task: finish(task) }
 }
 
 /// Reads the live log and its rotated files, oldest first, and computes the figures.

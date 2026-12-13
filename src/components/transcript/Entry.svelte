@@ -42,6 +42,7 @@
   </div>
 {:else if e.kind === "assistant"}
   <div class="msg-ai md" dir="auto">{@html renderMarkdown(e.text)}</div>
+  {#if view.isLatestResult(e)}<Button kind="plain" onclick={() => view.sendFrom("/stronger").catch((err) => toast(String(err), "err"))}>Retry with a stronger model</Button>{/if}
   {#each blocks as b}<ArtifactCard name={b.name} kind={b.kind} open={() => view.openBlock(b)} />{/each}
 {:else if e.kind === "tool_result"}
   <Collapsible text={e.content} />
@@ -64,6 +65,9 @@
     <div class="bold">A few questions first</div>
     <div class="dim">Answer these in your next message for the best result.</div>
     <ul>{#each e.questions as q}<li dir="auto">{q}</li>{/each}</ul>
+    {#if view.isLatestResult(e) && e.questions.some(q => q.includes("(default: "))}
+      <Button onclick={() => view.sendFrom("/go " + e.prompt + "\n\nSuggested defaults (no permission granted):\n" + e.questions.filter(q => q.includes("(default: ")).join("\n")).catch((err) => toast(String(err), "err"))}>Use defaults</Button>
+    {/if}
   </div>
 {:else if e.kind === "file"}
   <div class="file-card">

@@ -331,6 +331,7 @@ impl Default for FailoverPolicy {
 pub struct RouterConfig {
     pub enabled: bool,
     pub judge_enabled: bool,
+    pub second_judge: bool,
     /// Model id (`provider/model`) of the judge that ranks prompts. Empty: automatic, see
     /// `router::auto_judge` (Haiku or GPT Luna, by the first sign-in). Free models are never used.
     pub judge_model: String,
@@ -420,6 +421,7 @@ impl Default for RouterConfig {
         Self {
             enabled: true,
             judge_enabled: true,
+            second_judge: false,
             judge_model: String::new(),
             judge_timeout_ms: 8000,
             skip_short_chars: 40,

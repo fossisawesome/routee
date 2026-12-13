@@ -454,6 +454,24 @@ fn anthropic_body(req: &Request<'_>, q: &Quirks) -> Value {
                 .collect(),
         );
     }
+    if req.json && !q.no_effort && req.system.contains(crate::router::JUDGE_CORE) {
+        let mut scores = serde_json::Map::new();
+        let names = ["scope", "reasoning", "ambiguity", "risk", "context", "verify"];
+        for name in names { scores.insert(name.into(), json!({"type":"number"})); }
+        body["output_config"] = json!({"format":{"type":"json_schema","schema":{
+            "type":"object","additionalProperties":false,
+            "required":["axes","task","confidence","why","questions"],
+            "properties":{
+                "axes":{"type":"object","properties":scores,"required":names,"additionalProperties":false},
+                "task":{"type":"string"},"confidence":{"type":"number"},"why":{"type":"string"},
+                "questions":{"type":"array","items":{"type":"object","additionalProperties":false,
+                    "required":["kind","question","default"],"properties":{
+                        "kind":{"type":"string","enum":["blocking","optional"]},
+                        "question":{"type":"string"},"default":{"type":"string"}
+                    }}}
+            }
+        }}});
+    }
     if budget > 0 {
         body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
     }

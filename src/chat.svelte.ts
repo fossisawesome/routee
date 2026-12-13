@@ -761,6 +761,16 @@ export class SessionView {
   }
 
   /** Sends a prompt from another view (design tab) into the current session. */
+  isLatestResult(entry: Entry) {
+    if (this.head.busy || !this.head.session) return false;
+    const rows = this.session?.entries ?? [];
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.kind === "assistant" || row.kind === "user" || row.kind === "clarify") return row === entry;
+    }
+    return false;
+  }
+
   async sendFrom(prompt: string, mode = store.mode) {
     if (!this.session) {
       toast("Open a chat first", "err");

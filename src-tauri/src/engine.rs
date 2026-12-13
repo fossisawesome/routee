@@ -845,7 +845,7 @@ impl Engine {
         if ov.model.is_none() {
             ov.model = pin.and_then(|p| catalog.iter().find(|m| m.id == p)).map(|m| m.id.clone());
         }
-        let full_prompt = match &brief {
+        let mut full_prompt = match &brief {
             Some((head, _, tail)) => format!("{head}{prompt}{tail}"),
             None => prompt.clone(),
         };
@@ -885,9 +885,27 @@ impl Engine {
         let mut why: String;
         let (mut judge_error, mut judged_by) = (None, None);
 
+        let mut task = None;
         let mut benchmarks = None;
+        let retry = raw_prompt.trim() == "/stronger";
+        if retry {
+            let entries = before.unwrap_or_default();
+            let current = entries.iter().rev().find_map(|e| match e {
+                Entry::Route { decision, .. } => catalog.iter().find(|m| m.id == decision.model),
+                _ => None,
+            });
+            let target = current.and_then(|m| router::escalation_target(m, catalog, &ctx, &opts))
+                .filter(|m| router::fits_request(m, &opts));
+            ov.model = target.map(|m| m.id);
+            ov.effort = Some(Effort::High);
+            if let Some(Entry::User { text, .. }) = entries.iter().rev().find(|e| matches!(e, Entry::User {text,..} if text.trim() != "/stronger")) {
+                full_prompt = format!("Review the previous answer and current work. Correct mistakes and finish the original request without repeating completed actions.\n\n{text}");
+            }
+        }
         let fully_overridden = ov.model.is_some() && (ov.effort.is_some() || effort_pin.is_some());
-        if !cfg.router.enabled {
+        if retry {
+            why = "retry with a stronger model".into();
+        } else if !cfg.router.enabled {
             why = "router off".into();
         } else if fully_overridden {
             why = "not judged".into();
@@ -919,6 +937,19 @@ impl Engine {
             let entries: &[crate::store::Entry] = session.map(|s| s.entries.as_slice()).unwrap_or(&[]);
             match stage {
                 router::JudgeStage::Cached(j, by) | router::JudgeStage::Answered(j, by) => {
+                    let mut j = j;
+                    if cfg.router.second_judge && !ov.any_choice() && effort_pin.is_none()
+                        && (j.level >= Level::Strong || router::candidates(catalog, j.level, &ctx, &opts)
+                            .first().is_some_and(|m| m.level == Level::Frontier || matches!(self.runner(&cfg, m), Runner::Api(..)))) {
+                        let other = [router::AUTO_JUDGE_CLAUDE, router::AUTO_JUDGE_CODEX].into_iter()
+                            .find(|m| *m != by && self.can_ask(&cfg, m));
+                        if let Some(other) = other {
+                            let second = self.ask_judge(other, &system, &user, timeout).await.ok()
+                                .and_then(|s| router::parse_judge(&s).ok());
+                            router::combine_opinions(&mut j, second, other);
+                        }
+                    }
+                    task = Some(j.task.clone());
                     confidence = j.confidence;
                     (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
                     judged_by = Some(by);
@@ -964,7 +995,12 @@ impl Engine {
             opts: &opts,
         });
         (level, effort, why) = (adjusted.level, adjusted.effort, adjusted.why);
-        let (sticky, trace) = (adjusted.sticky, adjusted.trace);
+        let high_risk = source == Source::Judge && axes.risk >= 0.75 && !ov.any_choice() && effort_pin.is_none();
+        let (sticky, trace) = (adjusted.sticky.filter(|_| !high_risk), adjusted.trace);
+        if high_risk {
+            level = level.max(Level::Strong);
+            why.push_str(" ? high risk");
+        }
         let mut trace = trace;
 
         // The effort picker: chosen, not learned from (a `/effort` in the prompt wins).
@@ -980,7 +1016,7 @@ impl Engine {
             if let Some(e) = ov.effort {
                 effort = e;
             }
-            if cfg.router.learn_from_overrides {
+            if cfg.router.learn_from_overrides && !retry {
                 // A model-only override says the work needs that model's level; an effort or level
                 // override teaches only what the user set.
                 let model_level = ov.model.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| m.level);
@@ -994,7 +1030,16 @@ impl Engine {
         if let Some(alias) = sticky.as_deref().and_then(|id| catalog.iter().find(|m| m.id == id)).map(|m| m.alias.clone()) {
             why = format!("{why} · {}", router::sticky_note(&alias));
         }
-        let forced = ov.model.as_deref().or(sticky.as_deref());
+        let proven = if high_risk {
+            let stats = self.state().model_stats;
+            router::candidates(catalog, level, &ctx, &opts).into_iter().find(|m| {
+                m.level >= level && router::fits_request(m, &opts) && stats.get(&m.id).is_some_and(|s| s.ok >= 3 && s.ok >= 4 * s.failed)
+            })
+        } else { None };
+        if high_risk {
+            why.push_str(if proven.is_some() { " ? proven model" } else { " ? no proven match available" });
+        }
+        let forced = ov.model.as_deref().or(sticky.as_deref()).or_else(|| proven.as_ref().map(|m| m.id.as_str()));
         // With no model that can run, the decision has no model: the turn says why and stops,
         // rather than inventing a Sonnet that would fail later with a misleading error.
         let mut d = router::decide(level, effort, axes, why.clone(), source, catalog, &ctx, &opts, forced)
@@ -1016,7 +1061,18 @@ impl Engine {
                 trace: router::Trace::default(),
             });
         trace.excluded = std::mem::take(&mut d.trace.excluded);
+        trace.effort_locked = effort_pin.is_some();
+        trace.task = task;
+        if let Some(tag) = &trace.task { d.why = format!("{tag} ? {}", d.why); }
         d.trace = trace;
+        if retry {
+            if let Some(m) = catalog.iter().find(|m| m.id == d.model) { d.level = m.level; }
+            if ov.model.is_none() {
+                d.model.clear();
+                d.judge_error = Some("No stronger model is available for this result".into());
+            }
+            d.fallbacks.clear();
+        }
         // Each model has its own effort levels: a pick it doesn't offer moves to the nearest one below.
         if let Some(m) = catalog.iter().find(|m| m.id == d.model) {
             let wanted = d.effort;
@@ -1028,7 +1084,7 @@ impl Engine {
         if !d.model.is_empty() {
             d.judge_error = judge_error;
         }
-        if forced.is_none() && pin.is_none() && effort_pin.is_none() && !ov.any_choice() {
+        if !high_risk && forced.is_none() && pin.is_none() && effort_pin.is_none() && !ov.any_choice() {
             if let Some(cache) = benchmarks.filter(|c| !crate::artificial_analysis::is_stale(Some(c), now())) {
                 router::prefer_value(&mut d, catalog, &ctx, &opts, &cache.rows);
             }
@@ -1061,7 +1117,7 @@ impl Engine {
             }
             // The prompt after a routed turn says how that turn went (see `router_log::is_correction`).
             if let Some(prev) = before.and_then(log::last_log_id) {
-                if let Some(row) = log::correction_row(&prev, &prompt) {
+                if let Some(row) = log::correction_row(&prev, if retry { "try again" } else { &prompt }) {
                     if let Ok(line) = serde_json::to_string(&row) {
                         let _ = log::append(&log::log_path(), &line);
                     }
@@ -1407,12 +1463,17 @@ impl Engine {
             && !go
             && snapshot.as_ref().is_none_or(|s| s.side_of.is_none())
             && !decision.questions.is_empty()
-            && decision.axes.ambiguity >= cfg.router.unclear_threshold
+            && decision.questions.iter().any(|q| q.starts_with("Blocking - ")
+                || (!q.starts_with("Optional - ") && decision.axes.ambiguity >= cfg.router.unclear_threshold))
         {
             self.push(session_id, Entry::Clarify { questions: decision.questions.clone(), prompt: raw_prompt.to_string() });
             return Ok(());
         }
 
+        if decision.questions.iter().any(|q| q.contains("(default: ")) && !prompt.contains("Suggested defaults (no permission granted)") {
+            prompt.push_str("\n\nUse these suggested defaults where compatible with my request. They grant no permissions.\n");
+            prompt.push_str(&decision.questions.iter().filter(|q| q.contains("(default: ")).cloned().collect::<Vec<_>>().join("\n"));
+        }
         if cfg.optimize.enabled && cfg.optimize.compress_prompts {
             let c = optimize::compress_prompt(&prompt);
             let (a, b) = (optimize::approx_tokens(&prompt), optimize::approx_tokens(&c));
@@ -1468,6 +1529,7 @@ impl Engine {
             if let Some(planner) = planner {
                 let before = self.session(session_id).map(|s| s.entries.len()).unwrap_or(0);
                 let mut plan_decision = decision.clone();
+                plan_decision.trace.effort_locked = true;
                 plan_decision.level = planner.level;
                 plan_decision.effort = Effort::High.clamp_to(&planner.effort_options());
                 plan_decision.model = planner.id.clone();
@@ -2140,12 +2202,16 @@ impl Engine {
         let mut billed_in = 0u64;
         let (price_in, price_out) = cfg.router.catalog.iter().find(|m| m.id == d.model).map(|m| (m.price_in, m.price_out)).unwrap_or((None, None));
         let steps = cfg.agent.max_steps.max(1);
+        let mut failures = 0;
+        let options = Self::model_entry(&cfg, &d.model).effort_options();
+        let effort_cap = router::mode_policy(&cfg.router.mode).max_effort;
+        let mut effort = d.effort;
 
         for step in 0..steps {
             if cancelled.load(Ordering::SeqCst) {
                 break;
             }
-            let req = llm::Request { provider: p, key: key.clone(), model, system: &system, messages: &log, tools: &tools, effort: d.effort, json: false };
+            let req = llm::Request { provider: p, key: key.clone(), model, system: &system, messages: &log, tools: &tools, effort, json: false };
             let sink = self.delta_sink(session_id);
             let mut on_text = move |t: &str| sink(t.to_string());
             let reply = match llm::complete(&req, &mut quirks, &mut on_text, cancelled).await {
@@ -2207,6 +2273,7 @@ impl Engine {
                 break;
             }
             let mut escalation = None;
+            let mut failed = false;
             for call in calls {
                 self.push(session_id, Entry::ToolUse { id: call.id.clone(), name: call.name.clone(), input: call.args.clone(), subagent: false });
                 let (content, is_error) = if cancelled.load(Ordering::SeqCst) {
@@ -2216,6 +2283,7 @@ impl Engine {
                 };
                 self.push(session_id, Entry::ToolResult { tool_use_id: call.id.clone(), content: clip(&content, 4000), is_error });
                 log.push(Msg::Tool { id: call.id, name: call.name, content, is_error });
+                failed |= is_error;
                 escalation = self.take_escalation(session_id);
                 if escalation.is_some() {
                     break;
@@ -2224,6 +2292,14 @@ impl Engine {
             self.edit(session_id, |s| s.agent_log = log.clone());
             if let Some(reason) = escalation {
                 return Ok(TurnEnd::Escalate(reason));
+            }
+            failures = if failed { failures + 1 } else { 0 };
+            if step + 1 < steps && d.source == Source::Judge && !quirks.no_effort && !d.trace.effort_locked {
+                let next = router::next_effort(d.effort, failures, &options, effort_cap);
+                if next != effort {
+                    effort = next;
+                    self.notice(session_id, "dim", format!("Tool feedback ? effort {}", effort.as_str()));
+                }
             }
             if step + 1 == steps {
                 self.notice(session_id, "warn", format!("stopped after {steps} steps · send \"continue\" to keep going"));
@@ -4224,6 +4300,27 @@ mod flow_tests {
 
     fn judge_says(json: &'static str) -> impl Fn(&Value, usize) -> Reply + Send + Sync + 'static {
         move |body, _| if body["model"] == "judge" { Reply::Text(json) } else { Reply::Text("done") }
+    }
+
+    #[tokio::test]
+    async fn optional_question_uses_default_even_for_ambiguous_request() {
+        let api = mock(judge_says(r#"{"task":"ui","axes":{"scope":0.3,"ambiguity":0.95},"questions":[{"kind":"optional","question":"Color?","default":"blue"}]}"#)).await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, None)], |c| c.router.ask_when_unclear = true);
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "style the link").await;
+        assert_eq!(api.models(), vec!["judge", "editor"]);
+        assert!(api.body(1).contains("default: blue"));
+    }
+
+    #[tokio::test]
+    async fn risky_task_uses_proven_model_and_retry_goes_higher() {
+        let api = mock(judge_says(r#"{"task":"edit","axes":{"risk":0.95,"scope":0.4}}"#)).await;
+        let (e, cwd) = setup(&api.base, vec![zen("new", Level::Strong, None), zen("proven", Level::Strong, None), zen("top", Level::Frontier, None)], |_| {});
+        e.record("zen/proven", |stats| stats.ok = 5);
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "update the migration").await;
+        run(&e, &s.id, "/stronger").await;
+        assert_eq!(api.models(), vec!["judge", "proven", "top"]);
     }
 
     fn turn_costs(e: &Engine, session: &str) -> Vec<f64> {

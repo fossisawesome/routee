@@ -71,6 +71,7 @@ export interface RouterStats {
   by_judge: StatRow[];
   by_prompt: StatRow[];
   by_model: StatRow[];
+  by_task: StatRow[];
 }
 
 export interface Trace {
@@ -250,6 +251,7 @@ export interface Config {
   router: {
     enabled: boolean;
     judge_enabled: boolean;
+    second_judge: boolean;
     judge_model: string;
     judge_timeout_ms: number;
     skip_short_chars: number;

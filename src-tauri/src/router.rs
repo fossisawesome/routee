@@ -281,6 +281,10 @@ pub struct Decision {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Trace {
     #[serde(skip)]
+    pub effort_locked: bool,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(skip)]
     pub fallback_effort: Option<Effort>,
     /// What the judge (or the fixed default) asked for, "level effort".
     pub judged: Option<String>,
@@ -733,7 +737,8 @@ pub fn decide(
 #[derive(Debug, Clone, Deserialize)]
 struct JudgeOut {
     #[serde(default)]
-    axes: Axes,
+    task: String,
+    axes: Option<Axes>,
     #[serde(default)]
     level: Option<String>,
     /// Older prompts used "model"; accepted as a level name.
@@ -744,13 +749,14 @@ struct JudgeOut {
     #[serde(default)]
     why: String,
     #[serde(default)]
-    questions: Vec<String>,
+    questions: Vec<serde_json::Value>,
     #[serde(default)]
     confidence: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Judged {
+    pub task: String,
     pub axes: Axes,
     pub level: Level,
     pub effort: Effort,
@@ -774,22 +780,101 @@ pub fn parse_judge(text: &str) -> Result<Judged, String> {
     Err(last_err)
 }
 
+fn question_label(v: &serde_json::Value) -> Option<String> {
+    let clean = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(180).collect::<String>();
+    if let Some(q) = v.as_str() { return (!q.trim().is_empty()).then(|| clean(q)); }
+    let q = clean(v.get("question")?.as_str()?);
+    if q.is_empty() { return None; }
+    let kind = if v["kind"] == "optional" { "Optional" } else { "Blocking" };
+    let default = clean(v["default"].as_str().unwrap_or(""));
+    Some(if default.is_empty() { format!("{kind} - {q}") } else { format!("{kind} - {q} (default: {default})") })
+}
+
+pub fn score_pick(a: Axes) -> (Level, Effort) {
+    let breadth = a.breadth();
+    let depth = a.depth();
+    let level = if breadth >= 0.78 { Level::Frontier }
+        else if breadth >= 0.45 || depth >= 0.5 || a.risk >= 0.75 { Level::Strong }
+        else if breadth >= 0.18 || depth >= 0.3 { Level::Mid } else { Level::Light };
+    let effort = if depth >= MAX_DEPTH { Effort::Max } else if depth >= XHIGH_DEPTH { Effort::Xhigh }
+        else if depth >= 0.48 { Effort::High } else if depth >= 0.22 { Effort::Medium } else { Effort::Low };
+    (level, effort)
+}
+
+pub fn combine_opinions(first: &mut Judged, second: Option<Judged>, model: &str) {
+    let Some(mut second) = second else {
+        first.why.push_str(" ? second judge unavailable");
+        return;
+    };
+    let risk = first.axes.risk.max(second.axes.risk);
+    let ambiguity = first.axes.ambiguity.max(second.axes.ambiguity);
+    let mut questions = first.questions.clone();
+    for q in second.questions.drain(..) {
+        if !questions.contains(&q) { questions.push(q); }
+    }
+    let levels = format!(" ? second opinion {model} ({} / {})", first.level.as_str(), second.level.as_str());
+    if second.level > first.level { *first = second; }
+    first.questions = questions;
+    first.axes.risk = risk;
+    first.axes.ambiguity = ambiguity;
+    first.why.push_str(&levels);
+}
+
+#[cfg(test)]
+mod scoring_tests {
+    use super::*;
+
+    #[test]
+    fn axes_only_and_second_opinion_keep_blocking_defaults() {
+        let mut j = parse_judge(r#"{"task":"debug","axes":{"scope":0.5,"context":0.5},"questions":[{"kind":"blocking","question":"Target?","default":"staging"}]}"#).unwrap();
+        assert_eq!(j.task, "debug");
+        assert_eq!(j.level, Level::Strong);
+        let other = parse_judge(r#"{"axes":{"scope":1,"context":1,"risk":0.9}}"#).unwrap();
+        combine_opinions(&mut j, Some(other), "haiku");
+        assert_eq!(j.level, Level::Frontier);
+        assert_eq!(j.questions, ["Blocking - Target? (default: staging)"]);
+    }
+
+    #[test]
+    fn tool_retries_respect_available_effort_and_mode_cap() {
+        use Effort::*;
+        let options = [Low, Medium, Xhigh];
+        assert_eq!(next_effort(Medium, 2, &options, None), Xhigh);
+        assert_eq!(next_effort(Medium, 2, &options, Some(High)), Medium);
+        assert_eq!(next_effort(Medium, 0, &options, None), Medium);
+    }
+}
+
+pub fn next_effort(base: Effort, failures: usize, options: &[Effort], cap: Option<Effort>) -> Effort {
+    if failures < 2 { return base; }
+    options.iter().copied().find(|e| *e > base && cap.is_none_or(|c| *e <= c)).unwrap_or(base)
+}
+
 fn judged_from(json: &str) -> Result<Judged, String> {
     let out: JudgeOut = serde_json::from_str(json).map_err(|e| format!("judge JSON invalid: {e}"))?;
     // A partial answer keeps what it has. A missing or unknown level or effort takes the fixed
     // default for that part alone (strong, medium).
     let level = out.level.or(out.model).and_then(|l| Level::parse(&l));
     let effort = Effort::parse(&out.effort);
+    let axes = out.axes.unwrap_or_default().clamped();
+    let (level, effort) = if level.is_none() && effort.is_none() && out.axes.is_some() {
+        let (l,e) = score_pick(axes);
+        (Some(l),Some(e))
+    } else { (level, effort) };
     if level.is_none() && effort.is_none() {
         return Err("judge gave no usable level or effort".into());
     }
     Ok(Judged {
-        axes: out.axes.clamped(),
+        axes,
+        task: match out.task.as_str() {
+            "explain" | "edit" | "debug" | "design" | "test" | "review" | "ui" | "refactor" => out.task,
+            _ => "other".into(),
+        },
         level: level.unwrap_or(Level::Strong),
         effort: effort.unwrap_or(Effort::Medium),
         why: out.why.chars().take(200).collect(),
         confidence: out.confidence.filter(|c| c.is_finite()).map(|c| c.clamp(0.0, 1.0)),
-        questions: out.questions.into_iter().filter(|q| !q.trim().is_empty()).take(4).map(|q| q.chars().take(200).collect()).collect(),
+        questions: out.questions.iter().filter_map(question_label).take(3).collect(),
     })
 }
 
@@ -840,6 +925,40 @@ Score six axes from 0 to 1. Score what the request actually needs, not the worst
 - context: how much existing code must be read and held at once
 - verify: how much testing or checking the result needs
 
+Report the six scores. Routee computes level and effort.
+
+Examples:
+"what does this regex match: ^\d{3}-\d{4}$" -> {"axes":{"scope":0.05,"reasoning":0.1,"ambiguity":0.05,"risk":0.0,"context":0.05,"verify":0.0},"why":"explain one line","questions":[]}
+"fix the off-by-one in paginate()" -> {"axes":{"scope":0.1,"reasoning":0.45,"ambiguity":0.2,"risk":0.3,"context":0.15,"verify":0.3},"why":"tiny change, boundary logic needs a little care","questions":[]}
+"rename Order to Purchase across the codebase" -> {"axes":{"scope":0.7,"reasoning":0.1,"ambiguity":0.1,"risk":0.3,"context":0.4,"verify":0.3},"why":"wide but mechanical","questions":[]}
+"add a reset button to the settings page" -> {"axes":{"scope":0.2,"reasoning":0.2,"ambiguity":0.15,"risk":0.1,"context":0.2,"verify":0.2},"why":"small UI change in one place","questions":[]}
+"write unit tests for the date parser" -> {"axes":{"scope":0.2,"reasoning":0.3,"ambiguity":0.1,"risk":0.1,"context":0.25,"verify":0.4},"why":"one module, routine tests","questions":[]}
+"add a retry wrapper to the http client and cover it with tests" -> {"axes":{"scope":0.3,"reasoning":0.5,"ambiguity":0.2,"risk":0.4,"context":0.3,"verify":0.5},"why":"one module, backoff semantics need care","questions":[]}
+"why do two windows sometimes corrupt the session file? find and fix it" -> {"axes":{"scope":0.35,"reasoning":0.7,"ambiguity":0.3,"risk":0.5,"context":0.4,"verify":0.5},"why":"real debugging of shared state","questions":[]}
+"make the app faster" -> {"axes":{"scope":0.6,"reasoning":0.5,"ambiguity":0.9,"risk":0.3,"context":0.5,"verify":0.5},"why":"goal is vague","questions":[{"kind":"blocking","question":"Which screen feels slow?","default":"Measure startup first"}]}
+"split the order service into two crates" -> {"axes":{"scope":0.85,"reasoning":0.65,"ambiguity":0.4,"risk":0.6,"context":0.8,"verify":0.6},"why":"cross-cutting architecture change","questions":[]}
+"#;
+
+/// True when `text` is an earlier default, unedited. Line endings and surrounding space are ignored,
+/// so a copy saved with Windows line endings still counts.
+pub fn is_previous_default(text: &str) -> bool {
+    let norm = |t: &str| t.replace("\r\n", "\n").trim().to_string();
+    let t = norm(text);
+    PREVIOUS_JUDGE_PROMPTS.iter().any(|old| norm(old) == t)
+}
+
+/// The default judge prompt before it was told to be frugal. A saved prompt that still matches it
+/// was never edited, so it is upgraded to the current default.
+pub const PREVIOUS_JUDGE_PROMPTS: &[&str] = &[r#"You triage coding requests for an agent harness. Do not solve them.
+
+Score six axes from 0 to 1. Score what the request actually needs, not the worst case you can imagine:
+- scope: how many files, modules or systems the change touches
+- reasoning: how much careful thinking is needed before acting
+- ambiguity: how underspecified the request is
+- risk: how costly a subtle mistake would be
+- context: how much existing code must be read and held at once
+- verify: how much testing or checking the result needs
+
 Then choose:
 - level: one of "light", "mid", "strong", "frontier". LEVEL follows breadth: how much the agent must know and hold at once. It is a capability level, not a vendor; the harness picks a model (Claude or open-weight) that reaches it. "frontier" is only for work that spans many systems at once, such as an architecture change across a codebase; a feature in one area is "strong" at most.
 - effort: one of "low", "medium", "high", "xhigh", "max". EFFORT follows depth: how long it must think before acting.
@@ -865,19 +984,8 @@ Examples:
 "why do two windows sometimes corrupt the session file? find and fix it" -> {"axes":{"scope":0.35,"reasoning":0.7,"ambiguity":0.3,"risk":0.5,"context":0.4,"verify":0.5},"level":"strong","effort":"high","why":"real debugging of shared state","questions":[]}
 "make the app faster" -> {"axes":{"scope":0.6,"reasoning":0.5,"ambiguity":0.9,"risk":0.3,"context":0.5,"verify":0.5},"level":"strong","effort":"medium","why":"goal is vague","questions":["Which screen or operation feels slow?","Is there a target, e.g. startup under 1s?"]}
 "split the order service into two crates" -> {"axes":{"scope":0.85,"reasoning":0.65,"ambiguity":0.4,"risk":0.6,"context":0.8,"verify":0.6},"level":"frontier","effort":"high","why":"cross-cutting architecture change","questions":[]}
-"#;
-
-/// True when `text` is an earlier default, unedited. Line endings and surrounding space are ignored,
-/// so a copy saved with Windows line endings still counts.
-pub fn is_previous_default(text: &str) -> bool {
-    let norm = |t: &str| t.replace("\r\n", "\n").trim().to_string();
-    let t = norm(text);
-    PREVIOUS_JUDGE_PROMPTS.iter().any(|old| norm(old) == t)
-}
-
-/// The default judge prompt before it was told to be frugal. A saved prompt that still matches it
-/// was never edited, so it is upgraded to the current default.
-pub const PREVIOUS_JUDGE_PROMPTS: &[&str] = &[r#"You triage coding requests for an agent harness. Do not solve them.
+"#,
+r#"You triage coding requests for an agent harness. Do not solve them.
 
 Be frugal. Pick the lowest level and the lowest effort that will reliably get the job done. Overkill wastes the user's limits and is slower; it is not safer. Most requests are "mid" or "strong" at "low" or "medium" effort.
 
@@ -1107,8 +1215,9 @@ pub fn judge_input(system: &str, examples: &[String], prompt: &str, history: &[H
 /// (audit 1.25): a judge.md edited under an older schema still gets the current output shape.
 pub const JUDGE_CORE: &str = r#"Output format (always applies; it replaces any earlier description of the reply):
 Reply with one JSON object and nothing else:
-{"axes":{"scope":0.0,"reasoning":0.0,"ambiguity":0.0,"risk":0.0,"context":0.0,"verify":0.0},"level":"strong","effort":"medium","confidence":0.8,"why":"one short sentence","questions":[]}
-"confidence" is how sure you are of level and effort, 0 to 1. Give less than 0.5 when the request could fairly be read two ways, or you can't tell how large the work is."#;
+{"axes":{"scope":0.0,"reasoning":0.0,"ambiguity":0.0,"risk":0.0,"context":0.0,"verify":0.0},"task":"edit","confidence":0.8,"why":"one short sentence","questions":[]}
+Use task explain, edit, debug, design, test, review, ui or refactor. Return only scores, never level or effort. For missing facts you cannot discover, give up to three questions as {"kind":"blocking" or "optional","question":"...","default":"safe assumption"}. Never assume permission.
+"confidence" is how sure you are of the scores, 0 to 1. Give less than 0.5 when the request could fairly be read two ways, or you can't tell how large the work is."#;
 
 /// The judge's standing instructions: the user's prompt plus the fixed output format. This is
 /// the system slot of the call, so it stays the same across prompts.
