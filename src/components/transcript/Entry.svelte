@@ -9,6 +9,7 @@
   import { renderMarkdown } from "../../markdown";
   import { store } from "../../state.svelte";
   import { designRequest } from "../../tools";
+  import { traceLines } from "../../trace";
   import type { Item } from "../../transcript.svelte";
   import ArtifactCard from "../ArtifactCard.svelte";
   import Button from "../Button.svelte";
@@ -22,7 +23,7 @@
   function routeTip(r: Extract<typeof e, { kind: "route" }>) {
     const d = r.decision;
     const src = d.source === "judge" ? `judge ${(d.judged_by ?? store.config.router.judge_model).split("/").pop()}` : d.source;
-    return [`${src} · ${d.level}`, d.why, d.elapsed_ms ? `decided in ${duration(d.elapsed_ms)}` : ""].filter(Boolean).join("\n");
+    return [`${src} · ${d.level}`, d.why, d.elapsed_ms ? `decided in ${duration(d.elapsed_ms)}` : "", ...traceLines(d.trace)].filter(Boolean).join("\n");
   }
   const tip = e.kind === "route" ? routeTip(e) : "";
   const blocks = e.kind === "assistant" ? blocksIn(e.text) : [];

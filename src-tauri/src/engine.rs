@@ -824,7 +824,7 @@ impl Engine {
     /// Decides model and effort for a prompt. Never fails: without a judgment it takes a fixed pick.
     /// Returns the decision, the prompt with overrides stripped, and whether `/go` was given.
     pub async fn route(&self, raw_prompt: &str, mode: &str) -> (Decision, String, bool) {
-        self.route_for(raw_prompt, mode, 0, &[], None, None, None).await
+        self.route_for(raw_prompt, mode, 0, &[], 0, None, None, None).await
     }
 
     /// `route` for a session. `attached` is how many files came with the prompt (for the route log).
@@ -837,6 +837,8 @@ impl Engine {
         mode: &str,
         attached: usize,
         attached_notes: &[String],
+        // Characters of attached text that go in the prompt, for the context-window check.
+        attached_chars: usize,
         pin: Option<&str>,
         effort_pin: Option<Effort>,
         session: Option<&crate::store::Session>,
@@ -882,7 +884,7 @@ impl Engine {
             prefer_free: cfg.router.prefer_free,
             free_only: ov.free_only,
             needs_vision: router::notes_have_images(attached_notes),
-            needs_tokens: router::needed_tokens(conv_tokens, prompt.chars().count(), 0),
+            needs_tokens: router::needed_tokens(conv_tokens, prompt.chars().count(), attached_chars),
             cooling: self.cooldowns.lock().unwrap().active(now()),
         };
         let cache_key = router::judge_cache_key(&judged, &history, last.as_deref());
@@ -1359,7 +1361,7 @@ impl Engine {
         // The judge can take seconds; a stop during it ends the turn at once (dropping the
         // judge's run kills it).
         let snapshot = self.session(session_id).ok();
-        let routed = self.route_for(raw_prompt, mode, attached_files, attached_notes, opts.pin.as_deref(), opts.effort, snapshot.as_ref());
+        let routed = self.route_for(raw_prompt, mode, attached_files, attached_notes, attached.chars().count(), opts.pin.as_deref(), opts.effort, snapshot.as_ref());
         tokio::pin!(routed);
         let (decision, mut prompt, go) = loop {
             tokio::select! {
