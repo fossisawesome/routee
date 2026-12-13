@@ -1011,10 +1011,10 @@ impl JudgeBreaker {
 /// The judges to try, in order: the chosen one if it can run, then the backups that can run:
 /// Claude's Haiku, Codex's default, then a free opencode model. Each judge appears once.
 /// The judge the router uses when the user hasn't picked one: Claude's Haiku when Claude was the
-/// first sign-in, GPT Luna (through opencode) when Codex was. With no record, a Claude account means
+/// first sign-in, GPT Luna (Codex's `gpt-6-luna`, through the Codex CLI) when Codex was. With no record, a Claude account means
 /// Haiku; otherwise the free opencode judge, as before.
 pub const AUTO_JUDGE_CLAUDE: &str = "haiku";
-pub const AUTO_JUDGE_CODEX: &str = "opencode/gpt-6-luna";
+pub const AUTO_JUDGE_CODEX: &str = "codex/gpt-6-luna";
 pub const AUTO_JUDGE_FREE: &str = "opencode/deepseek-v4.1-flash-free";
 
 pub fn auto_judge(first_sign_in: Option<&str>, has_claude_account: bool) -> &'static str {
