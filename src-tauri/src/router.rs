@@ -1147,6 +1147,16 @@ pub fn kept_last_pick(entries: &[crate::store::Entry], level: Level, effort: Eff
     }
 }
 
+/// When the judge couldn't judge: the session's last routed pick, or without one a local guess
+/// from the prompt (audit 4.2) instead of the fixed strong/medium.
+pub fn fallback_pick(entries: &[crate::store::Entry], prompt: &str, level: Level, effort: Effort, why: String) -> (Level, Effort, String) {
+    if last_route_pick(entries).is_some() {
+        return kept_last_pick(entries, level, effort, why);
+    }
+    let (l, e, note) = crate::router_heuristic::guess(prompt);
+    (l, e, format!("{why} · {note}"))
+}
+
 /// One line for the judge about an attached file: its name and size, so "review this" next to
 /// a 4,000-line file is not judged as a light task. Text files count lines and kilobytes;
 /// images only say they are images. The file body never goes to the judge.
@@ -1600,6 +1610,17 @@ mod tier2_tests {
         let a = adjust_pick(Adjust { level: Level::Frontier, effort: Effort::Max, ..adjust(&cat, &c, &o, &axes) });
         assert_eq!((a.level, a.effort), (Level::Strong, Effort::High));
         assert_eq!(a.trace.eased_from.as_deref(), Some("frontier max"));
+    }
+
+    #[test]
+    fn a_failed_judge_with_no_history_uses_the_local_guess_not_the_fixed_pick() {
+        let (l, e, why) = fallback_pick(&[], "explain how the router picks a model", Level::Strong, Effort::Medium, "judge failed".into());
+        assert_eq!((l, e), (Level::Light, Effort::Low));
+        assert!(why.starts_with("judge failed") && why.contains("local guess"));
+        // With an earlier turn the last pick still wins.
+        let entries = vec![Entry::Route { decision: serde_json::from_value(serde_json::json!({"axes": {}, "level": "frontier", "effort": "high", "model": "opus", "alias": "opus", "provider": "claude", "free": false, "why": "", "source": "judge", "elapsed_ms": 1})).unwrap(), account: None }];
+        let (l, e, _) = fallback_pick(&entries, "explain this", Level::Strong, Effort::Medium, "judge failed".into());
+        assert_eq!((l, e), (Level::Frontier, Effort::High));
     }
 
     #[test]

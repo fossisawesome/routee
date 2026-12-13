@@ -937,17 +937,17 @@ impl Engine {
                 router::JudgeStage::Paused => {
                     why = "judge paused after repeated failures".into();
                     judge_error = Some(why.clone());
-                    (level, effort, why) = router::kept_last_pick(entries, level, effort, why);
+                    (level, effort, why) = router::fallback_pick(entries, &prompt, level, effort, why);
                 }
                 router::JudgeStage::NoJudge => {
                     why = "no judge model can run".into();
                     judge_error = Some(why.clone());
-                    (level, effort, why) = router::kept_last_pick(entries, level, effort, why);
+                    (level, effort, why) = router::fallback_pick(entries, &prompt, level, effort, why);
                 }
                 router::JudgeStage::Failed(err) => {
                     why = "judge failed".into();
                     judge_error = err;
-                    (level, effort, why) = router::kept_last_pick(entries, level, effort, why);
+                    (level, effort, why) = router::fallback_pick(entries, &prompt, level, effort, why);
                 }
             }
         }

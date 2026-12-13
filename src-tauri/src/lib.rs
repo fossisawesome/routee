@@ -29,6 +29,7 @@ mod ranking;
 mod router;
 mod redact;
 mod router_log;
+mod router_heuristic;
 mod router_stats;
 mod seal;
 mod skills;
