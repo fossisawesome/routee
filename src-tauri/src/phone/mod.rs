@@ -1148,7 +1148,7 @@ impl Phone {
 
 /// The name routee gives itself on a relay's admin page.
 /// routee's own "/" commands, as the desktop menu lists them (see `ROUTEE_COMMANDS` in src/chat.svelte.ts).
-const ROUTEE_SLASH: &[&str] = &[
+pub(crate) const ROUTEE_SLASH: &[&str] = &[
     "new", "folder", "clear", "stop", "mode", "delete", "btw", "preview", "window", "accounts", "router", "mcp", "skills", "theme", "design", "help",
 ];
 

@@ -194,6 +194,25 @@ mod tests {
     }
 
     #[test]
+    fn votes_and_test_runs_are_counted_from_the_joined_log() {
+        let lines = [
+            r#"{"id":"a","judged":true,"judge_model":"h","level":"mid","judged_level":"mid","model":"sonnet"}"#,
+            r#"{"id":"b","judged":true,"judge_model":"h","level":"mid","judged_level":"mid","model":"sonnet"}"#,
+            r#"{"id":"c","judged":true,"judge_model":"h","level":"mid","judged_level":"mid","model":"sonnet"}"#,
+            r#"{"id":"a","feedback":"higher"}"#,
+            r#"{"id":"b","feedback":"lower"}"#,
+            r#"{"id":"b","feedback":"higher"}"#,
+            r#"{"id":"zzz","feedback":"lower"}"#,
+            r#"{"id":"a","outcome":{"end":"done","test_commands":3,"test_failures":1}}"#,
+            r#"{"id":"c","outcome":{"end":"done","test_commands":2,"test_failures":0}}"#,
+        ];
+        let s = stats(&crate::router_log::merge(lines.into_iter()));
+        let r = &s.by_judge[0];
+        assert_eq!((r.decisions, r.voted_higher, r.voted_lower), (3, 2, 0), "the last vote on a decision stands; a vote for nothing is dropped");
+        assert_eq!((r.test_commands, r.test_failures), (5, 1));
+    }
+
+    #[test]
     fn an_empty_log_gives_empty_tables() {
         assert_eq!(stats(&[]), Stats::default());
     }

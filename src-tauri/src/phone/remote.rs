@@ -642,8 +642,7 @@ pub fn transcript_action(entries: &[Entry], command: &str) -> Result<String, Str
         match &entries[i] {
             Entry::Assistant {..} => return Ok("/stronger".into()),
             Entry::Clarify { prompt, questions } => {
-                let defaults = questions.iter().filter(|q| q.contains("(default: ")).cloned().collect::<Vec<_>>();
-                if !defaults.is_empty() { return Ok(format!("/go {prompt}\n\nSuggested defaults (no permission granted):\n{}", defaults.join("\n"))); }
+                if let Some(block) = crate::router::defaults_block(questions) { return Ok(format!("/go {prompt}\n\n{block}")); }
             }
             _ => {}
         }

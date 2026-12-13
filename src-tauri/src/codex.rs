@@ -210,6 +210,27 @@ pub fn exec_args(cwd: &str, model: Option<&str>, effort: Option<&str>, sandbox: 
     a
 }
 
+/// Longest developer instructions passed on Codex's command line, in characters. Windows caps a
+/// command line near 32k characters, and JSON escaping grows the text.
+pub const MAX_INSTRUCTIONS: usize = 8_000;
+
+/// The `-c` value that sets Codex's developer instructions. A long text is shortened to fit the
+/// command line. The judge's fixed output format ends the text, so it is the house text before it
+/// that gives way, never the format.
+pub fn developer_instructions_arg(system: &str) -> anyhow::Result<String> {
+    let text = if system.chars().count() <= MAX_INSTRUCTIONS {
+        system.to_string()
+    } else if let Some(at) = system.find(crate::router::JUDGE_CORE) {
+        let (house, core) = system.split_at(at);
+        let room = MAX_INSTRUCTIONS.saturating_sub(core.chars().count() + 40);
+        let house: String = house.chars().take(room).collect();
+        format!("{house}\n[shortened to fit]\n\n{core}")
+    } else {
+        system.chars().take(MAX_INSTRUCTIONS).collect()
+    };
+    Ok(format!("developer_instructions={}", serde_json::to_string(&text)?))
+}
+
 /// The model to pass: none for `codex/default`, so Codex picks its own default.
 pub fn model_arg(id: &str) -> Option<&str> {
     let m = id.strip_prefix("codex/").unwrap_or(id);
@@ -487,7 +508,7 @@ fn toml_str(s: &str) -> String {
 }
 
 /// Give Codex routee's question tool and, when available, its Claude delegation tool.
-pub fn routee_server_config(exe: &str, port: u16, token: &str, session: &str, wait_secs: u64, claude_task: bool, escalate: bool) -> Vec<String> {
+pub fn routee_server_config(exe: &str, port: u16, session: &str, wait_secs: u64, claude_task: bool, escalate: bool) -> Vec<String> {
     let mut tools = routee_phone_core::question::TOOL.to_string();
     let mut timeout = wait_secs;
     if claude_task {
@@ -499,21 +520,24 @@ pub fn routee_server_config(exe: &str, port: u16, token: &str, session: &str, wa
         tools.push(',');
         tools.push_str(crate::mcp_server::ESCALATE_TOOL);
     }
-    server_config(exe, port, token, session, &tools, timeout)
+    server_config(exe, port, session, &tools, timeout)
 }
 
 /// What `codex exec` gets when mid-turn escalation is on: routee's server with the escalation tool
 /// only. `exec` can't ask for approval, but it can call this tool, so a stuck model can still hand
 /// off.
-pub fn exec_escalation_config(exe: &str, port: u16, token: &str, session: &str) -> Vec<String> {
-    server_config(exe, port, token, session, crate::mcp_server::ESCALATE_TOOL, 0)
+pub fn exec_escalation_config(exe: &str, port: u16, session: &str) -> Vec<String> {
+    server_config(exe, port, session, crate::mcp_server::ESCALATE_TOOL, 0)
 }
 
-fn server_config(exe: &str, port: u16, token: &str, session: &str, tools: &str, timeout: u64) -> Vec<String> {
+/// The environment variable that carries the bridge token. It goes to Codex through the child's
+/// environment, never as a `-c` argument: command lines show in process lists.
+pub const BRIDGE_TOKEN_ENV: &str = "ROUTEE_BRIDGE_TOKEN";
+
+fn server_config(exe: &str, port: u16, session: &str, tools: &str, timeout: u64) -> Vec<String> {
     let env = format!(
-        "{{ROUTEE_BRIDGE_PORT = {}, ROUTEE_BRIDGE_TOKEN = {}, ROUTEE_SESSION = {}, {} = {}}}",
+        "{{ROUTEE_BRIDGE_PORT = {}, ROUTEE_SESSION = {}, {} = {}}}",
         toml_str(&port.to_string()),
-        toml_str(token),
         toml_str(session),
         crate::mcp_server::ENV_ONLY,
         toml_str(tools),
@@ -524,6 +548,8 @@ fn server_config(exe: &str, port: u16, token: &str, session: &str, tools: &str, 
         format!("{pre}.args=[\"mcp-serve\"]"),
         format!("{pre}.env={env}"),
         format!("{pre}.tool_timeout_sec={}", timeout + 30),
+        // Codex forwards this variable from its own environment to the server.
+        format!("{pre}.env_vars=[{}]", toml_str(BRIDGE_TOKEN_ENV)),
     ]
     .into_iter()
     .flat_map(|kv| ["-c".to_string(), kv])
@@ -545,8 +571,9 @@ impl App {
     /// Starts app-server and does the handshake. An error here means this CLI can't be driven
     /// this way (too old, or broken), so callers fall back to `codex exec` or a terminal.
     /// `config`: `-c key=value` overrides, put before the subcommand.
-    pub async fn start(bin: &PathBuf, home: Option<&str>, cwd: Option<&str>, config: &[String]) -> anyhow::Result<App> {
+    pub async fn start(bin: &PathBuf, home: Option<&str>, cwd: Option<&str>, config: &[String], env: &[(&str, &str)]) -> anyhow::Result<App> {
         let mut cmd = crate::proc_util::command(bin);
+        cmd.envs(env.iter().copied());
         cmd.args(config).arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         if let Some(h) = home {
             prepare_home(h)?;
@@ -758,7 +785,7 @@ pub fn parse_models(v: &Value) -> Vec<CodexModel> {
 
 /// The models this Codex CLI offers, asked through app-server (paged by `nextCursor`).
 pub async fn list_models(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<Vec<CodexModel>> {
-    let mut app = App::start(bin, home, None, &[]).await?;
+    let mut app = App::start(bin, home, None, &[], &[]).await?;
     let mut all: Vec<CodexModel> = vec![];
     let mut cursor: Option<String> = None;
     let result = async {
@@ -790,7 +817,7 @@ pub async fn list_models(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<Ve
 /// Reads sign-in and usage through app-server, or `codex login status` on older CLIs.
 pub async fn account_info(bin: &PathBuf, home: Option<&str>) -> AccountInfo {
     let mut info = AccountInfo::default();
-    match App::start(bin, home, None, &[]).await {
+    match App::start(bin, home, None, &[], &[]).await {
         Ok(mut app) => {
             info.app_server = true;
             if let Ok(r) = app.call("account/read", json!({ "refreshToken": false }), Duration::from_secs(20)).await {
@@ -839,7 +866,7 @@ pub enum Login {
 /// user signs in in their browser, and Codex stores the result in the account's CODEX_HOME.
 /// app-server has to keep running until then, because it receives the browser's redirect.
 pub async fn login(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<Login> {
-    let mut app = match App::start(bin, home, None, &[]).await {
+    let mut app = match App::start(bin, home, None, &[], &[]).await {
         Ok(a) => a,
         Err(_) => {
             open_login_terminal(bin, home)?;
@@ -871,7 +898,7 @@ pub async fn login(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<Login> {
 
 /// Signs an account out through app-server.
 pub async fn logout(bin: &PathBuf, home: Option<&str>) -> anyhow::Result<()> {
-    let mut app = App::start(bin, home, None, &[]).await?;
+    let mut app = App::start(bin, home, None, &[], &[]).await?;
     let r = app.call("account/logout", Value::Null, Duration::from_secs(30)).await;
     app.close().await;
     r.map(|_| ())
@@ -1015,8 +1042,8 @@ mod tests {
     #[test]
     fn codex_gets_routees_question_server_as_toml_overrides() {
         let exe = r"C:\Program Files\routee\routee.exe";
-        let a = routee_server_config(exe, 4711, "t\"k", "s1", 600, false, false);
-        assert_eq!(a.iter().filter(|x| *x == "-c").count(), 4);
+        let a = routee_server_config(exe, 4711, "s1", 600, false, false);
+        assert_eq!(a.iter().filter(|x| *x == "-c").count(), 5);
         let kv: Vec<&String> = a.iter().filter(|x| *x != "-c").collect();
         assert_eq!(kv[0], r#"mcp_servers.routee.command="C:\\Program Files\\routee\\routee.exe""#);
         assert_eq!(kv[1], r#"mcp_servers.routee.args=["mcp-serve"]"#);
@@ -1029,7 +1056,7 @@ mod tests {
                 assert_eq!(doc["x"].as_str(), Some(exe));
             }
             if k.ends_with(".env") {
-                assert_eq!(doc["x"]["ROUTEE_BRIDGE_TOKEN"].as_str(), Some("t\"k"));
+                assert!(doc["x"].get("ROUTEE_BRIDGE_TOKEN").is_none(), "the token is not in the arguments");
                 assert_eq!(doc["x"]["ROUTEE_BRIDGE_PORT"].as_str(), Some("4711"));
                 assert_eq!(doc["x"]["ROUTEE_SESSION"].as_str(), Some("s1"));
                 assert_eq!(doc["x"]["ROUTEE_MCP_ONLY"].as_str(), Some("ask_user_question"));
@@ -1039,15 +1066,28 @@ mod tests {
 
     #[test]
     fn codex_advertises_claude_delegation_with_time_to_finish() {
-        let a = routee_server_config("routee", 4711, "token", "s1", 30, true, true);
+        let a = routee_server_config("routee", 4711, "s1", 30, true, true);
         assert!(a[5].contains(r#"ROUTEE_MCP_ONLY = "ask_user_question,claude_task,escalate_to_stronger_model""#));
         assert_eq!(a[7], "mcp_servers.routee.tool_timeout_sec=150");
     }
 
     #[test]
+    fn long_developer_instructions_are_shortened_but_the_output_format_stays() {
+        let short = developer_instructions_arg("be brief").unwrap();
+        assert_eq!(short, r#"developer_instructions="be brief""#);
+        let system = format!("{}\n\n{}\n", "house rule. ".repeat(5_000), crate::router::JUDGE_CORE);
+        let arg = developer_instructions_arg(&system).unwrap();
+        assert!(arg.len() < 2 * MAX_INSTRUCTIONS + 500, "{} long", arg.len());
+        let value: String = serde_json::from_str(arg.strip_prefix("developer_instructions=").unwrap()).unwrap();
+        assert!(value.contains(crate::router::JUDGE_CORE) && value.contains("shortened"));
+        assert!(developer_instructions_arg(&"x".repeat(50_000)).unwrap().len() < 2 * MAX_INSTRUCTIONS);
+    }
+
+    #[test]
     fn exec_escalation_config_offers_only_the_escalation_tool() {
-        let cfg = exec_escalation_config("routee", 4711, "token", "s1");
+        let cfg = exec_escalation_config("routee", 4711, "s1");
         let joined = cfg.join(" ");
+        assert!(joined.contains(r#"env_vars=["ROUTEE_BRIDGE_TOKEN"]"#) && !joined.contains("secret-token"), "{joined}");
         assert!(joined.contains(r#"ROUTEE_MCP_ONLY = "escalate_to_stronger_model""#), "{joined}");
         assert!(!joined.contains("ask_user_question") && !joined.contains("claude_task"));
         assert!(cfg.iter().step_by(2).all(|x| x == "-c"), "every pair is a -c override");

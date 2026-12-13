@@ -170,6 +170,9 @@ pub struct Engine {
     queue: Mutex<HashMap<String, std::collections::VecDeque<Queued>>>,
     /// Prompts taken off a queue unrun, kept until a window takes them back into its prompt box.
     returned: Mutex<HashMap<String, Vec<String>>>,
+    /// What the API runs of each session's current user turn have cost so far (planner, editor,
+    /// escalations and fallbacks together), so `max_turn_usd` caps the turn, not one run.
+    turn_spend: Mutex<HashMap<String, f64>>,
     /// Images attached to each session's running turn, for runners that can take them.
     turn_images: Mutex<HashMap<String, Vec<std::path::PathBuf>>>,
     pending: Mutex<HashMap<String, (String, oneshot::Sender<PermReply>)>>,
@@ -311,6 +314,7 @@ impl Engine {
             running: Mutex::new(HashMap::new()),
             queue: Mutex::new(HashMap::new()),
             returned: Mutex::new(HashMap::new()),
+            turn_spend: Mutex::new(HashMap::new()),
             turn_images: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             always_allow: Mutex::new(HashMap::new()),
@@ -927,6 +931,7 @@ impl Engine {
             .filter(|_| cfg.router.enabled && !ov.any_choice() && effort_pin.is_none() && crate::router_log::is_correction(&prompt));
         let simple = correction.is_none() && attached == 0 && attached_chars == 0 && attached_notes.is_empty() && brief.is_none() && !ov.any_choice();
         let mut confidence: Option<f32> = None;
+        let mut axes_given = true;
         let started = Instant::now();
 
         // What a prompt gets without a judgment.
@@ -947,8 +952,10 @@ impl Engine {
             let target = current.and_then(|m| router::escalation_target(m, catalog, &ctx, &opts))
                 .filter(|m| router::fits_request(m, &opts));
             ov.model = target.map(|m| m.id);
-            ov.effort = Some(Effort::High);
+            ov.effort = Some(router::retry_effort(mode_p.max_effort));
             if let Some(Entry::User { text, .. }) = entries.iter().rev().find(|e| matches!(e, Entry::User {text,..} if text.trim() != "/stronger")) {
+                // The earlier prompt's own `/opus /high` isn't part of the request being redone.
+                let text = &router::parse_override(text, catalog).1;
                 full_prompt = format!("Review the previous answer and current work. Correct mistakes and finish the original request without repeating completed actions.\n\n{text}");
             }
         }
@@ -963,7 +970,7 @@ impl Engine {
             (level, effort, why) = crate::router_heuristic::guess(&prompt);
         } else if !cfg.router.judge_enabled {
             why = "judge off".into();
-        } else if prompt.starts_with('/') {
+        } else if router::is_slash_command(&prompt, &Self::claude_commands()) {
             why = "slash command, not judged".into();
         } else if simple && router::is_trivial_prompt(&prompt, cfg.router.skip_short_chars) {
             // A short follow-up ("yes, go ahead") keeps the level of the session's last turn.
@@ -1002,9 +1009,11 @@ impl Engine {
                         let other = [router::AUTO_JUDGE_CLAUDE, router::AUTO_JUDGE_CODEX].into_iter()
                             .find(|m| *m != by && self.can_ask(&cfg, m) && (cfg.router.judge_allowed_models.is_empty() || cfg.router.judge_allowed_models.iter().any(|id| id == *m)));
                         if let Some(other) = other {
-                            let second = self.ask_judge(other, &system, &user, false).await.ok()
-                                .and_then(|s| router::parse_judge(&s).ok());
-                            router::combine_opinions(&mut j, second, other);
+                            j = router::second_opinion(&self.judge_cache, &self.judge_breaker, &cache_key, j, other, now(), || {
+                                let (system, user) = (&system, &user);
+                                async move { self.ask_judge(other, system, user, false).await.map_err(|e| e.to_string()) }
+                            })
+                            .await;
                         }
                     }
                     opts.needs = j.needs;
@@ -1014,6 +1023,7 @@ impl Engine {
                     }
                     task = Some(j.task.clone());
                     confidence = j.confidence;
+                    axes_given = j.axes_given;
                     (axes, level, effort, why, questions, source) = (j.axes, j.level, j.effort, j.why, j.questions, Source::Judge);
                     judged_by = Some(by);
                 }
@@ -1044,7 +1054,7 @@ impl Engine {
             max_effort: mode_p.max_effort,
             floor: rule.floor.max(mode_p.floor),
             axes: &axes,
-            judged: source == Source::Judge,
+            judged: source == Source::Judge && axes_given,
             confidence,
             enabled: cfg.router.enabled,
             may_stick: correction.is_none() && !ov.any_choice() && ov.model.is_none() && pin.is_none(),
@@ -1080,7 +1090,7 @@ impl Engine {
         }
         if high_risk {
             level = level.max(Level::Strong);
-            why.push_str(" ? high risk");
+            why.push_str(" · high risk");
         }
         // The effort picker: chosen, not learned from (a `/effort` in the prompt wins).
         if let (None, Some(e)) = (ov.effort, effort_pin) {
@@ -1116,7 +1126,7 @@ impl Engine {
             })
         } else { None };
         if high_risk {
-            why.push_str(if proven.is_some() { " ? proven model" } else { " ? no proven match available" });
+            why.push_str(if proven.is_some() { " · proven model" } else { " · no proven match available" });
         }
         let forced = ov.model.as_deref().or(sticky.as_deref()).or_else(|| proven.as_ref().map(|m| m.id.as_str()));
         // With no model that can run, the decision has no model: the turn says why and stops,
@@ -1142,7 +1152,7 @@ impl Engine {
         trace.excluded = std::mem::take(&mut d.trace.excluded);
         trace.effort_locked = effort_pin.is_some();
         trace.task = task;
-        if let Some(tag) = &trace.task { d.why = format!("{tag} ? {}", d.why); }
+        if let Some(tag) = &trace.task { d.why = format!("{tag} · {}", d.why); }
         d.trace = trace;
         if retry {
             if let Some(m) = catalog.iter().find(|m| m.id == d.model) { d.level = m.level; }
@@ -1165,7 +1175,7 @@ impl Engine {
         }
         if correction.is_none() && !high_risk && forced.is_none() && pin.is_none() && effort_pin.is_none() && !ov.any_choice() {
             if let Some(cache) = benchmarks.filter(|c| !crate::artificial_analysis::is_stale(Some(c), now())) {
-                router::prefer_value(&mut d, catalog, &ctx, &opts, &cache.rows);
+                router::prefer_value(&mut d, catalog, &ctx, &opts, &cache.rows, router::ModePolicy { max_effort: mode_p.max_effort, floor: rule.floor.max(mode_p.floor) });
             }
         }
         d.judged_by = judged_by;
@@ -1356,6 +1366,21 @@ impl Engine {
         Ok((text, images, names, notes))
     }
 
+    /// What the router weighs when it picks another model mid-turn (a planner, an escalation):
+    /// recent results, cooldowns, load, and whether the prompt and conversation fit the window.
+    fn turn_opts(&self, session_id: &str, prompt_chars: usize, needs_vision: bool) -> ChooseOpts {
+        let conv = self.session(session_id).map(|s| router::conversation_tokens(&s.entries).max(s.context_tokens)).unwrap_or(0);
+        ChooseOpts {
+            stats: self.state().model_stats,
+            now: now(),
+            in_flight: self.running.lock().unwrap().values().filter_map(|h| h.model.clone()).collect(),
+            needs_vision,
+            needs_tokens: router::needed_tokens(conv, prompt_chars, 0),
+            cooling: self.cooldowns.lock().unwrap().active(now()),
+            ..ChooseOpts::default()
+        }
+    }
+
     /// Runs one turn, then the next queued prompt if the turn ended normally.
     pub async fn send(self: Arc<Self>, session_id: String, raw_prompt: String, mode: String, opts: SendOpts) -> anyhow::Result<()> {
         let session = self.session(&session_id)?;
@@ -1432,6 +1457,7 @@ impl Engine {
             );
         }
 
+        self.turn_spend.lock().unwrap().remove(&session_id);
         let turn_started = std::time::SystemTime::now();
         let turn_clock = Instant::now();
         let entries_before = self.session(&session_id).map(|s| s.entries.len()).unwrap_or(0);
@@ -1450,6 +1476,7 @@ impl Engine {
         };
         self.log_outcome(&session_id, entries_before, turn_clock, end);
         self.drop_turn_images(&session_id);
+        self.turn_spend.lock().unwrap().remove(&session_id);
         // The queue goes on only after a turn that ended normally. A stop, an error or a
         // clarifying question hands the waiting prompts back instead: they may no longer fit.
         let asked = self.session(&session_id).is_ok_and(|s| matches!(s.entries.last(), Some(Entry::Clarify { .. })));
@@ -1555,9 +1582,11 @@ impl Engine {
             return Ok(());
         }
 
-        if decision.questions.iter().any(|q| q.contains("(default: ")) && !prompt.contains("Suggested defaults (no permission granted)") {
-            prompt.push_str("\n\nUse these suggested defaults where compatible with my request. They grant no permissions.\n");
-            prompt.push_str(&decision.questions.iter().filter(|q| q.contains("(default: ")).cloned().collect::<Vec<_>>().join("\n"));
+        if !prompt.contains(router::DEFAULTS_MARKER) {
+            if let Some(block) = router::defaults_block(&decision.questions) {
+                prompt.push_str("\n\n");
+                prompt.push_str(&block);
+            }
         }
         if cfg.optimize.enabled && cfg.optimize.compress_prompts {
             let c = optimize::compress_prompt(&prompt);
@@ -1609,12 +1638,13 @@ impl Engine {
                 &decision,
                 &cfg.router.catalog,
                 &ctx,
-                &ChooseOpts { needs_vision: images || router::notes_have_images(attached_notes), ..ChooseOpts::default() },
+                &self.turn_opts(session_id, prompt.chars().count(), images || router::notes_have_images(attached_notes)),
             );
             if let Some(planner) = planner {
                 let before = self.session(session_id).map(|s| s.entries.len()).unwrap_or(0);
                 let mut plan_decision = decision.clone();
                 plan_decision.trace.effort_locked = true;
+                plan_decision.trace.planning = true;
                 plan_decision.level = planner.level;
                 plan_decision.effort = Effort::High.clamp_to(&planner.effort_options());
                 plan_decision.model = planner.id.clone();
@@ -1713,7 +1743,7 @@ impl Engine {
                     &entry,
                     &cfg.router.catalog,
                     &self.route_context(&cfg, trusted),
-                    &ChooseOpts { needs_vision: images, ..ChooseOpts::default() },
+                    &self.turn_opts(session_id, active_prompt.chars().count(), images),
                 )
                 .map(|m| m.id)
             } else {
@@ -1779,6 +1809,15 @@ impl Engine {
                         continue;
                     }
                     self.notice(session_id, "warn", format!("{} requested escalation, but no stronger model is available · keeping its partial work", entry.alias));
+                    // The turn ends here with the work kept, so it counts as done for the model's
+                    // stats and for what this runner has already seen.
+                    self.record(&entry.id, |s| s.ok += 1);
+                    let key = runner.key();
+                    self.edit(session_id, |s| {
+                        let n = s.entries.len();
+                        s.seen.insert(key.to_string(), n);
+                        s.replay = false;
+                    });
                     return Ok(None);
                 }
                 other => other,
@@ -2103,7 +2142,7 @@ impl Engine {
                     let bin = proc_util::resolve_program(&cfg.codex.path).ok_or_else(|| anyhow::anyhow!("Codex CLI not found"))?;
                     let acct = self.pick_codex(cfg, None).ok_or_else(|| anyhow::anyhow!("no Codex account is usable"))?;
                     let config = ["--ephemeral".into(), "--ignore-user-config".into(), "-c".into(),
-                        "features.shell_tool=false".into(), "-c".into(), format!("developer_instructions={}", serde_json::to_string(system)?)];
+                        "features.shell_tool=false".into(), "-c".into(), codex::developer_instructions_arg(system)?];
                     let args = codex::exec_args(&cwd, codex::model_arg(&entry.id), Some("low"), "read-only", None, &config);
                     let mut cmd = proc_util::command(&bin);
                     cmd.args(&args).current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -2126,6 +2165,8 @@ impl Engine {
                     let req = llm::Request { provider: &p, key: Self::provider_key(cfg, &p), model: &model, system, messages: &messages, tools: &[], effort: Effort::Low, json };
                     let cancel = Arc::new(AtomicBool::new(false));
                     let reply = llm::complete(&req, &mut llm::Quirks::default(), &mut |_| {}, &cancel).await.map_err(|e| anyhow::anyhow!(e.message))?;
+                    // Judge, ranking, second-opinion and naming calls are billed like turns.
+                    self.book_api_cost(router::api_cost(entry.price_in, entry.price_out, reply.input_tokens, reply.output_tokens));
                     Ok(reply.text)
                 }
             }
@@ -2135,6 +2176,13 @@ impl Engine {
         anyhow::ensure!(text.len() <= output_limit, "{model} exceeded the reply limit");
         anyhow::ensure!(!text.is_empty(), "{model} gave an empty reply");
         Ok(text)
+    }
+
+    /// Adds an API call's cost to the day's spend (which the daily cap counts).
+    fn book_api_cost(&self, cost: f64) {
+        if cost > 0.0 {
+            self.with_state(|s| s.add_api_cost(cost));
+        }
     }
 
     // ---------- routee's own agent loop ----------
@@ -2231,6 +2279,10 @@ impl Engine {
         let req = llm::Request { provider: p, key, model, system: "You write precise handoff summaries of coding sessions.", messages: &log, tools: &[], effort: Effort::Low, json: false };
         let mut q = llm::Quirks::default();
         let r = llm::complete(&req, &mut q, &mut |_: &str| {}, cancelled).await.map_err(|e| anyhow::anyhow!(e.message))?;
+        let entry = self.cfg().router.catalog.into_iter().find(|m| m.provider == p.id && m.id.strip_prefix(&format!("{}/", m.provider)).unwrap_or(&m.id) == model);
+        if let Some(m) = entry {
+            self.book_api_cost(router::api_cost(m.price_in, m.price_out, r.input_tokens, r.output_tokens));
+        }
         anyhow::ensure!(!r.text.trim().is_empty(), "empty summary");
         self.edit(session_id, |s| {
             s.agent_log = vec![
@@ -2310,6 +2362,8 @@ impl Engine {
         let options = Self::model_entry(&cfg, &d.model).effort_options();
         let effort_cap = router::mode_policy(&cfg.router.mode).max_effort;
         let mut effort = d.effort;
+        let spent_before = self.turn_spend.lock().unwrap().get(session_id).copied().unwrap_or(0.0);
+        let cost_so_far = |billed_in: u64, tokens_out: u64| router::api_cost(price_in, price_out, billed_in, tokens_out);
 
         for step in 0..steps {
             if cancelled.load(Ordering::SeqCst) {
@@ -2327,6 +2381,8 @@ impl Engine {
                 Err(e) if e.kind == ErrKind::RateLimit && log.len() == start_len + 1 => return Ok(TurnEnd::Unavailable(e.message)),
                 Err(e) => {
                     self.edit(session_id, |s| s.agent_log = log.clone());
+                    // Earlier steps were billed even though this one failed.
+                    self.settle_api(session_id, &p.name, cost_so_far(billed_in, tokens_out), tokens_in, tokens_out, false);
                     anyhow::bail!("{}", e.message);
                 }
             };
@@ -2334,10 +2390,8 @@ impl Engine {
             tokens_out += reply.output_tokens;
             billed_in += reply.input_tokens;
             let cap = cfg.safety.max_turn_usd;
-            if cap > 0.0 && router::api_cost(price_in, price_out, billed_in, tokens_out) >= cap {
-                self.notice(session_id, "warn", format!("stopped: this turn reached its ${cap:.2} cap · send \"continue\" to keep going"));
-                break;
-            }
+            // The reply that crosses the cap is kept; what stops is the next step (and its tools).
+            let capped = router::over_turn_cap(cap, spent_before, cost_so_far(billed_in, tokens_out));
             let ctx_now = reply.input_tokens + reply.output_tokens;
             if ctx_now > 0 {
                 self.edit(session_id, |s| s.context_tokens = ctx_now);
@@ -2364,13 +2418,23 @@ impl Engine {
             }
             if reply.stop == Stop::Refusal {
                 if step == 0 {
+                    self.settle_api(session_id, &p.name, cost_so_far(billed_in, tokens_out), tokens_in, tokens_out, false);
                     return Ok(TurnEnd::Refused(format!("{} stopped with a refusal", d.alias)));
                 }
                 self.edit(session_id, |s| s.agent_log = log.clone());
+                self.settle_api(session_id, &p.name, cost_so_far(billed_in, tokens_out), tokens_in, tokens_out, false);
                 return Ok(TurnEnd::Refused(format!("{} refused partway through the turn", d.alias)));
             }
-            let calls = reply.calls.clone();
-            log.push(Msg::Assistant { text: reply.text, calls: reply.calls, thinking: reply.thinking });
+            // Tool calls that won't run are dropped from the log too, so it stays valid.
+            let calls_dropped = if capped { reply.calls.clone() } else { vec![] };
+            let calls = if capped { vec![] } else { reply.calls.clone() };
+            log.push(Msg::Assistant { text: reply.text, calls: if capped { vec![] } else { reply.calls }, thinking: reply.thinking });
+            if capped {
+                if !calls_dropped.is_empty() {
+                    self.notice(session_id, "warn", format!("stopped: this turn reached its ${cap:.2} cap · send \"continue\" to keep going"));
+                }
+                break;
+            }
             if calls.is_empty() {
                 if reply.stop == Stop::MaxTokens {
                     self.notice(session_id, "warn", "the reply hit the model's output limit · send \"continue\" to get the rest");
@@ -2396,6 +2460,7 @@ impl Engine {
             }
             self.edit(session_id, |s| s.agent_log = log.clone());
             if let Some(reason) = escalation {
+                self.settle_api(session_id, &p.name, cost_so_far(billed_in, tokens_out), tokens_in, tokens_out, false);
                 return Ok(TurnEnd::Escalate(reason));
             }
             failures = if failed { failures + 1 } else { 0 };
@@ -2403,7 +2468,7 @@ impl Engine {
                 let next = router::next_effort(d.effort, failures, &options, effort_cap);
                 if next != effort {
                     effort = next;
-                    self.notice(session_id, "dim", format!("Tool feedback ? effort {}", effort.as_str()));
+                    self.notice(session_id, "dim", format!("Tool feedback · effort {}", effort.as_str()));
                 }
             }
             if step + 1 == steps {
@@ -2419,12 +2484,21 @@ impl Engine {
         if cancelled.load(Ordering::SeqCst) {
             self.notice(session_id, "dim", "stopped");
         }
-        let cost = router::api_cost(price_in, price_out, billed_in, tokens_out);
+        self.settle_api(session_id, &p.name, cost_so_far(billed_in, tokens_out), tokens_in, tokens_out, true);
+        Ok(TurnEnd::Done)
+    }
+
+    /// Books what one agent run cost: the day's spend, this user turn's running total, and a
+    /// TurnDone entry. Runs that end early still call it; `always` writes the entry even for a
+    /// free or empty run (the normal end of a turn), the early ends only when something was used.
+    fn settle_api(&self, session_id: &str, account: &str, cost: f64, tokens_in: u64, tokens_out: u64, always: bool) {
         if cost > 0.0 {
             self.with_state(|s| s.add_api_cost(cost));
+            *self.turn_spend.lock().unwrap().entry(session_id.to_string()).or_insert(0.0) += cost;
         }
-        self.push(session_id, Entry::TurnDone { cost_usd: cost, input_tokens: tokens_in, output_tokens: tokens_out, account: Some(p.name.clone()) });
-        Ok(TurnEnd::Done)
+        if always || cost > 0.0 || tokens_in + tokens_out > 0 {
+            self.push(session_id, Entry::TurnDone { cost_usd: cost, input_tokens: tokens_in, output_tokens: tokens_out, account: Some(account.to_string()) });
+        }
     }
 
     /// Checks permission for one tool call, runs it, and returns (output, is_error).
@@ -2641,10 +2715,10 @@ impl Engine {
         let config = std::env::current_exe()
             .map(|exe| {
                 let port = *self.bridge_port.lock().unwrap();
-                codex::routee_server_config(&exe.to_string_lossy(), port, &self.bridge_token, session_id, cfg.questions.timeout().as_secs(), claude_task, escalation)
+                codex::routee_server_config(&exe.to_string_lossy(), port, session_id, cfg.questions.timeout().as_secs(), claude_task, escalation)
             })
             .unwrap_or_default();
-        let mut app = match codex::App::start(&bin, acct.home.as_deref(), Some(&cwd), &config).await {
+        let mut app = match codex::App::start(&bin, acct.home.as_deref(), Some(&cwd), &config, &[(codex::BRIDGE_TOKEN_ENV, self.bridge_token.as_str())]).await {
             Ok(a) => a,
             Err(e) => {
                 self.notice(session_id, "dim", format!("codex app-server didn't start ({}) · using codex exec, which can't ask for approval", clip(&e.to_string(), 160)));
@@ -2939,7 +3013,7 @@ impl Engine {
         // exec can't ask for approval, but it can still call the escalation tool.
         let escalation_config = if self.escalation_enabled_for_run(session_id) {
             std::env::current_exe()
-                .map(|exe| codex::exec_escalation_config(&exe.to_string_lossy(), *self.bridge_port.lock().unwrap(), &self.bridge_token, session_id))
+                .map(|exe| codex::exec_escalation_config(&exe.to_string_lossy(), *self.bridge_port.lock().unwrap(), session_id))
                 .unwrap_or_default()
         } else {
             vec![]
@@ -2959,6 +3033,7 @@ impl Engine {
                 args.splice(1..1, ["--image".to_string(), image.to_string_lossy().into_owned()]);
             }
             cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            cmd.env(codex::BRIDGE_TOKEN_ENV, &self.bridge_token);
             if let Some(h) = &acct.home {
                 codex::prepare_home(h)?;
                 cmd.env("CODEX_HOME", h);
@@ -4297,6 +4372,10 @@ mod flow_tests {
         Text(&'static str),
         TextWithUsage(&'static str, u64, u64),
         ToolCall(&'static str, &'static str),
+        /// Some text, then a tool call, in one reply.
+        TextAndCall(&'static str, &'static str, &'static str),
+        /// An HTTP 400 with an error body.
+        Fail,
     }
 
     struct Mock {
@@ -4356,7 +4435,27 @@ mod flow_tests {
                         l.push(body.clone());
                         l.len() - 1
                     };
-                    let events: Vec<Value> = match respond(&body, nth) {
+                    let reply = respond(&body, nth);
+                    if matches!(reply, Reply::Fail) {
+                        let out = r#"{"error":{"message":"bad request"}}"#;
+                        let head = format!("HTTP/1.1 400 Bad Request
+content-type: application/json
+content-length: {}
+connection: close
+
+", out.len());
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        let _ = sock.write_all(out.as_bytes()).await;
+                        let _ = sock.shutdown().await;
+                        return;
+                    }
+                    let events: Vec<Value> = match reply {
+                        Reply::Fail => unreachable!(),
+                        Reply::TextAndCall(t, name, args) => vec![
+                            json!({"choices":[{"delta":{"content":t}}]}),
+                            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":name,"arguments":args}}]},"finish_reason":"tool_calls"}]}),
+                            json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}),
+                        ],
                         Reply::Text(t) => vec![json!({"choices":[{"delta":{"content":t},"finish_reason":"stop"}]}), json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}})],
                         Reply::TextWithUsage(t, i, o) => vec![json!({"choices":[{"delta":{"content":t},"finish_reason":"stop"}]}), json!({"choices":[],"usage":{"prompt_tokens":i,"completion_tokens":o}})],
                         Reply::ToolCall(name, args) => vec![
@@ -4600,6 +4699,28 @@ mod flow_tests {
     }
 
     #[tokio::test]
+    async fn a_priced_judge_call_counts_toward_todays_spend() {
+        // The judge's reply reads 500k tokens in and 100k out at $2 / $10 per million: $2.
+        let api = mock(|_, _| Reply::TextWithUsage(JUDGE_MID, 500_000, 100_000)).await;
+        let (e, _) = setup(&api.base, vec![zen("judge", Level::Mid, Some((2.0, 10.0))), zen("editor", Level::Mid, None)], |_| {});
+        let before = e.state().spent_today();
+        e.ask_judge("zen/judge", "system", "user", false).await.unwrap();
+        assert!((e.state().spent_today() - before - 2.0).abs() < 1e-9, "the judge call was billed");
+    }
+
+    #[tokio::test]
+    async fn stronger_replays_the_request_without_its_old_model_prefix() {
+        let api = mock(judge_says(JUDGE_MID)).await;
+        let (e, cwd) = setup(&api.base, vec![zen("small", Level::Mid, None), zen("big", Level::Strong, None)], |_| {});
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "/small /low rename the helper").await;
+        run(&e, &s.id, "/stronger").await;
+        let replay = api.body(api.models().len() - 1);
+        assert!(replay.contains("rename the helper"), "{replay}");
+        assert!(!replay.contains("/small") && !replay.contains("/low"), "{replay}");
+    }
+
+    #[tokio::test]
     async fn a_model_with_no_price_is_not_costed() {
         let api = mock(|body, _| if body["model"] == "judge" { Reply::Text(JUDGE_MID) } else { Reply::TextWithUsage("done", 500_000, 100_000) }).await;
         let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, None)], |_| {});
@@ -4624,6 +4745,82 @@ mod flow_tests {
         assert_eq!(editor_calls, 1, "one call crosses the cap, so no second step");
         let notes: Vec<String> = e.session(&s.id).unwrap().entries.iter().filter_map(|x| if let Entry::Notice { text, .. } = x { Some(text.clone()) } else { None }).collect();
         assert!(notes.iter().any(|n| n.contains("reached its $1.00 cap")), "{notes:?}");
+    }
+
+    fn agent_text(e: &Engine, session: &str) -> Vec<String> {
+        e.session(session).unwrap().entries.iter().filter_map(|x| if let Entry::Assistant { text, .. } = x { Some(text.clone()) } else { None }).collect()
+    }
+
+    #[tokio::test]
+    async fn the_reply_that_crosses_the_turn_cap_is_kept() {
+        let api = mock(|body, _| match body["model"].as_str() {
+            Some("judge") => Reply::Text(JUDGE_MID),
+            _ => Reply::TextAndCall("partial answer", "Bash", r#"{"command":"echo hi"}"#),
+        })
+        .await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, Some((200_000.0, 0.0)))], |c| c.safety.max_turn_usd = 1.0);
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "loop forever").await;
+        assert_eq!(agent_text(&e, &s.id), vec!["partial answer"], "the reply is in the transcript");
+        let log = e.session(&s.id).unwrap().agent_log;
+        assert!(log.iter().any(|m| matches!(m, Msg::Assistant { text, calls, .. } if text == "partial answer" && calls.is_empty())), "and in the agent log, without calls that never ran: {log:?}");
+        assert!(matches!(log.last(), Some(Msg::Assistant { .. })));
+    }
+
+    #[tokio::test]
+    async fn an_escalated_run_is_costed_and_the_cap_counts_the_whole_user_turn() {
+        // Each reply costs $2. The editor escalates after one ($2, under the $3 cap); the boss's
+        // reply makes the turn $4, which crosses the cap even though it alone is under it.
+        let api = mock(|body, _| match body["model"].as_str() {
+            Some("judge") => Reply::Text(JUDGE_MID),
+            Some("editor") => Reply::ToolCall("escalate_to_stronger_model", r#"{"reason":"too hard"}"#),
+            _ => Reply::ToolCall("Bash", r#"{"command":"echo hi"}"#),
+        })
+        .await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, Some((200_000.0, 0.0))), zen("boss", Level::Strong, Some((200_000.0, 0.0)))], |c| {
+            c.router.mid_turn_escalation = true;
+            c.safety.max_turn_usd = 3.0;
+        });
+        let s = e.new_session(cwd).unwrap();
+        let before = e.state().spent_today();
+        run(&e, &s.id, "rewrite the parser").await;
+        assert_eq!(api.models(), vec!["judge", "editor", "boss"], "the boss stopped after one reply");
+        let costs = turn_costs(&e, &s.id);
+        assert_eq!(costs.len(), 2, "the escalated run is reported too");
+        assert!(costs.iter().all(|c| (c - 2.0).abs() < 1e-9), "{costs:?}");
+        assert!((e.state().spent_today() - before - 4.0).abs() < 1e-9, "both runs count toward the day");
+    }
+
+    #[tokio::test]
+    async fn an_error_after_some_steps_still_books_the_spend() {
+        let api = mock(|body, n| match body["model"].as_str() {
+            Some("judge") => Reply::Text(JUDGE_MID),
+            _ if n == 1 => Reply::ToolCall("Bash", r#"{"command":"echo hi"}"#),
+            _ => Reply::Fail,
+        })
+        .await;
+        let (e, cwd) = setup(&api.base, vec![zen("editor", Level::Mid, Some((200_000.0, 0.0)))], |_| {});
+        let s = e.new_session(cwd).unwrap();
+        let before = e.state().spent_today();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let r = e.clone().turn(&s.id, "do a thing", "", "accept-edits", 0, &[], true, &SendOpts::default(), &cancelled).await;
+        assert!(r.is_err());
+        assert!((e.state().spent_today() - before - 2.0).abs() < 1e-9, "the first step was billed");
+        assert_eq!(turn_costs(&e, &s.id).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_stronger_model_to_escalate_to_counts_as_a_finished_run() {
+        let api = mock(|body, _| match body["model"].as_str() {
+            Some("judge") => Reply::Text(JUDGE_MID),
+            _ => Reply::ToolCall("escalate_to_stronger_model", r#"{"reason":"too hard"}"#),
+        })
+        .await;
+        let (e, cwd) = setup(&api.base, vec![zen("top", Level::Frontier, None)], |c| c.router.mid_turn_escalation = true);
+        let s = e.new_session(cwd).unwrap();
+        run(&e, &s.id, "rewrite the parser").await;
+        assert_eq!(e.state().model_stats.get("zen/top").map(|s| s.ok), Some(1));
+        assert!(e.session(&s.id).unwrap().seen.contains_key("routee"), "the runner is marked as caught up");
     }
 
     #[tokio::test]

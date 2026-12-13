@@ -6,6 +6,7 @@ import { api, type Entry, type RouteRule, type Session, type SessionSummary, typ
 import { type Artifact, type Block, fileArtifact, versionsOf } from "./artifacts";
 import { SideChat } from "./side-chat.svelte";
 import { markSeen } from "./chat-status";
+import { isLatestResult } from "./results";
 import RewindDialog from "./components/RewindDialog.svelte";
 import type { AttachHandle, FolderHandle, FolderSource, PickerHandle, QueueHandle, SlashHandle, SlashItem } from "./composer-types";
 import { Drafts } from "./drafts";
@@ -760,17 +761,13 @@ export class SessionView {
     }
   }
 
-  /** Sends a prompt from another view (design tab) into the current session. */
+  /** Whether `entry` is the newest result of the open, idle chat: the one its buttons may act on. */
   isLatestResult(entry: Entry) {
-    if (this.head.busy || !this.head.session) return false;
-    const rows = this.session?.entries ?? [];
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const row = rows[i];
-      if (row.kind === "assistant" || row.kind === "user" || row.kind === "clarify") return row === entry;
-    }
-    return false;
+    if (!this.head.session) return false;
+    return isLatestResult(this.session?.entries ?? [], entry, this.head.busy);
   }
 
+  /** Sends a prompt from another view (design tab) into the current session. */
   async sendFrom(prompt: string, mode = store.mode) {
     if (!this.session) {
       toast("Open a chat first", "err");

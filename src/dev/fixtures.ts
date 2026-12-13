@@ -86,7 +86,7 @@ function baseConfig(catalog: ModelEntry[]): Config {
     router: {
       enabled: true, judge_enabled: true, second_judge: false, judge_model: "", judge_fallback: false, judge_timeout_ms: 8000, claude_judge_timeout_ms: 30000, codex_judge_timeout_ms: 30000, skip_short_chars: 24,
       learn_from_overrides: true, ask_when_unclear: true, two_phase: false, mid_turn_escalation: false, mode: "balanced", project_policies: [], decompose: false, artificial_analysis_key: "", unclear_threshold: 0.7,
-      catalog, rank_every_hours: 24, catalog_rev: 3,
+      catalog, rank_every_hours: 24, catalog_rev: 5,
     },
     mcp_servers: [
       mcp("github", "npx", ["-y", "@modelcontextprotocol/server-github"]),

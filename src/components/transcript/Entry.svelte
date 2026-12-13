@@ -7,6 +7,7 @@
   import type { SessionView } from "../../chat.svelte";
   import { duration, kfmt } from "../../format";
   import { renderMarkdown } from "../../markdown";
+  import { useDefaultsPrompt } from "../../results";
   import { store } from "../../state.svelte";
   import { designRequest } from "../../tools";
   import { traceLines } from "../../trace";
@@ -66,7 +67,7 @@
     <div class="dim">Answer these in your next message for the best result.</div>
     <ul>{#each e.questions as q}<li dir="auto">{q}</li>{/each}</ul>
     {#if view.isLatestResult(e) && e.questions.some(q => q.includes("(default: "))}
-      <Button onclick={() => view.sendFrom("/go " + e.prompt + "\n\nSuggested defaults (no permission granted):\n" + e.questions.filter(q => q.includes("(default: ")).join("\n")).catch((err) => toast(String(err), "err"))}>Use defaults</Button>
+      <Button onclick={() => view.sendFrom(useDefaultsPrompt(e.prompt, e.questions) ?? "/go " + e.prompt).catch((err) => toast(String(err), "err"))}>Use defaults</Button>
     {/if}
   </div>
 {:else if e.kind === "file"}

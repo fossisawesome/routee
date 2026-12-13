@@ -4,6 +4,9 @@
 use regex::Regex;
 use std::sync::OnceLock;
 
+/// An upper-case secret name: `API_KEY`, `DB_PASSWORD_FILE`, `TOKEN`, `GH_PASS`.
+const ENV_NAME: &str = r"(?:(?:[A-Z0-9]+_)*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_[A-Z0-9_]+)?|(?:[A-Z0-9]+_)+PASS)";
+
 fn patterns() -> &'static [(Regex, &'static str)] {
     static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
@@ -15,13 +18,21 @@ fn patterns() -> &'static [(Regex, &'static str)] {
                 "[redacted key]",
             ),
             (Regex::new(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{16,}").unwrap(), "Bearer [redacted]"),
-            // `.env`-style lines: the name stays, the value goes.
+            // `.env`-style lines: the name stays, the value goes. Names are upper case, so ordinary
+            // words ("key: value", "monkey: x", "PASS: all tests") are left alone.
             (
-                Regex::new(r"(?mi)^(\s*(?:export\s+)?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIAL)(?:_[A-Za-z0-9_]+)?\s*[=:]\s*).+$").unwrap(),
+                Regex::new(&format!(r"(?m)^(\s*(?:export\s+)?{ENV_NAME}\s*[=:]\s*).+$")).unwrap(),
                 "${1}[redacted]",
             ),
             // A secret named in running text (`use DB_PASSWORD=hunter2`), wherever it sits.
-            (Regex::new(r"(?i)\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)(?:_[A-Z0-9_]+)?\s*[=:]\s*)\S+").unwrap(), "${1}[redacted]"),
+            (Regex::new(&format!(r"\b({ENV_NAME}\s*[=:]\s*)\S+")).unwrap(), "${1}[redacted]"),
+            // The same in lower case (`api_key: abc`, `db-password=x`): a prefix is needed so a bare
+            // `key:` or `max_tokens:` is not taken for one, or a bare `password =`.
+            (
+                Regex::new(r#"(?i)\b((?:[a-z0-9]+[_-])+(?:key|token|secret|password|passwd|credentials?)\s*[=:]\s*)["']?[^\s"',;]+"#).unwrap(),
+                "${1}[redacted]",
+            ),
+            (Regex::new(r"\b((?:password|passwd|secret)\s*=\s*)\S+").unwrap(), "${1}[redacted]"),
             (Regex::new(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}").unwrap(), "[email]"),
         ]
     })
@@ -66,6 +77,22 @@ mod tests {
         let out = redact("use DB_PASSWORD=hunter2 for this, and set GITHUB_TOKEN: abc");
         assert!(!out.contains("hunter2") && !out.contains("abc"), "{out}");
         assert!(out.contains("DB_PASSWORD=[redacted]"), "{out}");
+    }
+
+    #[test]
+    fn ordinary_words_that_contain_key_or_token_are_left_alone() {
+        for text in ["key: value", "monkey: x", "const o = { key: 1, token: 2 }", "PASS: all tests ok", "max_tokens: 400\nkeyboard: us", "the password: field is empty", "turkey = 3"] {
+            assert_eq!(redact(text), text);
+        }
+    }
+
+    #[test]
+    fn lower_case_secret_settings_still_go() {
+        let out = redact("api_key: abc123\ndb-password=hunter2 and secret_key = zzz9 or password = qwerty1");
+        for gone in ["abc123", "hunter2", "zzz9", "qwerty1"] {
+            assert!(!out.contains(gone), "{gone} in {out}");
+        }
+        assert!(out.contains("api_key: [redacted]"), "{out}");
     }
 
     #[test]

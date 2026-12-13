@@ -175,8 +175,49 @@ pub fn outcome_row(entries: &[Entry], end: &str, elapsed_ms: u64) -> Option<Outc
 
 fn is_test_command(input: &serde_json::Value) -> bool {
     let Some(command) = input.get("command").and_then(|v| v.as_str()) else { return false };
-    let words: Vec<_> = command.split_whitespace().take(3).collect();
+    command_runs_tests(command, 0)
+}
+
+/// Whether a shell command runs a test suite, also through a wrapper (`bash -lc "cargo test"`,
+/// `powershell -Command ...`, `cmd /c ...`) or after `cd x &&`.
+pub(crate) fn command_runs_tests(command: &str, depth: u8) -> bool {
+    let command = command.trim();
+    if depth > 3 || command.is_empty() {
+        return false;
+    }
+    if let Some(inner) = unwrap_shell(command) {
+        return command_runs_tests(&inner, depth + 1);
+    }
+    let segments: Vec<&str> = command.split(|c| c == ';' || c == '\n').flat_map(|s| s.split("&&")).flat_map(|s| s.split("||")).collect();
+    if segments.len() > 1 {
+        return segments.iter().any(|s| command_runs_tests(s, depth + 1));
+    }
+    let words: Vec<&str> = command
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c| c == '"' || c == '\''))
+        .skip_while(|w| w.contains('=') && !w.starts_with('-'))
+        .take(3)
+        .collect();
     matches!(words.as_slice(), ["cargo" | "npm" | "pnpm" | "yarn" | "go", "test", ..] | ["pytest" | "vitest", ..] | ["python" | "python3", "-m", "pytest" | "unittest"])
+}
+
+/// The command inside a shell invocation, or None when `command` isn't one.
+fn unwrap_shell(command: &str) -> Option<String> {
+    let mut words = command.split_whitespace();
+    let program = words.next()?.trim_matches(|c| c == '"' || c == '\'').rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    let program = program.strip_suffix(".exe").unwrap_or(&program);
+    let run_flags: &[&str] = match program {
+        "bash" | "sh" | "zsh" | "dash" | "fish" => &["-c", "-lc", "-ic", "-cl", "-ci"],
+        "powershell" | "pwsh" => &["-command", "-c"],
+        "cmd" => &["/c", "/k"],
+        _ => return None,
+    };
+    let rest: Vec<&str> = words.collect();
+    let at = rest.iter().position(|w| run_flags.contains(&w.to_ascii_lowercase().as_str()))?;
+    let inner = rest[at + 1..].join(" ");
+    let inner = inner.trim();
+    let inner = ['"', '\''].iter().find_map(|q| inner.strip_prefix(*q).and_then(|s| s.strip_suffix(*q))).unwrap_or(inner);
+    Some(inner.to_string())
 }
 
 /// Whether a prompt opens by pushing back on the last answer ("no, that's wrong", "undo that").
@@ -310,6 +351,21 @@ pub fn merge<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Joined> {
 mod tests {
     use super::*;
     use crate::store::Entry;
+
+    #[test]
+    fn test_commands_are_recognised_through_shell_wrappers() {
+        for c in [
+            "cargo test", "npm test -- --watch=false", "FOO=1 cargo test --lib", "cd src-tauri && cargo test", "pytest -q",
+            r#"bash -lc "cargo test""#, "sh -c 'npm test'", r#"bash -lc "cd app && go test ./...""#,
+            r#"powershell -NoProfile -Command "cargo test""#, "pwsh -c npm test", "cmd /c npm test", r"C:\Windows\System32\cmd.exe /c cargo test",
+        ] {
+            assert!(command_runs_tests(c, 0), "{c}");
+        }
+        for c in ["cargo build", "ls tests", r#"bash -lc "cargo build""#, "echo cargo test", "cmd /c dir", "npm install", ""] {
+            assert!(!command_runs_tests(c, 0), "{c}");
+        }
+        assert!(is_test_command(&serde_json::json!({"command": "bash -lc \"cargo test\""})));
+    }
 
     fn decision_value(log_id: Option<&str>) -> Decision {
         serde_json::from_value(serde_json::json!({

@@ -101,6 +101,8 @@ fn cerr(kind: ErrKind, message: impl Into<String>) -> CallError {
 pub struct Quirks {
     pub no_effort: bool,
     pub no_stream_options: bool,
+    /// The provider rejected the output-limit field a JSON call used first, so the other name is tried.
+    pub swap_token_param: bool,
 }
 
 pub struct Request<'a> {
@@ -138,6 +140,7 @@ pub async fn complete_with_images(
         Err(e) if e.kind == ErrKind::BadRequest && !(quirks.no_effort && quirks.no_stream_options) => {
             quirks.no_effort = true;
             quirks.no_stream_options = true;
+            quirks.swap_token_param = true;
             call_once(req, quirks, on_text, cancel, images).await
         }
         other => other,
@@ -193,9 +196,9 @@ async fn call_once(
     let responses = !anthropic && uses_responses(req.provider);
     attach_images(&mut body, images, anthropic, responses);
     if req.json {
-        let limit = if req.system.contains(crate::router::JUDGE_CORE) { 1024 } else { 4096 };
-        body[if responses { "max_output_tokens" } else { "max_tokens" }] = json!(limit);
-        if !responses && !quirks.no_effort { body["temperature"] = json!(0); }
+        apply_json_limit(&mut body, req, quirks);
+        if !responses && !anthropic && !quirks.no_effort && !is_reasoning_model(req.model) { body["temperature"] = json!(0); }
+        if anthropic && !quirks.no_effort && body.get("thinking").is_none() { body["temperature"] = json!(0); }
     }
     let client = crate::net::client_builder()
         .connect_timeout(Duration::from_secs(30))
@@ -334,6 +337,51 @@ pub fn openai_messages(system: &str, messages: &[Msg]) -> Vec<Value> {
         }
     }
     out
+}
+
+/// OpenAI's reasoning models (o-series, gpt-5 and later): they reject `max_tokens` and
+/// `temperature`, and spend part of the output limit on reasoning before they write.
+fn is_reasoning_model(model: &str) -> bool {
+    let m = model.rsplit('/').next().unwrap_or(model).to_ascii_lowercase();
+    let o_series = m.strip_prefix('o').is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_digit()));
+    o_series || m.starts_with("gpt-5") || m.starts_with("gpt-6")
+}
+
+/// Output tokens a JSON call may use for its reply. Reasoning models get room to think first.
+fn json_limit(req: &Request<'_>, q: &Quirks, anthropic: bool) -> u32 {
+    let base = if req.system.contains(crate::router::JUDGE_CORE) { 1024 } else { 4096 };
+    if anthropic {
+        // The limit has to stay above the thinking budget, which the request may carry.
+        base + anthropic_budget(req, q)
+    } else if is_reasoning_model(req.model) {
+        base + 8192
+    } else {
+        base
+    }
+}
+
+/// Sets the output limit on a JSON call's body, under the name the API takes: Anthropic and
+/// the Responses API have their own, and OpenAI's reasoning models want `max_completion_tokens`
+/// where other chat APIs want `max_tokens`. After a 400 the other chat name is tried.
+fn apply_json_limit(body: &mut Value, req: &Request<'_>, q: &Quirks) {
+    let anthropic = req.provider.kind == "anthropic";
+    let responses = !anthropic && uses_responses(req.provider);
+    let limit = json_limit(req, q, anthropic);
+    let name = if responses {
+        "max_output_tokens"
+    } else if anthropic {
+        "max_tokens"
+    } else if is_reasoning_model(req.model) != q.swap_token_param {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    if let Some(map) = body.as_object_mut() {
+        map.remove("max_tokens");
+        map.remove("max_completion_tokens");
+        map.remove("max_output_tokens");
+    }
+    body[name] = json!(limit);
 }
 
 fn openai_body(req: &Request<'_>, q: &Quirks) -> Value {
@@ -819,7 +867,7 @@ mod tests {
         let req = |json| Request { provider: &p, key: None, model: "m", system: "s", messages: &msgs, tools: &[], effort: Effort::Medium, json };
         assert_eq!(openai_body(&req(true), &Quirks::default())["response_format"]["type"], "json_object");
         assert!(openai_body(&req(false), &Quirks::default()).get("response_format").is_none());
-        let retried = Quirks { no_effort: true, no_stream_options: true };
+        let retried = Quirks { no_effort: true, no_stream_options: true, ..Quirks::default() };
         assert!(openai_body(&req(true), &retried).get("response_format").is_none(), "a provider that rejected it is retried without");
     }
 
@@ -830,7 +878,52 @@ mod tests {
         let req = |json| Request { provider: &p, key: None, model: "m", system: "s", messages: &msgs, tools: &[], effort: Effort::Low, json };
         assert_eq!(anthropic_body(&req(false), &Quirks::default())["thinking"]["budget_tokens"], 1024);
         assert!(anthropic_body(&req(true), &Quirks::default()).get("thinking").is_none(), "the judge's JSON call stays quick");
-        assert!(anthropic_body(&req(false), &Quirks { no_effort: true, no_stream_options: true }).get("thinking").is_none());
+        assert!(anthropic_body(&req(false), &Quirks { no_effort: true, no_stream_options: true, ..Quirks::default() }).get("thinking").is_none());
+    }
+
+    fn json_body(model: &str, kind: &str, base: &str, effort: Effort, q: &Quirks) -> Value {
+        let p: ApiProvider = serde_json::from_value(json!({"id": "x", "name": "X", "kind": kind, "base_url": base})).unwrap();
+        let msgs = [Msg::User { text: "hi".into() }];
+        let req = Request { provider: &p, key: None, model, system: crate::router::JUDGE_CORE, messages: &msgs, tools: &[], effort, json: true };
+        let mut body = match kind {
+            "anthropic" => anthropic_body(&req, q),
+            _ if uses_responses(&p) => responses_body(&req, q),
+            _ => openai_body(&req, q),
+        };
+        apply_json_limit(&mut body, &req, q);
+        body
+    }
+
+    #[test]
+    fn json_calls_name_the_output_limit_the_way_the_api_wants_it() {
+        let q = Quirks::default();
+        let plain = json_body("gpt-4.1", "openai", "http://x", Effort::Medium, &q);
+        assert_eq!(plain["max_tokens"], 1024);
+        assert!(plain.get("max_completion_tokens").is_none());
+        for model in ["o3-mini", "o1", "gpt-5", "openai/gpt-5-mini", "gpt-6-luna"] {
+            let body = json_body(model, "openai", "http://x", Effort::Medium, &q);
+            assert!(body.get("max_tokens").is_none(), "{model} rejects max_tokens");
+            assert!(body["max_completion_tokens"].as_u64().unwrap() >= 4096, "{model} needs room to reason: {body}");
+        }
+        let responses = json_body("gpt-5", "openai", "https://api.openai.com/v1", Effort::Medium, &q);
+        assert!(responses["max_output_tokens"].as_u64().unwrap() > 1024 && responses.get("max_tokens").is_none());
+        assert!(!is_reasoning_model("omni-model") && !is_reasoning_model("gpt-4o"));
+    }
+
+    #[test]
+    fn a_rejected_output_limit_is_retried_under_the_other_name() {
+        let retry = Quirks { no_effort: true, no_stream_options: true, swap_token_param: true };
+        let plain = json_body("some-model", "openai", "http://x", Effort::Medium, &retry);
+        assert!(plain.get("max_tokens").is_none() && plain["max_completion_tokens"] == 1024);
+        let reasoning = json_body("o3", "openai", "http://x", Effort::Medium, &retry);
+        assert!(reasoning.get("max_completion_tokens").is_none() && reasoning.get("max_tokens").is_some());
+    }
+
+    #[test]
+    fn an_anthropic_json_call_keeps_its_limit_above_the_thinking_budget() {
+        let body = json_body("claude", "anthropic", "http://a", Effort::High, &Quirks::default());
+        let (max, budget) = (body["max_tokens"].as_u64().unwrap(), body["thinking"]["budget_tokens"].as_u64().unwrap());
+        assert!(max > budget, "{max} must exceed {budget}");
     }
 
     #[test]
@@ -858,7 +951,7 @@ mod tests {
         assert_eq!(body["input"][0], json!({"role": "user", "content": "hi"}));
         assert_eq!(body["input"][1]["type"], "function_call");
         assert_eq!(body["input"][2], json!({"type": "function_call_output", "call_id": "c1", "output": "ok"}));
-        let plain = responses_body(&req, &Quirks { no_effort: true, no_stream_options: true });
+        let plain = responses_body(&req, &Quirks { no_effort: true, no_stream_options: true, ..Quirks::default() });
         assert!(plain.get("reasoning").is_none(), "a model that rejected it is retried without");
     }
 

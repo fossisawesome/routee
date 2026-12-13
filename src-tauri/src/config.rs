@@ -369,7 +369,7 @@ pub struct RouterConfig {
 }
 
 /// The newest catalog migration (see `migrate`).
-pub const CATALOG_REV: u32 = 4;
+pub const CATALOG_REV: u32 = 5;
 
 /// OpenAI's Codex CLI, driven through `codex app-server` (or `codex exec` on older versions),
 /// signed in by the user through Codex's own ChatGPT sign-in.
@@ -609,6 +609,12 @@ pub fn migrate(cfg: &mut Config) -> bool {
         }
         cfg.router.catalog_rev = 4;
     }
+    if cfg.router.catalog_rev < 5 {
+        // Rev 5: routee no longer lists Codex's own default as a model. An old `codex/default`
+        // entry would be ranked as an unbenchmarked OpenAI model and fall to the light tier.
+        cfg.router.catalog.retain(|m| m.id != "codex/default");
+        cfg.router.catalog_rev = 5;
+    }
     cfg.router.catalog_rev != start
 }
 
@@ -846,6 +852,21 @@ enabled = true
         assert_eq!(ids, vec!["zen/gpt-6.1-sol", "sonnet"], "free Zen entries go; paid ones stay");
         assert_eq!(cfg.router.judge_model, "", "a free judge goes back to automatic");
         assert_eq!(cfg.router.catalog_rev, CATALOG_REV);
+        assert!(!migrate(&mut cfg), "runs once");
+    }
+
+    #[test]
+    fn a_rev_4_config_loses_its_codex_default_entry_instead_of_demoting_it() {
+        let mut cfg = Config::default();
+        cfg.router.catalog_rev = 4;
+        cfg.router.catalog.insert(0, crate::router::ModelEntry {
+            id: "codex/default".into(), alias: "default".into(), provider: "codex".into(),
+            level: crate::router::Level::Frontier, ..Default::default()
+        });
+        assert!(migrate(&mut cfg));
+        assert!(cfg.router.catalog.iter().all(|m| m.id != "codex/default"));
+        crate::ranking::apply_openai_ranks(&mut cfg.router.catalog);
+        assert!(cfg.router.catalog.iter().all(|m| m.id != "codex/default"), "so ranking never sees it");
         assert!(!migrate(&mut cfg), "runs once");
     }
 
