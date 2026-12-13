@@ -896,6 +896,7 @@ impl Engine {
         let mut why: String;
         let (mut judge_error, mut judged_by) = (None, None);
 
+        let mut benchmarks = None;
         let fully_overridden = ov.model.is_some() && (ov.effort.is_some() || effort_pin.is_some());
         if !cfg.router.enabled {
             why = "router off".into();
@@ -916,7 +917,8 @@ impl Engine {
             // A judge outside the user's own Claude and Codex accounts sees less of the chat.
             let outside = chain.first().is_some_and(|m| Self::judges_on_opencode(&cfg, m));
             let seen = if outside { router::clip_history(&history, 150, 1500) } else { history.clone() };
-            let bench = self.benchmark_table(&cfg);
+            benchmarks = crate::artificial_analysis::load_cache();
+            let bench = self.benchmark_table(&cfg, benchmarks.as_ref());
             let user = router::judge_user_with(&Self::learned_examples(), &judged, &seen, current.as_deref(), &bench);
             let timeout = Duration::from_millis(cfg.router.judge_timeout_ms.max(500));
             // The cache, the breaker and the judge chain are one tested step (router::judge_stage).
@@ -1036,6 +1038,11 @@ impl Engine {
         }
         if !d.model.is_empty() {
             d.judge_error = judge_error;
+        }
+        if forced.is_none() && pin.is_none() && effort_pin.is_none() && !ov.any_choice() {
+            if let Some(cache) = benchmarks.filter(|c| !crate::artificial_analysis::is_stale(Some(c), now())) {
+                router::prefer_value(&mut d, catalog, &ctx, &opts, &cache.rows);
+            }
         }
         d.judged_by = judged_by;
         d.questions = questions;
@@ -3295,8 +3302,8 @@ impl Engine {
     /// Re-ranks when the configured interval has passed. Called at start and hourly.
     /// The Claude and GPT rows of the Artificial Analysis table for the judge, or empty when there is no
     /// cached table or the table has nothing for the accounts the user has.
-    fn benchmark_table(&self, cfg: &Config) -> String {
-        let Some(cache) = crate::artificial_analysis::load_cache() else { return String::new() };
+    fn benchmark_table(&self, cfg: &Config, cache: Option<&crate::artificial_analysis::Cache>) -> String {
+        let Some(cache) = cache else { return String::new() };
         let mut families = vec![];
         if self.claude_available(cfg) {
             families.push("claude-");
@@ -3708,6 +3715,11 @@ fn design_tool(cwd: &str, tool: &str, args: &Value) -> anyhow::Result<String> {
 /// The same decision, moved onto another catalog model.
 fn with_model(d: &Decision, m: &ModelEntry) -> Decision {
     let mut d = d.clone();
+    if d.model != m.id {
+        if let Some(e) = d.trace.fallback_effort {
+            d.effort = e.clamp_to(&m.effort_options());
+        }
+    }
     d.model = m.id.clone();
     d.alias = m.alias.clone();
     d.provider = m.provider.clone();

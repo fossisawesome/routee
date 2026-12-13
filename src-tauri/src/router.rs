@@ -273,6 +273,8 @@ pub struct Decision {
 /// The steps behind a pick, kept as data. `why` stays the one-line summary.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Trace {
+    #[serde(skip)]
+    pub fallback_effort: Option<Effort>,
     /// What the judge (or the fixed default) asked for, "level effort".
     pub judged: Option<String>,
     /// Set when tempering lowered the ask: the "level effort" it came down from.
@@ -462,6 +464,56 @@ pub fn candidates(catalog: &[ModelEntry], level: Level, ctx: &RouteContext, opts
     }
     fit.sort_by_key(|(i, m)| (opts.prefer_free && !m.free, m.level, *i));
     fit.into_iter().map(|(_, m)| m.clone()).collect()
+}
+
+/// Resolve CLI aliases to the newest numbered release, before looking up effort.
+/// Never substitute a different release just because a score is missing.
+fn benchmark_base(m: &ModelEntry, rows: &[crate::artificial_analysis::Row]) -> Option<String> {
+    let id = m.id.split('/').next_back()?;
+    if m.provider == "claude" && matches!(id, "haiku" | "sonnet" | "opus") {
+        let prefix = format!("claude-{id}-");
+        return rows.iter().filter_map(|r| {
+            let version = r.base.strip_prefix(&prefix)?.split('-')
+                .map(str::parse::<u32>).collect::<Result<Vec<_>, _>>().ok()?;
+            Some((version, &r.base))
+        }).max().map(|(_, base)| base.clone());
+    }
+    Some(crate::artificial_analysis::slug_of_name(id))
+}
+
+/// Compare rates at equal volume. Require both rates to be no worse, then
+/// rank by combined price and take the lowest sufficient effort on ties.
+pub fn prefer_value(d: &mut Decision, catalog: &[ModelEntry], ctx: &RouteContext, opts: &ChooseOpts,
+                    rows: &[crate::artificial_analysis::Row]) {
+    if d.source != Source::Judge || d.free || rows.is_empty() { return; }
+    let Some(original) = catalog.iter().find(|m| m.id == d.model) else { return };
+    let rates = |base: &str, effort: Effort| {
+        let r = rows.iter().find(|r| r.base == base && r.effort.as_deref() == Some(effort.as_str()))?;
+        Some((r.index?, r.price_in?, r.price_out?))
+    };
+    let Some((target, input, output)) = benchmark_base(original, rows).and_then(|b| rates(&b, d.effort)) else { return };
+    let mut best = None;
+    let mut price = input + output;
+    for m in candidates(catalog, Level::Light, ctx, opts) {
+        if m.free || m.provider != d.provider || m.id == d.model || (m.pinned && m.level < d.level) { continue; }
+        let Some(base) = benchmark_base(&m, rows) else { continue };
+        for effort in m.effort_options() {
+            let Some((score, i, o)) = rates(&base, effort) else { continue };
+            if score >= target && i <= input && o <= output && i + o < price {
+                price = i + o;
+                best = Some((m.clone(), effort, score, i, o));
+            }
+        }
+    }
+    let Some((m, effort, score, i, o)) = best else { return };
+    d.why.push_str(&format!(" - AA {} {} ({target}, ${input}/${output}) -> {} {} ({score}, ${i}/${o}) per 1M in/out",
+        d.alias, d.effort.as_str(), m.alias, effort.as_str()));
+    d.trace.fallback_effort = Some(d.effort);
+    d.trace.excluded.retain(|(id, _)| id != &m.id);
+    d.fallbacks.retain(|id| id != &m.id && id != &d.model);
+    d.fallbacks.insert(0, std::mem::replace(&mut d.model, m.id));
+    d.alias = m.alias;
+    d.effort = effort;
 }
 
 /// Turns a level + effort into a concrete decision.
@@ -1888,6 +1940,32 @@ mod tests {
 
     fn ctx() -> RouteContext {
         RouteContext { trusted: true, opencode_available: true, claude_available: true, codex_available: false, api_ready: vec![] }
+    }
+
+    #[test]
+    fn cheaper_effort_must_match_the_original_score_and_be_available() {
+        let (mut rows, _) = crate::artificial_analysis::parse_page(&serde_json::json!({"data":[
+            {"slug":"claude-sonnet-5-5-medium","evaluations":{"artificial_analysis_intelligence_index":31},"pricing":{"price_1m_input_tokens":2,"price_1m_output_tokens":10}},
+            {"slug":"claude-haiku-5-5-high","evaluations":{"artificial_analysis_intelligence_index":30},"pricing":{"price_1m_input_tokens":0.1,"price_1m_output_tokens":0.5}},
+            {"slug":"claude-haiku-5-5-xhigh","evaluations":{"artificial_analysis_intelligence_index":31},"pricing":{"price_1m_input_tokens":0.1,"price_1m_output_tokens":0.5}}
+        ]}));
+        let cat = default_catalog();
+        let opts = ChooseOpts::default();
+        let original = decide(Level::Strong, Effort::Medium, Axes::default(), String::new(), Source::Judge, &cat, &ctx(), &opts, None).unwrap();
+        let mut d = original.clone();
+        prefer_value(&mut d, &cat, &ctx(), &opts, &rows);
+        assert_eq!((d.model.as_str(), d.effort), ("haiku", Effort::Xhigh));
+        assert_eq!(d.fallbacks[0], "sonnet");
+        assert_eq!(d.trace.fallback_effort, Some(Effort::Medium));
+        assert!(!d.trace.excluded.iter().any(|(id, _)| id == "haiku"));
+        let mut d = original;
+        prefer_value(&mut d, &cat, &ctx(), &ChooseOpts { cooling: vec!["haiku".into()], ..Default::default() }, &rows);
+        assert_eq!(d.model, "sonnet");
+        for price in [None, Some(12.0)] {
+            rows[2].price_out = price;
+            prefer_value(&mut d, &cat, &ctx(), &opts, &rows);
+            assert_eq!(d.model, "sonnet");
+        }
     }
 
     #[test]
